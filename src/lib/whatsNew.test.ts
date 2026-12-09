@@ -17,6 +17,24 @@ describe('«Что нового»', () => {
     expect(splitNotes('  ')).toEqual([])
   })
 
+  test('strips Markdown headings, bullets, formatting, and links from GitHub release notes', () => {
+    const md = [
+      '## Alcyrel 0.4.0',
+      '',
+      '### Что нового',
+      '- **YouTube:** режим **«Только звук» (`A`)** и плейлисты.',
+      '- **Эквалайзер (`E`):** готовые пресеты (*Фонк, Рок*).',
+      '- Эквалайзер: бас и стереоширина.',
+      '- Расширение в [Chrome Web Store](https://example.com/ext).',
+    ].join('\n')
+    expect(splitNotes(md)).toEqual([
+      'YouTube: режим «Только звук» (A) и плейлисты',
+      'Эквалайзер (E): готовые пресеты (Фонк, Рок)',
+      'Эквалайзер: бас и стереоширина',
+      'Расширение в Chrome Web Store',
+    ])
+  })
+
   test('the notes of the version being installed show once, after it starts', async () => {
     await rememberWhatsNew('0.2.11', 'Свайп стал лучше.')
     expect(await takeWhatsNew('0.2.10')).toBeNull()

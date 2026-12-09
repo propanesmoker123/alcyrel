@@ -207,6 +207,9 @@
   font: var(--t-callout);
   color: var(--label-2);
 }
+.notes li {
+  overflow-wrap: anywhere;
+}
 .notes li::marker {
   color: var(--accent-text);
 }
@@ -408,6 +411,7 @@
 .notifList {
   max-height: min(56vh, 450px);
   overflow-y: auto;
+  overflow-x: hidden;
   margin: 0 -10px 14px;
   padding: 0 10px;
 }
