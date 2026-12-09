@@ -6,7 +6,7 @@ Alcyrel использует [`.github/workflows/release.yml`](../.github/workfl
 
 ## 1. Проверка требований перед заявкой
 
-1. Репозиторий `propanesmoker123/nocturne` должен быть **Public** на GitHub.
+1. Репозиторий `propanesmoker123/alcyrel` должен быть **Public** на GitHub.
 2. Лицензия **MIT** уже в [`LICENSE`](../LICENSE).
 3. Раздел **Code Signing Policy** с обязательной формулировкой SignPath и политикой приватности уже добавлен в [`README.md`](../README.md#code-signing-policy).
 4. На аккаунте GitHub (`propanesmoker123`) должна быть включена **двухфакторная аутентификация (2FA / MFA)**.
@@ -14,7 +14,7 @@ Alcyrel использует [`.github/workflows/release.yml`](../.github/workfl
 
 ## 2. Подача заявки в SignPath Foundation
 
-1. Перейдите на https://signpath.org/open-source и подайте заявку на проект `https://github.com/propanesmoker123/nocturne`.
+1. Перейдите на https://signpath.org/open-source и подайте заявку на проект `https://github.com/propanesmoker123/alcyrel`.
 2. После одобрения создайте аккаунт в SignPath (с включённым MFA), свяжите GitHub-организацию/репозиторий и создайте проект со slug `alcyrel` (или укажите свой slug в переменной `SIGNPATH_PROJECT_SLUG`).
 3. В настройках проекта SignPath добавьте **Artifact Configuration** (slug `default` или задайте свой в `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`) с таким XML:
 

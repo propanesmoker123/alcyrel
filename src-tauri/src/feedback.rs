@@ -12,7 +12,7 @@ use crate::http::Http;
 use crate::journal;
 
 pub const FEEDBACK_ENDPOINT: &str = "https://64.188.95.211/nocturne-feedback";
-pub const RELEASES_ENDPOINT: &str = "https://api.github.com/repos/propanesmoker123/nocturne/releases?per_page=8";
+pub const RELEASES_ENDPOINT: &str = "https://api.github.com/repos/propanesmoker123/alcyrel/releases?per_page=8";
 pub const MAX_MESSAGE_CHARS: usize = 4000;
 pub const MAX_CONTACT_CHARS: usize = 160;
 const MAX_SAVED_REPORTS: usize = 30;
