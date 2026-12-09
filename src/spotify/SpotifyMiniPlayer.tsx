@@ -1,6 +1,7 @@
 import { Heart } from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Artwork } from '../components/Artwork'
+import { EqualizerButton } from '../components/EqualizerPopover'
 import { IconButton } from '../components/controls'
 import { IconBackward, IconForward, IconPause, IconPlay, IconRepeat, IconShuffle } from '../components/Icons'
 import { WaveformScrubber } from '../components/Waveform'
@@ -164,6 +165,7 @@ export function SpotifyMiniPlayer() {
           <SpotifyScrubber trackKey={trackKey} duration={duration} bufferedRatio={bufferedRatio} />
         </div>
         <div className={s.right}>
+          <EqualizerButton />
           <VolumeControl
             volume={vol}
             muted={muted}

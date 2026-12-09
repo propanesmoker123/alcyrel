@@ -76,14 +76,17 @@ describe('the remote mode of the player', () => {
   })
 
   test('the player shows the other device, and leaving restores this one as it was', async () => {
-    usePlayer.getState().playList([t(1), t(2)], 0, { paused: true })
+    const source = { kind: 'list', label: 'Локальная очередь' } as const
+    usePlayer.getState().playList([t(1), t(2)], 0, { paused: true, source })
     await settle()
+    h.engine.position = 17
+    usePlayer.setState({ buffered: 60 })
     setPlayerRemote(remote().r)
     showRemote(VIEW)
-    expect(usePlayer.getState()).toMatchObject({ remoteName: 'Телефон', isPlaying: true, position: 12, volume: 0.9, shuffle: true, repeat: 'all', queue: null })
+    expect(usePlayer.getState()).toMatchObject({ remoteName: 'Телефон', isPlaying: true, position: 12, volume: 0.9, shuffle: true, repeat: 'all', queue: null, source: null, buffered: 0 })
     expect(usePlayer.getState().current?.key).toBe('1_9')
     setPlayerRemote(null)
-    expect(usePlayer.getState()).toMatchObject({ remoteName: null, isPlaying: false, volume: 0.5, shuffle: false, repeat: 'off' })
+    expect(usePlayer.getState()).toMatchObject({ remoteName: null, isPlaying: false, volume: 0.5, shuffle: false, repeat: 'off', source, position: 17, buffered: 0 })
     expect(usePlayer.getState().current?.key).toBe('1_1')
     expect(usePlayer.getState().queue?.items).toHaveLength(2)
   })

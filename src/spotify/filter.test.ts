@@ -127,6 +127,33 @@ describe('bounded Spotify ad experiment', () => {
     const { win } = fixture({}, 'https://accounts.spotify.com')
     expect(win.__nocturneSpotifyLab).toBeUndefined()
   })
+  test('fresh profile verification keeps a Spotify 401 even if the old account widget is still visible', async () => {
+    const document = {
+      readyState: 'complete',
+      getElementById: () => null,
+      querySelector: (selector: string) => selector === '[data-testid="user-widget-link"]' ? {} : null,
+      querySelectorAll: () => [],
+    }
+    const accessToken = 't'.repeat(40)
+    const fetch = async (input: unknown) => {
+      const url = new URL(String(input))
+      if (url.pathname === '/api/token') {
+        return Response.json({ accessToken, isAnonymous: false, accessTokenExpirationTimestampMs: Date.now() + 60_000 })
+      }
+      if (url.pathname.includes('/pathfinder/')) return new Response(null, { status: 401 })
+      return Response.json({})
+    }
+    const { win } = fixture({}, undefined, undefined, { document, fetch })
+    await win.fetch('https://open.spotify.com/ping', {
+      headers: { authorization: `Bearer ${accessToken}`, 'client-token': 'c'.repeat(30) },
+    })
+    const lab = win.__nocturneSpotifyLab as unknown as {
+      startJob(key: string, spec: Record<string, unknown>): boolean
+      pollJob(key: string): { done: boolean; ok: boolean; error?: string }
+    }
+    lab.startJob('profile', { kind: 'api', method: 'GET', path: '/me?fresh=1' })
+    await vi.waitFor(() => expect(lab.pollJob('profile')).toMatchObject({ done: true, ok: false, error: 'HTTP_401' }))
+  })
   test('now playing is read from the media session and the bottom bar; seek sets the slider like a keyboard change', () => {
     class Input extends EventTarget { min = '0'; max = '200000'; step = '5000'; disabled = false; _value = '30000'; get value() { return this._value } set value(v: string) { this._value = v } }
     const slider = new Input()
@@ -273,12 +300,12 @@ describe('bounded Spotify ad experiment', () => {
       __typename: 'User',
       uri: 'spotify:user:31abcdefghijkl',
       username: '31abcdefghijkl',
-      name: 'Nocturne Listener',
+      name: 'Alcyrel Listener',
       avatar: { sources: [{ url: 'https://i.scdn.co/image/ab6775700000ee85', width: 300 }] },
     })
     expect(pfUser).toMatchObject({
       id: '31abcdefghijkl',
-      name: 'Nocturne Listener',
+      name: 'Alcyrel Listener',
       avatar: 'https://i.scdn.co/image/ab6775700000ee85',
     })
   })
@@ -2543,7 +2570,7 @@ describe('bounded Spotify ad experiment', () => {
       _controller: { _state: hState, playURI: async () => {}, pause: () => { apiPauseCalls++; hState.paused = true } },
     }
 
-    // User switches to VK -> Nocturne pauses hidden Spotify WebView
+    // User switches to VK -> Alcyrel pauses hidden Spotify WebView
     expect(lab.control('pause')).toBe(true)
     expect(lab.playing()).toBe(false)
     expect(adAudio._muted).toBe(true)
@@ -2685,7 +2712,7 @@ describe('bounded Spotify ad experiment', () => {
     expect(lab.nowPlaying()).toMatchObject({ isAd: true, trackEnded: true, endedTrackId: trackA })
     expect(lab.nowPlaying()?.volume).toBeCloseTo(0.75, 2)
 
-    // Now Nocturne requests Track B while Spotify Free forces a pre-roll ad:
+    // Now Alcyrel requests Track B while Spotify Free forces a pre-roll ad:
     expect(lab.playTrack(trackB, 0, 0.75, false)).toBe(true)
     await vi.waitFor(() => expect(lab.stats().startPending).toBe(false), { timeout: 1000 })
     // Unready MSE ad (readyState=1, bufEnd=0) must be muted WITHOUT seeking past buffer or setting playbackRate=16!
@@ -3065,7 +3092,7 @@ describe('bounded Spotify ad experiment', () => {
     expect(lab.stats().trackEnded).toBe(true)
     expect(lab.stats().endedTrackId).toBe(trackA)
 
-    // Nocturne advances queue -> playTrack(trackB, 0) adopts it seamlessly without calling api.play() again!
+    // Alcyrel advances queue -> playTrack(trackB, 0) adopts it seamlessly without calling api.play() again!
     expect(lab.playTrack(trackB, 0, 0.8, false)).toBe(true)
     expect(playCalls).toHaveLength(0)
     expect(lab.stats().lastPlayMethod).toBe('harmony.seamless')
@@ -3339,5 +3366,121 @@ describe('bounded Spotify ad experiment', () => {
     } finally {
       dateNowSpy.mockRestore()
     }
+  })
+
+  test('never fabricates a signed-in /me profile or captures anonymous Bearer headers as authenticated', async () => {
+    const anonJwt = 'AnonTokenPayload1234567890ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+    const fetchMock = async (input: unknown, _init?: unknown) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : (input as Request).url
+      if (url.includes('/api/token')) {
+        return new Response(JSON.stringify({ accessToken: anonJwt, isAnonymous: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({}), { status: 401, headers: { 'Content-Type': 'application/json' } })
+    }
+    const emptyDoc = {
+      readyState: 'complete',
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    }
+    const win = { location: { origin: 'https://open.spotify.com' }, fetch: fetchMock, WebSocket: Socket } as unknown as Window & {
+      fetch: typeof fetch
+      __nocturneSpotifyLab: {
+        account(): string | null
+        startJob(k: string, spec: Record<string, unknown>): boolean
+        pollJob(k: string): { done: boolean; ok: boolean; data?: unknown; error?: string }
+      }
+    }
+    runInNewContext(source, {
+      window: win,
+      document: emptyDoc,
+      URL,
+      URLSearchParams,
+      Request,
+      Response,
+      Headers,
+      MessageEvent,
+      Event,
+      structuredClone,
+      setTimeout,
+      clearTimeout,
+    })
+
+    // 1. Even if a logged-out page sends an Authorization header BEFORE /api/token reveals isAnonymous: true,
+    // once /api/token returns isAnonymous: true, the anonymous token is evicted and blocked in future headers.
+    await win.fetch('https://api-partner.spotify.com/pathfinder/v2/query', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${anonJwt}` },
+    })
+    await win.fetch('https://open.spotify.com/api/token?reason=init&productType=web-player')
+    await vi.waitFor(() => expect(win.__nocturneSpotifyLab.account()).toBe('out'), { timeout: 500 })
+
+    // Subsequent fetch carrying the same anonymous Bearer header must NOT mark account() as 'in',
+    // and must keep returning 'out' so an expired sp_dc cookie in WebView2 cannot force 'in'.
+    await win.fetch('https://api-partner.spotify.com/pathfinder/v2/query', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${anonJwt}` },
+    })
+    expect(win.__nocturneSpotifyLab.account()).toBe('out')
+
+    // 2. /me on a logged-out page (no token, no user-widget-link) MUST reject with SIGNED_OUT instead of fake domMe().
+    win.__nocturneSpotifyLab.startJob('me-logged-out', { kind: 'api', method: 'GET', path: '/me' })
+    let poll = win.__nocturneSpotifyLab.pollJob('me-logged-out')
+    for (let i = 0; i < 40 && !poll.done; i++) {
+      await new Promise((r) => setTimeout(r, 20))
+      poll = win.__nocturneSpotifyLab.pollJob('me-logged-out')
+    }
+    expect(poll.done).toBe(true)
+    expect(poll.ok).toBe(false)
+    expect(poll.error).toContain('SIGNED_OUT')
+
+    // 3. Contrast: when user-widget-link IS present in the DOM, /me falls back to real DOM profile cleanly.
+    const signedInDoc = {
+      readyState: 'complete',
+      getElementById: () => null,
+      querySelector: (sel: string) =>
+        sel === '[data-testid="user-widget-link"]'
+          ? {
+              getAttribute: (a: string) => (a === 'aria-label' ? 'Alex' : null),
+              textContent: 'Alex',
+              querySelector: () => ({ src: 'https://i.scdn.co/image/ab67757000003b82000000000000000000000001' }),
+            }
+          : null,
+      querySelectorAll: () => [],
+    }
+    const win2 = { location: { origin: 'https://open.spotify.com' }, fetch: fetchMock, WebSocket: Socket } as unknown as Window & {
+      __nocturneSpotifyLab: {
+        account(): string | null
+        startJob(k: string, spec: Record<string, unknown>): boolean
+        pollJob(k: string): { done: boolean; ok: boolean; data?: { id: string; display_name: string }; error?: string }
+      }
+    }
+    runInNewContext(source, {
+      window: win2,
+      document: signedInDoc,
+      URL,
+      URLSearchParams,
+      Request,
+      Response,
+      Headers,
+      MessageEvent,
+      Event,
+      structuredClone,
+      setTimeout,
+      clearTimeout,
+    })
+    expect(win2.__nocturneSpotifyLab.account()).toBe('in')
+    win2.__nocturneSpotifyLab.startJob('me-dom', { kind: 'api', method: 'GET', path: '/me' })
+    let poll2 = win2.__nocturneSpotifyLab.pollJob('me-dom')
+    for (let i = 0; i < 40 && !poll2.done; i++) {
+      await new Promise((r) => setTimeout(r, 20))
+      poll2 = win2.__nocturneSpotifyLab.pollJob('me-dom')
+    }
+    expect(poll2.done).toBe(true)
+    expect(poll2.ok).toBe(true)
+    expect(poll2.data?.display_name).toBe('Alex')
   })
 })

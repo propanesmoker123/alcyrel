@@ -13,6 +13,7 @@ type Transport = (method: Method, path: string) => Promise<unknown>
 
 let transport: Transport | null = null
 let meId = 0
+let browserAccount = false
 let accountVersion = 0
 let likesVersion = 0
 /** Tracks the person liked, as far as their likes have been read or changed. */
@@ -29,26 +30,55 @@ export function setTransport(t: Transport | null) {
   transport = t
 }
 
-export function setScMeId(id: number) {
-  if (id !== meId) {
+export function setScMeId(id: number, browser = false) {
+  if (id !== meId || browser !== browserAccount) {
     likedIds.clear()
     accountVersion++
     likesVersion++
   }
   meId = id
+  browserAccount = browser
 }
 
 export const getScMeId = () => meId
 
 async function call<T>(method: Method, path: string): Promise<T> {
+  const version = accountVersion
+  const browser = browserAccount
   try {
-    return (await (transport ?? defaultTransport)(method, path)) as T
+    const value = (await (transport ?? defaultTransport)(method, path)) as T
+    if (browser && version !== accountVersion) throw new ScApiError('signedOut', '')
+    return value
   } catch (raw) {
     throw ScApiError.from(raw)
   }
 }
 
 const get = <T>(path: string) => call<T>('GET', path)
+const urn = (kind: 'users' | 'tracks' | 'playlists', id: number) => `soundcloud:${kind}:${id}`
+const userPath = (id: number) => `/users/${browserAccount ? urn('users', id) : id}`
+const partitioned = (limit: number) => `limit=${limit}&linked_partitioning=true`
+
+async function readPage<T>(path: string): Promise<RawScCollection<T>> {
+  const raw = await get<RawScCollection<T> | T[]>(path)
+  if (!raw || typeof raw !== 'object') throw new ScApiError('invalid', 'invalid SoundCloud page')
+  return Array.isArray(raw) ? { collection: raw } : raw
+}
+
+async function allPages<T>(path: string): Promise<T[]> {
+  const version = accountVersion
+  const seen = new Set<string>()
+  const items: T[] = []
+  let next: string | undefined = path
+  while (next && !seen.has(next) && seen.size < 25) {
+    seen.add(next)
+    const page: RawScCollection<T> = await readPage(next)
+    if (version !== accountVersion) throw new ScApiError('signedOut', '')
+    items.push(...(page.collection ?? []))
+    next = nextPath(page.next_href)
+  }
+  return items
+}
 
 export interface ScPage<T> {
   items: T[]
@@ -56,18 +86,19 @@ export interface ScPage<T> {
   next?: string
 }
 
-/** An api-v2 `next_href` as a path for `sc_api`; nothing for anything that is not api-v2. */
+/** Pagination stays on the API for the current SoundCloud session. */
 export function nextPath(href?: string | null): string | undefined {
   if (!href) return undefined
   try {
     const u = new URL(href)
-    return u.protocol === 'https:' && u.host === 'api-v2.soundcloud.com' ? u.pathname + u.search : undefined
+    const host = browserAccount ? 'api.soundcloud.com' : 'api-v2.soundcloud.com'
+    return u.protocol === 'https:' && u.host === host && !u.username && !u.password && !u.hash ? u.pathname + u.search : undefined
   } catch {
     return undefined
   }
 }
 
-const track = (r: RawScTrack) => normalizeScTrack(r, likedIds.has(r.id))
+const track = (r: RawScTrack) => normalizeScTrack(r, likedIds.has(r.id) || (browserAccount && r.user_favorite === true))
 /** Not a stub: the track itself, not just its id. */
 const full = (r: RawScTrack | undefined): boolean => !!r?.title
 const fullOnes = (list: (RawScTrack | undefined)[]): RawScTrack[] => list.filter((r): r is RawScTrack => full(r))
@@ -91,6 +122,11 @@ export async function getSelections(): Promise<ScSelection[]> {
     .filter((s) => s.title && s.playlists.length)
 }
 
+export async function getRecentlyPlayed(): Promise<Track[]> {
+  const raw = await readPage<RawScTrack>('/me/recently-played/tracks')
+  return fullOnes(raw.collection ?? []).map(track)
+}
+
 /** Full tracks for these ids, 50 per request, in the order asked; unknown ones are left out. */
 export async function getTracks(ids: number[]): Promise<Track[]> {
   const uniqueIds = [...new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0))]
@@ -98,16 +134,19 @@ export async function getTracks(ids: number[]): Promise<Track[]> {
   const byId = new Map<number, Track>()
   for (let i = 0; i < uniqueIds.length; i += 50) {
     const chunk = uniqueIds.slice(i, i + 50)
-    const raw = await get<RawScTrack[]>(`/tracks?ids=${chunk.join(',')}`)
-    for (const r of fullOnes(Array.isArray(raw) ? raw : [])) byId.set(r.id, track(r))
+    const raw = browserAccount
+      ? await readPage<RawScTrack>(`/tracks?urns=${encodeURIComponent(chunk.map((id) => urn('tracks', id)).join(','))}&${partitioned(50)}`)
+      : await readPage<RawScTrack>(`/tracks?ids=${chunk.join(',')}`)
+    for (const r of fullOnes(raw.collection ?? [])) byId.set(r.id, track(r))
   }
   return ids.map((id) => byId.get(id)).filter((t): t is Track => !!t)
 }
 
 /** A playlist or a system playlist with all its tracks (stubs filled in). */
 export async function getPlaylistWithTracks(p: Pick<Playlist, 'id' | 'urn'>): Promise<{ playlist: Playlist; tracks: Track[] }> {
-  const raw = await get<RawScPlaylist>(p.urn ? `/system-playlists/${p.urn}` : `/playlists/${p.id}`)
-  const list = raw.tracks ?? []
+  const path = p.urn ? `/system-playlists/${p.urn}` : `/playlists/${browserAccount ? urn('playlists', p.id) : p.id}`
+  const raw = await get<RawScPlaylist>(browserAccount && !p.urn ? `${path}?show_tracks=false` : path)
+  const list = browserAccount && !p.urn ? await allPages<RawScTrack>(`${path}/tracks?linked_partitioning=true`) : (raw.tracks ?? [])
   const missing = list.filter((t) => !full(t)).map((t) => t.id)
   const filled = new Map((await getTracks(missing)).map((t) => [t.id, t]))
   const tracks = list.map((r) => (full(r) ? track(r) : filled.get(r.id))).filter((t): t is Track => !!t)
@@ -116,30 +155,34 @@ export async function getPlaylistWithTracks(p: Pick<Playlist, 'id' | 'urn'>): Pr
 
 /** «Лента»: uploads and reposts of the people followed. */
 export async function getStream(cursor?: string): Promise<{ tracks: Track[]; playlists: Playlist[]; next?: string }> {
-  const raw = await get<RawScCollection<RawScStreamItem>>(cursor ?? '/stream?limit=40')
+  const raw = browserAccount ? await publicFeed(cursor) : await get<RawScCollection<RawScStreamItem>>(cursor ?? '/stream?limit=40')
   const { tracks, playlists } = streamItems(raw.collection ?? [])
   return { tracks: tracks.map((t) => ({ ...t, liked: likedIds.has(t.id) })), playlists, next: nextPath(raw.next_href) }
 }
 
 export async function getLikes(userId: number, cursor?: string): Promise<ScPage<Track>> {
   const version = likesVersion
-  const raw = await get<RawScCollection<RawScLike>>(cursor ?? `/users/${userId}/track_likes?limit=200`)
   const isMe = meId !== 0 && userId === meId
-  const items = fullOnes((raw.collection ?? []).map((l) => l.track)).map((r) =>
+  const page = browserAccount
+    ? await readPage<RawScTrack>(cursor ?? `${isMe ? '/me' : userPath(userId)}/likes/tracks?${partitioned(200)}`)
+        .then((data) => ({ tracks: data.collection, next: data.next_href }))
+    : await readPage<RawScLike>(cursor ?? `/users/${userId}/track_likes?limit=200`)
+        .then((data) => ({ tracks: data.collection?.map((item) => item.track), next: data.next_href }))
+  const items = fullOnes(page.tracks ?? []).map((r) =>
     normalizeScTrack(r, isMe ? true : likedIds.has(r.id)),
   )
   if (isMe && version === likesVersion) {
     if (cursor === undefined) likedIds.clear()
     for (const t of items) likedIds.add(t.id)
   }
-  return { items, next: nextPath(raw.next_href) }
+  return { items, next: nextPath(page.next) }
 }
 
 async function setLiked(t: Pick<Track, 'id'>, liked: boolean): Promise<void> {
   const account = meId
   const version = accountVersion
   if (!account) throw new ScApiError('signedOut', '')
-  await call(liked ? 'PUT' : 'DELETE', `/users/${account}/track_likes/${t.id}`)
+  await call(liked ? (browserAccount ? 'POST' : 'PUT') : 'DELETE', browserAccount ? `/likes/tracks/${urn('tracks', t.id)}` : `/users/${account}/track_likes/${t.id}`)
   if (meId !== account || version !== accountVersion) throw new ScApiError('signedOut', '')
   likesVersion++
   if (liked) likedIds.add(t.id)
@@ -152,33 +195,24 @@ export const unlike = (t: Pick<Track, 'id'>) => setLiked(t, false)
 export interface ScPlaylistLikes { ids: number[]; urns: string[] }
 type PlaylistTarget = Pick<Playlist, 'id' | 'urn'>
 const systemPlaylistUrn = (urn: string) => /^soundcloud:system-playlists:[A-Za-z0-9:_-]+$/.test(urn)
+const likedPlaylists = `/me/likes/playlists?${partitioned(200)}`
+const likedStations = `/me/likes/system-playlists?${partitioned(200)}`
 
 /** SoundCloud keeps ordinary playlist ids and system playlist urns in separate lists. */
 export async function getPlaylistLikes(): Promise<ScPlaylistLikes> {
-  const account = meId
-  const version = accountVersion
-  if (!account) return { ids: [], urns: [] }
-  const maxPages = 25
-  const all = async <T>(path: string): Promise<T[]> => {
-    const out = new Set<T>()
-    const seen = new Set<string>()
-    let next: string | undefined = path
-    let pages = 0
-    while (next && !seen.has(next) && pages < maxPages) {
-      seen.add(next)
-      pages++
-      const page: RawScCollection<T> = await get(next)
-      if (meId !== account || version !== accountVersion) throw new ScApiError('signedOut', '')
-      for (const value of page.collection ?? []) out.add(value)
-      next = nextPath(page.next_href)
+  if (!meId) return { ids: [], urns: [] }
+  if (browserAccount) {
+    const [playlists, stations] = await Promise.all([allPages<RawScPlaylist>(likedPlaylists), allPages<RawScPlaylist>(likedStations)])
+    return {
+      ids: [...new Set(playlists.flatMap((p) => typeof p.id === 'number' ? [p.id] : []))],
+      urns: [...new Set(stations.flatMap((p) => p.urn ? [p.urn] : []))],
     }
-    return [...out]
   }
   const [ids, urns] = await Promise.all([
-    all<number>('/me/playlist_likes/ids?limit=5000'),
-    all<string>('/me/system_playlist_likes/urns?limit=5000'),
+    allPages<number>('/me/playlist_likes/ids?limit=5000'),
+    allPages<string>('/me/system_playlist_likes/urns?limit=5000'),
   ])
-  return { ids, urns }
+  return { ids: [...new Set(ids)], urns: [...new Set(urns)] }
 }
 
 export function isPlaylistLiked(p: PlaylistTarget, saved: ScPlaylistLikes): boolean {
@@ -192,7 +226,7 @@ export async function setPlaylistLiked(p: PlaylistTarget, liked: boolean): Promi
   if (!account) throw new ScApiError('signedOut', '')
   if (p.urn ? !systemPlaylistUrn(p.urn) : !Number.isSafeInteger(p.id) || p.id <= 0) throw new ScApiError('invalid', '')
   const resource = p.urn ? `system_playlist_likes/${p.urn}` : `playlist_likes/${p.id}`
-  await call(liked ? 'PUT' : 'DELETE', `/users/${account}/${resource}`)
+  await call(liked ? (browserAccount ? 'POST' : 'PUT') : 'DELETE', browserAccount ? `/likes/playlists/${p.urn ?? urn('playlists', p.id)}` : `/users/${account}/${resource}`)
   if (meId !== account || version !== accountVersion) throw new ScApiError('signedOut', '')
 }
 
@@ -201,6 +235,25 @@ const playlistKey = (p: Playlist) => `${p.id}_${p.urn ?? ''}`
 /** The person's own playlists and albums, then the ones they liked, each once. */
 export async function getMyPlaylists(): Promise<Playlist[]> {
   if (!meId) return []
+  if (browserAccount) {
+    const results = await Promise.allSettled([
+      allPages<RawScPlaylist>(`/me/playlists?${partitioned(200)}&show_tracks=false`),
+      allPages<RawScPlaylist>(likedPlaylists),
+      allPages<RawScPlaylist>(likedStations),
+    ] as const)
+    const [own, playlists, stations] = results
+    if (own.status === 'rejected' && playlists.status === 'rejected' && stations.status === 'rejected') throw own.reason
+    const library = new Map<string, Playlist>()
+    results.forEach((result, index) => {
+      if (result.status !== 'fulfilled') return
+      for (const raw of result.value) {
+        const playlist = { ...normalizeScPlaylist(raw), isOwn: index === 0 }
+        const key = playlistKey(playlist)
+        if (!library.has(key)) library.set(key, playlist)
+      }
+    })
+    return [...library.values()]
+  }
   const [own, albums, library] = await Promise.allSettled([
     get<RawScCollection<RawScPlaylist>>(`/users/${meId}/playlists_without_albums?limit=200`),
     get<RawScCollection<RawScPlaylist>>(`/users/${meId}/albums?limit=200`),
@@ -225,7 +278,7 @@ export async function getMyPlaylists(): Promise<Playlist[]> {
 }
 
 export async function getUser(id: number): Promise<ScUser> {
-  return normalizeScUser(await get<RawScUser>(`/users/${id}`))
+  return normalizeScUser(await get<RawScUser>(userPath(id)))
 }
 
 export async function getUserTopTracks(id: number): Promise<Track[]> {
@@ -234,11 +287,12 @@ export async function getUserTopTracks(id: number): Promise<Track[]> {
 }
 
 export async function getUserTracks(id: number, cursor?: string): Promise<ScPage<Track>> {
-  const raw = await get<RawScCollection<RawScTrack>>(cursor ?? `/users/${id}/tracks?limit=50`)
+  const raw = await readPage<RawScTrack>(cursor ?? `${userPath(id)}/tracks?${browserAccount ? partitioned(50) : 'limit=50'}`)
   return { items: fullOnes(raw.collection ?? []).map(track), next: nextPath(raw.next_href) }
 }
 
 export async function getUserPlaylists(id: number): Promise<Playlist[]> {
+  if (browserAccount) return (await allPages<RawScPlaylist>(`${userPath(id)}/playlists?${partitioned(50)}&show_tracks=false`)).map(normalizeScPlaylist)
   const [lists, albums] = await Promise.all([get<RawScCollection<RawScPlaylist>>(`/users/${id}/playlists_without_albums?limit=50`), get<RawScCollection<RawScPlaylist>>(`/users/${id}/albums?limit=50`)])
   return [...(albums.collection ?? []), ...(lists.collection ?? [])].map(normalizeScPlaylist)
 }
@@ -257,14 +311,31 @@ async function mixedPage(path: string): Promise<ScMixedPage> {
 }
 
 /** «Репосты» of a profile, a page at a time. */
-export const getUserReposts = (id: number, cursor?: string) => mixedPage(cursor ?? `/stream/users/${id}/reposts?limit=50`)
+export const getUserReposts = (id: number, cursor?: string) => browserAccount ? publicMixedPage(id, 'reposts', cursor) : mixedPage(cursor ?? `/stream/users/${id}/reposts?limit=50`)
 
 /** «Лайки» of a profile (tracks and playlists), a page at a time. */
-export const getUserLikes = (id: number, cursor?: string) => mixedPage(cursor ?? `/users/${id}/likes?limit=50`)
+export const getUserLikes = (id: number, cursor?: string) => browserAccount ? publicMixedPage(id, 'likes', cursor) : mixedPage(cursor ?? `/users/${id}/likes?limit=50`)
+
+async function publicMixedPage(id: number, kind: 'reposts' | 'likes', cursor?: string): Promise<ScMixedPage> {
+  const base = `${userPath(id)}/${kind}`
+  const [tracksPath, playlistsPath] = cursor ? JSON.parse(cursor) as [string | null, string | null]
+    : [`${base}/tracks?${partitioned(50)}`, `${base}/playlists?${partitioned(50)}`]
+  const [tracks, playlists] = await Promise.all([
+    tracksPath ? readPage<RawScTrack>(tracksPath) : null,
+    playlistsPath ? readPage<RawScPlaylist>(playlistsPath) : null,
+  ])
+  const next = [nextPath(tracks?.next_href), nextPath(playlists?.next_href)]
+  return {
+    tracks: fullOnes(tracks?.collection ?? []).map(track),
+    playlists: (playlists?.collection ?? []).map(normalizeScPlaylist),
+    next: next.some(Boolean) ? JSON.stringify(next) : undefined,
+  }
+}
 
 /** Whom the signed-in person follows (ids); nothing is asked while signed out. */
 export async function getMyFollowings(): Promise<number[]> {
   if (!meId) return []
+  if (browserAccount) return (await allPages<RawScUser>(`${userPath(meId)}/followings?${partitioned(200)}`)).map((user) => user.id)
   const out: number[] = []
   let path: string | undefined = `/users/${meId}/followings/ids?limit=5000`
   for (let page = 0; path && page < 4; page++) {
@@ -280,9 +351,29 @@ export async function getMyFollowings(): Promise<number[]> {
 /** A feed item's track knows whether it is liked here. */
 const withLikes = (items: FeedItem[]): FeedItem[] => items.map((i) => (i.track ? { ...i, track: { ...i.track, liked: likedIds.has(i.track.id) } } : i))
 
+async function publicFeed(cursor?: string): Promise<RawScCollection<RawScActivity>> {
+  type Entry = { type?: string; created_at?: string; origin?: RawScTrack | RawScPlaylist; reposter?: string }
+  const raw = await readPage<Entry>(cursor ?? '/me/feed?limit=40')
+  const reposters = [...new Set((raw.collection ?? []).flatMap((item) => item.reposter && /^soundcloud:users:\d+$/.test(item.reposter) ? [item.reposter] : []))]
+  const people = reposters.length
+    ? await readPage<RawScUser>(`/users?urns=${encodeURIComponent(reposters.join(','))}&${partitioned(50)}`).catch(() => null)
+    : null
+  const byUrn = new Map((people?.collection ?? []).map((user) => [urn('users', user.id), user]))
+  return {
+    next_href: raw.next_href,
+    collection: (raw.collection ?? []).flatMap<RawScActivity>(({ type, created_at, origin, reposter }) => {
+      if (!origin) return []
+      const user = reposter ? byUrn.get(reposter) ?? { id: Number(reposter.split(':').at(-1)), username: 'Пользователь SoundCloud' } : origin.user
+      if (type?.startsWith('track')) return [{ type, created_at, user, track: origin as RawScTrack }]
+      if (type?.startsWith('playlist')) return [{ type, created_at, user, playlist: origin as RawScPlaylist }]
+      return []
+    }),
+  }
+}
+
 /** SoundCloud's own stream (new tracks and reposts of the people followed), a page at a time. */
 export async function getStreamFeed(cursor?: string): Promise<{ items: FeedItem[]; next?: string }> {
-  const raw = await get<RawScCollection<RawScActivity>>(cursor ?? '/stream?limit=40')
+  const raw = browserAccount ? await publicFeed(cursor) : await get<RawScCollection<RawScActivity>>(cursor ?? '/stream?limit=40')
   return { items: withLikes(streamFeed(raw.collection ?? [])), next: nextPath(raw.next_href) }
 }
 
@@ -315,7 +406,7 @@ export async function getFeedPeople(): Promise<FeedPerson[]> {
 
 /** The people someone follows, a page at a time (with their counts). */
 export async function getFollowingUsers(id: number, cursor?: string): Promise<ScPage<ScUser>> {
-  const raw = await get<RawScCollection<RawScUser>>(cursor ?? `/users/${id}/followings?limit=50`)
+  const raw = await readPage<RawScUser>(cursor ?? `${userPath(id)}/followings?${browserAccount ? partitioned(50) : 'limit=50'}`)
   return { items: (raw.collection ?? []).map(normalizeScUser), next: nextPath(raw.next_href) }
 }
 
@@ -324,28 +415,30 @@ export async function getFollowingUsers(id: number, cursor?: string): Promise<Sc
 export async function follow(u: Pick<ScUser, 'id' | 'permalink'>): Promise<void> {
   if (!meId) throw new ScApiError('signedOut', '')
   if (!Number.isSafeInteger(u.id) || u.id <= 0 || u.id === meId) throw new ScApiError('invalid', 'bad follow target')
-  await call('POST', `/me/followings/${u.id}`)
+  await call(browserAccount ? 'PUT' : 'POST', `/me/followings/${browserAccount ? urn('users', u.id) : u.id}`)
 }
 
 /** Stops following someone (the site's session, like a like). */
 export async function unfollow(id: number): Promise<void> {
   if (!meId) throw new ScApiError('signedOut', '')
   if (!Number.isSafeInteger(id) || id <= 0 || id === meId) throw new ScApiError('invalid', 'bad unfollow target')
-  await call('DELETE', `/me/followings/${id}`)
+  await call('DELETE', `/me/followings/${browserAccount ? urn('users', id) : id}`)
 }
 
 /** Up to 200 newest comments of a track, each at its moment, with the track they belong to. */
 export async function getComments(trackId: number): Promise<{ trackId: number; comments: ScComment[] }> {
-  const raw = await get<RawScCollection<RawScComment>>(`/tracks/${trackId}/comments?threaded=0&filter_replies=1&limit=200`)
+  const path = browserAccount ? `/tracks/${urn('tracks', trackId)}/comments?${partitioned(200)}` : `/tracks/${trackId}/comments?threaded=0&filter_replies=1&limit=200`
+  const raw = await readPage<RawScComment>(path)
   return { trackId, comments: (raw.collection ?? []).map(normalizeScComment).filter((c): c is ScComment => !!c) }
 }
 
 export async function search(q: string): Promise<{ tracks: Track[]; users: ScUser[]; playlists: Playlist[] }> {
   const term = encodeURIComponent(q)
+  const path = (kind: string, limit: number) => browserAccount ? `/${kind}?q=${term}&${partitioned(limit)}` : `/search/${kind}?q=${term}&limit=${limit}`
   const [tracks, users, playlists] = await Promise.allSettled([
-    get<RawScCollection<RawScTrack>>(`/search/tracks?q=${term}&limit=50`),
-    get<RawScCollection<RawScUser>>(`/search/users?q=${term}&limit=12`),
-    get<RawScCollection<RawScPlaylist>>(`/search/playlists?q=${term}&limit=12`),
+    readPage<RawScTrack>(path('tracks', 50)),
+    readPage<RawScUser>(path('users', 12)),
+    readPage<RawScPlaylist>(path('playlists', 12)),
   ])
   if (tracks.status === 'rejected' && users.status === 'rejected' && playlists.status === 'rejected') {
     throw tracks.reason

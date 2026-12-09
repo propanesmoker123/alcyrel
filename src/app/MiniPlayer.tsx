@@ -2,13 +2,15 @@ import { Heart, MonitorSmartphone, MoreHorizontal, Send, Users } from 'lucide-re
 import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from 'react'
 import { albumMenuItems } from '../albums/addMenu'
 import { Artwork } from '../components/Artwork'
+import { EqualizerButton } from '../components/EqualizerPopover'
 import { DevicesButton, openDevicesPanel } from '../connect/DevicesPanel'
 import { IconButton, Spinner } from '../components/controls'
-import { IconBackward, IconForward, IconLyrics, IconNote, IconPause, IconPlay, IconQueue, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
+import { IconBackward, IconEqualizer, IconForward, IconLyrics, IconNote, IconPause, IconPlay, IconQueue, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
-import { AlbumAddButton, HeartButton } from '../components/TrackButtons'
+import { AlbumAddButton, HeartButton, SoundCloudTrackLink } from '../components/TrackButtons'
 import { WaveformScrubber } from '../components/Waveform'
 import { formatTime, fullTrackName } from '../lib/format'
+import { useEqualizer } from '../player/equalizer'
 import { usePlayer } from '../player/store'
 import { openTogetherPanel, TogetherBanner, TogetherButton, useControlledBy } from '../together/TogetherControls'
 import { useTogether } from '../together/session'
@@ -188,12 +190,13 @@ export function MiniPlayer() {
       const liked = isInLibrary(current)
       items.push(
         { label: likeLabel(current, liked), icon: <Heart size={15} fill={liked ? 'currentColor' : 'none'} />, onSelect: () => void toggleLibrary(current) },
-        { label: 'Добавить в альбом Nocturne', submenu: async () => albumMenuItems([current]) },
+        { label: 'Добавить в альбом Alcyrel', submenu: async () => albumMenuItems([current]) },
         { label: 'Поделиться треком', icon: <Send size={15} />, onSelect: () => void shareTrack(current) },
         { separator: true },
       )
     }
     items.push(
+      { label: 'Эквалайзер', icon: <IconEqualizer size={15} />, onSelect: () => useEqualizer.getState().openPopover(null) },
       { label: remoteName ? `Устройства (${remoteName})` : 'Устройства', icon: <MonitorSmartphone size={15} />, onSelect: openDevicesPanel },
       { label: togetherRole ? 'Слушать вместе (активно)' : 'Слушать вместе', icon: <Users size={15} />, onSelect: openTogetherPanel },
     )
@@ -207,7 +210,12 @@ export function MiniPlayer() {
         <div className={s.meta}>
           {current ? (
             <>
-              <button type="button" className={s.artButton} onClick={() => openNowPlaying()} aria-label="Открыть «Сейчас играет»">
+              <button
+                type="button"
+                className={s.artButton}
+                onClick={() => openNowPlaying(current.service === 'youtube' ? 'queue' : undefined)}
+                aria-label="Открыть «Сейчас играет»"
+              >
                 <Artwork src={current.cover?.s} size={52} radius={8} seed={current.key} />
               </button>
               <div className={s.titles}>
@@ -225,6 +233,7 @@ export function MiniPlayer() {
                 {remoteName && <div className={`${s.remote} truncate`}>Играет на «{remoteName}»</div>}
               </div>
               <div className={s.marks}>
+                <SoundCloudTrackLink track={current} size={30} iconSize={18} />
                 <HeartButton track={current} size={30} iconSize={17} />
                 <AlbumAddButton className={s.markAdd} track={current} size={30} iconSize={18} />
               </div>
@@ -247,8 +256,8 @@ export function MiniPlayer() {
             <IconButton size={36} plain label="Предыдущий" onClick={() => prev()} disabled={locked}>
               <IconBackward size={22} />
             </IconButton>
-            <IconButton className={s.play} size={40} plain label={isPlaying ? 'Пауза' : 'Играть'} onClick={toggle} disabled={!current}>
-              {isLoading && isPlaying ? <Spinner size={20} /> : isPlaying ? <IconPause size={26} /> : <IconPlay size={26} />}
+            <IconButton className={s.play} size={40} plain label={isPlaying || isLoading ? 'Пауза' : 'Играть'} onClick={toggle} disabled={!current}>
+              {isLoading ? <Spinner size={20} /> : isPlaying ? <IconPause size={26} /> : <IconPlay size={26} />}
             </IconButton>
             <IconButton size={36} plain label="Следующий" onClick={() => next(true)} disabled={locked}>
               <IconForward size={22} />
@@ -277,6 +286,7 @@ export function MiniPlayer() {
           <IconButton className={s.moreBtn} size={32} active={Boolean(remoteName || togetherRole)} label="Ещё" onClick={openMoreMenu}>
             <MoreHorizontal size={18} />
           </IconButton>
+          <EqualizerButton />
           <IconButton size={32} label="Текст" active={nowPlayingTab === 'lyrics'} onClick={() => toggleNowPlaying('lyrics')} disabled={!current}>
             <IconLyrics size={18} />
           </IconButton>

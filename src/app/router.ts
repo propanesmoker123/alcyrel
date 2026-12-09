@@ -28,7 +28,12 @@ export type Route =
   | { name: 'sc-playlist'; id: number; urn?: string; title?: string }
   | { name: 'sc-user'; id: number; title?: string }
   | { name: 'sc-search'; q?: string }
-  /** «Моё»: Nocturne's own albums, across services */
+  | { name: 'yt-home' }
+  | { name: 'yt-search'; q?: string }
+  | { name: 'yt-you'; tab: 'channel' | 'history' | 'playlists' | 'watch-later' | 'liked' | 'your-videos' }
+  | { name: 'yt-playlist'; id: string; title?: string }
+  | { name: 'yt-channel'; id: string; title?: string }
+  /** «Моё»: Alcyrel's own albums, across services */
   | { name: 'albums' }
   | { name: 'album'; id: string }
 
@@ -36,6 +41,7 @@ export type Route =
 export function routeService(r: Route): ServiceId | null {
   if (r.name === 'spotify' || r.name.startsWith('spotify-')) return 'spotify'
   if (r.name.startsWith('sc-')) return 'sc'
+  if (r.name.startsWith('yt-')) return 'youtube'
   if (r.name === 'recent' || r.name === 'settings' || r.name === 'albums' || r.name === 'album') return null
   return 'vk'
 }
@@ -46,13 +52,22 @@ export function routeSection(r: Route): 'mine' | ServiceId | null {
   return routeService(r)
 }
 
-/** Where a tap on a track's artist goes: their Spotify/SoundCloud profile, or the VK artist page. */
+/** Where a tap on a track's artist goes: their Spotify/SoundCloud/YouTube profile, or the VK artist page. */
 export function artistRoute(t: Track, a: { id?: string; name: string } | undefined = t.artists[0]): Route {
+  if (serviceOf(t) === 'youtube') {
+    const cid = a?.id ?? t.channelId
+    if (cid) return { name: 'yt-channel', id: cid, title: a?.name ?? t.artist }
+    return { name: 'yt-search', q: a?.name ?? t.artist }
+  }
   if (serviceOf(t) === 'spotify') {
     if (a?.id) return { name: 'spotify-artist', id: a.id, title: a.name }
     return { name: 'spotify-search', q: a?.name ?? t.artist }
   }
-  if (serviceOf(t) === 'sc' && a?.id && /^\d+$/.test(a.id)) return { name: 'sc-user', id: Number(a.id), title: a.name }
+  if (serviceOf(t) === 'sc') {
+    const id = a?.id && /^\d+$/.test(a.id) ? Number(a.id) : 0
+    if (id > 0 && Number.isSafeInteger(id)) return { name: 'sc-user', id, title: a?.name }
+    return { name: 'sc-search', q: a?.name ?? t.artist }
+  }
   return { name: 'artist', id: a?.id, artist: a?.name ?? t.artist }
 }
 

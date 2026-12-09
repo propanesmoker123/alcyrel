@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-yt-captions"
+description = "Enables the yt_captions command without any pre-configured scope."
+commands.allow = ["yt_captions"]
+
+[[permission]]
+identifier = "deny-yt-captions"
+description = "Denies the yt_captions command without any pre-configured scope."
+commands.deny = ["yt_captions"]

@@ -1,4 +1,5 @@
 import type { RepeatMode } from '../player/queue'
+import type { ServiceId } from '../vk/models'
 
 /** Event names shared by the main window, the island and Rust. */
 export const EV = {
@@ -12,6 +13,8 @@ export const EV = {
   islandSet: 'island:set',
   /** Waveform of the current track for the island (main → island). */
   islandWave: 'island:wave',
+  /** Custom system tray menu opened by Rust (`{ anchor: 'top' | 'bottom' }`). */
+  trayOpen: 'tray:open',
   /** Quick search window (Ctrl+Alt+F): shown by Rust, which then sends this to it. */
   quickOpen: 'quick:open',
   /** quick search → main: the query typed so far */
@@ -20,18 +23,33 @@ export const EV = {
   quickResults: 'quick:results',
   /** quick search → main: play a found track now or right after the current one */
   quickPlay: 'quick:play',
+  /** Rust → main: browser returned to Alcyrel via `nocturne://auth/...`. */
+  authReturned: 'auth:returned',
   sessionReady: 'session:ready',
   sessionLoggedOut: 'session:logged-out',
+  /** VK login window was closed by the user before finishing sign-in. */
+  sessionLoginClosed: 'session:login-closed',
   /** VK keeps asking to try again (or the network is down): the app retries for a few minutes. */
   sessionBusy: 'session:busy',
+  /** System browser returned a VK ID authorization code for the active sign-in attempt. */
+  sessionBrowserReturned: 'session:browser-returned',
   /** Rust → main: the SoundCloud status changed (`{ state, user }`). */
   scStatus: 'sc:status',
   /** Rust → main: a SoundCloud sign-in ended without a key (`{ message, cancelled }`). */
   scLoginFailed: 'sc:login-failed',
+  scLoginGuidance: 'sc:login-guidance',
+  scBrowserReturned: 'sc:browser-returned',
+  /** Rust → main: SoundCloud in-app Google sign-in handoff lifecycle. */
+  scBrowserHandoff: 'sc:browser-handoff',
+  /** System browser returned a Spotify authorization code for the active sign-in attempt. */
+  spotifyBrowserReturned: 'spotify:browser-returned',
+  /** Rust → main: Spotify in-app Google sign-in handoff lifecycle. */
+  spotifyBrowserHandoff: 'spotify:browser-handoff',
 } as const
 
 export interface IslandTrack {
   key: string
+  service?: ServiceId
   title: string
   artist: string
   cover?: string
@@ -92,7 +110,7 @@ export interface QuickResults {
   own: QuickTrack[]
   others: QuickTrack[]
   /** Active service whose catalog was searched. */
-  service?: 'vk' | 'sc' | 'spotify'
+  service?: ServiceId
   /** True while SoundCloud likes beyond the first cursor page are still loading into the shared cache. */
   ownPartial?: boolean
   /** Still waiting for the library or VK. */

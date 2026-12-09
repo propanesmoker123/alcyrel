@@ -3,11 +3,16 @@ import { toast } from '../app/toast'
 import { journal } from '../lib/journal'
 import { debouncedSaver, loadJSON } from '../lib/persist'
 import { useSettings } from '../lib/settings'
+import { invoke, isTauri } from '../lib/tauri'
 import * as sc from '../sc/api'
 import type { ScPlaybackSource } from '../sc/playback'
 import { describeScError, SC_UNREACHABLE, ScApiError } from '../sc/errors'
 import * as vk from '../vk/api'
-import { serviceOf, type Track } from '../vk/models'
+import { describeError, VkError } from '../vk/errors'
+import { serviceOf, type ServiceId, type Track } from '../vk/models'
+import { extractVideoId, resolveYouTubeStream } from '../youtube/api'
+import { useYtLocal } from '../youtube/localStore'
+import { useYtStreamMeta } from '../youtube/streamCache'
 import { engine } from './engine'
 import { dedupeAppend, heardBetween, heardEnough, needsFreshUrl, prevAction } from './logic'
 import { clearPreload, clearPreloadExcept, syncNextPreload, takePreloadedSource } from './preload'
@@ -17,7 +22,7 @@ import { beginWaveform, captureSource } from './waveform'
 export interface QueueSource {
   kind: 'list' | 'mix'
   label?: string
-  service?: 'vk' | 'sc' | 'spotify'
+  service?: ServiceId
   seed?: string
   contextUri?: string
 }
@@ -61,7 +66,7 @@ export interface PlayerState {
 
   /** `startAt` (seconds) and `paused` start the first track somewhere other than the top, or without playing. */
   playList(tracks: Track[], index: number, opts?: PlayListOptions): void
-  playMix(service?: 'vk' | 'spotify'): Promise<void>
+  playMix(): Promise<void>
   playRadio(track: Track): Promise<void>
   toggle(): void
   play(): void
@@ -85,6 +90,7 @@ export interface PlayerState {
   playNextFromQueue(orderPos: number): void
   jumpTo(orderPos: number): void
   updateTrack(key: string, patch: Partial<Track>): void
+  clearHistory(): void
 }
 
 const isPlayable = (t: Track) => t.playable
@@ -181,9 +187,9 @@ export function nextPreloadTarget(q: Q.QueueState<Track> | null): Track | null {
 export function setPlayerRemote(r: PlayerRemote | null) {
   if (r && !remote) {
     const s = usePlayer.getState()
-    beforeRemote = { queue: s.queue, current: s.current, source: s.source, position: s.position, duration: s.duration, volume: s.volume, muted: s.muted, shuffle: s.shuffle, repeat: s.repeat }
+    beforeRemote = { queue: s.queue, current: s.current, source: s.source, position: livePosition(), duration: s.duration, volume: s.volume, muted: s.muted, shuffle: s.shuffle, repeat: s.repeat }
     remote = r
-    stopScWatch()
+    stopStreamWatch()
     // a load still on its way never starts, and this device's own audio stops for good
     activeLoad = null
     selectionToken++
@@ -193,17 +199,36 @@ export function setPlayerRemote(r: PlayerRemote | null) {
     currentFullyLoaded = false
     clearPreload()
     engine.stop()
+    usePlayer.setState({ isPlaying: false, isLoading: false, buffered: 0 })
   }
   if (!r && remote && beforeRemote) {
-    usePlayer.setState({ ...beforeRemote, isPlaying: false, isLoading: false, remoteName: null, remoteNear: null })
+    const localState = beforeRemote
     beforeRemote = null
+    remote = null
+    usePlayer.setState({ ...localState, isPlaying: false, isLoading: false, remoteName: null, remoteNear: null, buffered: 0 })
+    return
   }
   remote = r
 }
 
 export function showRemote(v: RemoteView) {
   if (!remote) return
-  usePlayer.setState({ remoteName: v.name, remoteNear: v.near ?? null, queue: null, current: v.track, position: v.position, duration: v.duration, isPlaying: v.playing, isLoading: false, volume: v.volume, shuffle: v.shuffle, repeat: v.repeat })
+  usePlayer.setState({
+    remoteName: v.name,
+    remoteNear: v.near ?? null,
+    queue: null,
+    source: null,
+    current: v.track,
+    position: v.position,
+    duration: v.duration,
+    buffered: 0,
+    isPlaying: v.playing,
+    isLoading: false,
+    volume: v.volume,
+    muted: v.volume === 0,
+    shuffle: v.shuffle,
+    repeat: v.repeat,
+  })
 }
 
 interface TrackLoad {
@@ -220,12 +245,11 @@ let selectionToken = 0
 let extendInFlight: { session: number; promise: Promise<void> } | null = null
 let pendingAdvance: { session: number; manual: boolean; autoplay: boolean } | null = null
 let currentFullyLoaded = false
-/** Without a VPN, SoundCloud's stream hosts in Russia take the connection and send nothing. */
-export const SC_START_TIMEOUT_MS = 15_000
-let scWatch: ReturnType<typeof setTimeout> | undefined
-function stopScWatch() {
-  clearTimeout(scWatch)
-  scWatch = undefined
+const STREAM_TIMEOUT_MS = { vk: 20_000, sc: 15_000, youtube: 20_000 }
+let streamWatch: ReturnType<typeof setTimeout> | undefined
+function stopStreamWatch() {
+  clearTimeout(streamWatch)
+  streamWatch = undefined
 }
 let consecutiveFailures = 0
 let volumeModified = false
@@ -233,6 +257,7 @@ let volumeModified = false
 let heard = { key: '', seconds: 0, last: 0, recorded: false }
 const sessionSaver = debouncedSaver('session', 1200)
 const historySaver = debouncedSaver('history', 2000)
+let historyCleared = false
 
 export const usePlayer = create<PlayerState>((set, get) => {
   const currentLoad = () => !remote && activeLoad?.key === get().current?.key ? activeLoad : null
@@ -244,7 +269,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   const stopLoaded = () => {
     activeLoad = null
     pendingAdvance = null
-    stopScWatch()
+    stopStreamWatch()
     currentFullyLoaded = false
     clearPreload()
     engine.stop()
@@ -266,15 +291,26 @@ export const usePlayer = create<PlayerState>((set, get) => {
   const extendMixIfNeeded = (): Promise<void> => {
     const { source, queue } = get()
     if (source?.kind !== 'mix' || !queue || Q.upcoming(queue).filter(isPlayable).length > 3) return Promise.resolve()
+    if (source.service === 'spotify' && !source.seed) return Promise.resolve()
     if (extendInFlight && extendInFlight.session === queueSession) return extendInFlight.promise
     const session = queueSession
     let promise!: Promise<void>
     promise = (async () => {
       try {
         let incoming: Track[] = []
-        if (source.service === 'spotify') {
+        if (source.service === 'spotify' && source.seed) {
           const sp = await import('../spotify/api')
-          incoming = source.seed ? await sp.getTrackRadio(source.seed) : await sp.getSpotifyMix()
+          incoming = await sp.getTrackRadio(source.seed)
+        } else if (source.service === 'youtube') {
+          const curTrack = get().current
+          const seedVideoId =
+            (curTrack && serviceOf(curTrack) === 'youtube' ? extractVideoId(curTrack) : null) || source.seed || null
+          if (seedVideoId) {
+            const cached = useYtStreamMeta.getState().getValid(seedVideoId)
+            const resolved =
+              cached ?? (await resolveYouTubeStream({ key: `yt_${seedVideoId}`, youtubeId: seedVideoId }))
+            incoming = resolved.related
+          }
         } else {
           incoming = await vk.getStreamMix(20)
         }
@@ -316,15 +352,28 @@ export const usePlayer = create<PlayerState>((set, get) => {
     return promise
   }
 
-  /** A SoundCloud stream that has not started this long after loading is not going to. */
-  const watchScStart = (load: TrackLoad, t: Track) => {
-    if (scWatch !== undefined || !load.autoplay || (engine.playing && !engine.waiting)) return
-    scWatch = setTimeout(() => {
-      scWatch = undefined
-      if (engineLoad() !== load || !load.autoplay || (engine.playing && !engine.waiting)) return
-      journal('player', 'sc: audio did not start within the loading timeout')
-      onFailure(t, SC_UNREACHABLE, load.autoplay)
-    }, SC_START_TIMEOUT_MS)
+  const watchStream = (load: TrackLoad, t: Track) => {
+    const service = serviceOf(t)
+    if (service === 'spotify' || streamWatch !== undefined || !load.autoplay || !engine.waiting) return
+    streamWatch = setTimeout(() => {
+      streamWatch = undefined
+      if (engineLoad() !== load || !load.autoplay || !engine.waiting) return
+      journal('player', `${service}: audio stalled beyond the loading timeout`)
+      const position = engine.position
+      if (!load.retried && (service === 'vk' || position > load.startAt + 0.5)) {
+        clearPreload()
+        void loadCurrent(true, position, true)
+      } else {
+        onFailure(
+          t,
+          service === 'sc'
+            ? SC_UNREACHABLE
+            : service === 'youtube'
+              ? 'Поток YouTube не отвечает. Проверьте подключение к интернету.'
+              : 'Поток VK не отвечает. Проверьте подключение к интернету.',
+        )
+      }
+    }, STREAM_TIMEOUT_MS[service])
   }
 
   /** Why a SoundCloud track got no stream link, in the person's words. */
@@ -347,20 +396,57 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const intent: TrackLoad = { key: t.key, startAt, autoplay, retried, attached: false }
     activeLoad = intent
     currentFullyLoaded = false
-    stopScWatch()
+    stopStreamWatch()
     clearPreloadExcept(t.key)
     set({ current: t, position: startAt, duration: t.duration, buffered: 0, isPlaying: false, isLoading: autoplay })
-    beginWaveform(t.key, t.duration)
     let track = t
     let scSource: ScPlaybackSource | undefined
     const service = serviceOf(t)
     const preloaded = service === 'spotify' || retried ? null : takePreloadedSource(t)
-    // The outgoing stream only has a role during a deliberate crossfade.
+    // Stop the outgoing stream BEFORE starting the incoming track's waveform capture so
+    // engine.stop() -> clearWaveformCapture() never wipes the new Capture instance.
     const needsVkLink = service === 'vk' && (retried || needsFreshUrl(t, Date.now()))
-    if (overlapSec === 0 && ((service === 'sc' && !preloaded?.scSource) || (needsVkLink && !preloaded?.url))) engine.stop()
+    if (
+      overlapSec === 0 &&
+      ((service === 'sc' && !preloaded?.scSource) ||
+        (service === 'youtube' && !preloaded?.url) ||
+        (needsVkLink && !preloaded?.url))
+    ) {
+      engine.stop()
+    }
+    beginWaveform(t.key, t.duration)
     if (service === 'spotify') {
       const spId = t.spotifyId || (t.url?.startsWith('spotify:track:') ? t.url.slice('spotify:track:'.length) : '')
       if (spId) track = { ...t, url: `spotify:track:${spId}`, urlFetchedAt: Date.now() }
+    } else if (service === 'youtube') {
+      try {
+        const ytStream = await resolveYouTubeStream(t, retried)
+        if (activeLoad !== intent) return
+        const streamUrl = ytStream.audioUrl || ytStream.hlsUrl || ''
+        const resolvedDuration = ytStream.durationSec > 0 ? ytStream.durationSec : t.duration
+        track = {
+          ...t,
+          url: streamUrl,
+          duration: resolvedDuration,
+          isLive: ytStream.isLive || t.isLive,
+          urlFetchedAt: ytStream.fetchedAt,
+        }
+        replaceTrack(track)
+        if (resolvedDuration > 0 && resolvedDuration !== get().duration) {
+          set({ duration: resolvedDuration })
+        }
+        useYtLocal.getState().recordWatch(track)
+      } catch (e) {
+        if (activeLoad !== intent) return
+        journal('player', 'youtube: stream lookup failed')
+        const msg = e instanceof Error ? e.message : String(e)
+        onFailure(
+          t,
+          /[а-яё]/i.test(msg) ? msg : 'Не удалось получить поток видео YouTube',
+          intent.autoplay,
+        )
+        return
+      }
     } else if (service === 'sc') {
       if (preloaded?.scSource) {
         scSource = preloaded.scSource
@@ -374,8 +460,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
           replaceTrack(track)
         } catch (e) {
           if (activeLoad !== intent) return
-          journal('player', `sc: stream lookup failed (${ScApiError.from(e).kind})`)
-          onFailure(t, scLinkFailure(e), intent.autoplay)
+          const scErr = ScApiError.from(e)
+          journal('player', `sc: stream lookup failed (${scErr.kind})`)
+          onFailure(t, scLinkFailure(e), intent.autoplay, scErr.kind === 'signedOut')
           return
         }
       }
@@ -394,9 +481,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
             onFailure(t, undefined, intent.autoplay)
             return
           }
-        } catch {
+        } catch (e) {
           if (activeLoad !== intent) return
+          const vkErr = VkError.from(e)
           journal('player', 'vk: fresh link lookup failed')
+          if (vkErr.isAuth) {
+            onFailure(t, 'Сессия VK закончилась — войдите снова', intent.autoplay, true)
+            return
+          }
           if (retried) {
             onFailure(t, undefined, intent.autoplay)
             return
@@ -422,10 +514,39 @@ export const usePlayer = create<PlayerState>((set, get) => {
             spotifyDuration: track.duration,
           }
         : undefined
+    let playUrl = track.url
+    let rawUrl: string | undefined
+    if (
+      isTauri() &&
+      service !== 'spotify' &&
+      !scSource?.drm &&
+      playUrl &&
+      !playUrl.toLowerCase().includes('.m3u8') &&
+      !playUrl.startsWith('blob:') &&
+      !/^http:\/\/ytstream\.localhost\/|^ytstream:\/\//i.test(playUrl)
+    ) {
+      const candidate = playUrl
+      const registered = await invoke<string>('audio_stream_register', { url: candidate }).catch((err: unknown) => {
+        journal('player', `${service}: audio_stream_register failed (${err instanceof Error ? err.message : String(err)})`)
+        return candidate
+      })
+      if (activeLoad !== intent) return
+      if (typeof registered === 'string' && registered && registered !== candidate) {
+        playUrl = registered
+        rawUrl = candidate
+      }
+    }
     if (intent.autoplay && overlapSec > 0) engine.prepareCrossfade(overlapSec)
     intent.attached = true
+    const streamOpts = scSource
+      ? { drm: scSource.drm, waveformUrl: scSource.waveformUrl, ...(rawUrl ? { rawUrl } : {}) }
+      : spotifyOptions
+        ? spotifyOptions
+        : rawUrl
+          ? { rawUrl }
+          : undefined
     try {
-      engine.load(track.url, intent.startAt, intent.autoplay, scSource ? { drm: scSource.drm, waveformUrl: scSource.waveformUrl } : spotifyOptions)
+      engine.load(playUrl, intent.startAt, intent.autoplay, streamOpts)
     } catch {
       if (activeLoad !== intent) return
       journal('player', `${service}: could not initialize audio source`)
@@ -433,13 +554,18 @@ export const usePlayer = create<PlayerState>((set, get) => {
       return
     }
     if (activeLoad !== intent) return
-    if (service === 'sc') watchScStart(intent, track)
+    watchStream(intent, track)
     void extendMixIfNeeded()
   }
 
   /** `autoplay`: false when the person paused while it loaded — the next track waits too. */
-  const onFailure = (t: Track, reason?: string, autoplay = true) => {
+  const onFailure = (t: Track, reason?: string, autoplay = true, authFailure = false) => {
     stopLoaded()
+    if (authFailure && reason) {
+      consecutiveFailures = 0
+      toast(reason, 'error')
+      return
+    }
     if (serviceOf(t) === 'spotify') {
       toast(reason ?? 'Spotify не запустил трек. Нажмите «Воспроизвести», чтобы повторить попытку.', 'error')
       return
@@ -450,8 +576,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
       consecutiveFailures = 0
       toast(
         serviceOf(t) === 'sc'
-          ? 'SoundCloud не отдаёт звук — без VPN он в России не играет'
-          : 'VK не отдаёт треки. Проверьте интернет и подписку',
+          ? 'SoundCloud не отдаёт звук — проверьте подключение к интернету'
+          : serviceOf(t) === 'youtube'
+            ? 'YouTube не отдаёт поток видео — проверьте подключение к интернету'
+            : 'VK не отдаёт треки. Проверьте интернет и подписку',
         'error',
       )
       return
@@ -466,13 +594,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const load = currentLoad()
     if (load) load.autoplay = autoplay
     if (!autoplay) {
-      stopScWatch()
+      stopStreamWatch()
       engine.pause()
       set({ isLoading: false })
     } else if (load?.attached && (!waitingNext || engine.playing)) {
       engine.play()
       const cur = get().current
-      if (cur && activeLoad === load && serviceOf(cur) === 'sc') watchScStart(load, cur)
+      if (cur && activeLoad === load) watchStream(load, cur)
     } else if ((load && !load.attached) || waitingNext) {
       set({ isLoading: true })
     } else {
@@ -555,13 +683,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
       load.autoplay &&
       engine.playing &&
       serviceOf(cur) !== 'spotify' &&
+      serviceOf(cur) !== 'youtube' &&
       get().repeat !== 'one' &&
       realDur >= Math.max(15, crossfade * 2)
     ) {
       const rem = realDur - position
       if (rem > 0.15 && rem <= crossfade) {
         const nextTrack = nextPreloadTarget(get().queue)
-        if (nextTrack && serviceOf(nextTrack) !== 'spotify') {
+        if (nextTrack && serviceOf(nextTrack) !== 'spotify' && serviceOf(nextTrack) !== 'youtube') {
           // Keep current track on screen during the initial pre-fade tail; switch UI only in the final ~1.2s
           const handoffSec = Math.min(1.5, Math.max(0.9, crossfade * 0.4))
           if (rem > handoffSec) {
@@ -591,9 +720,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const waiting = engine.waiting
     set({ isLoading: load.autoplay && waiting })
     const cur = get().current
+    if (!waiting) stopStreamWatch()
+    else if (cur) watchStream(load, cur)
     if (!waiting && engine.playing && cur) {
       consecutiveFailures = 0
-      stopScWatch()
       if (load.retried && (heard.seconds > 2 || engine.position > load.startAt + 2)) {
         load.retried = false
       }
@@ -622,11 +752,24 @@ export const usePlayer = create<PlayerState>((set, get) => {
     const service = serviceOf(t)
     const detail = (engine.lastError || 'unknown').replace(/\b(?:https?|blob|data):\S+/gi, '[url]')
     const blocked = engine.lastErrorKind === 'blocked'
-    const outcome = blocked || (load.retried && service === 'spotify') ? 'kept selection' : load.retried ? 'advance after failure' : 'retrying current track'
+    const fatal = engine.lastErrorKind === 'fatal'
+    const outcome = blocked || fatal || (load.retried && service === 'spotify') ? 'kept selection' : load.retried ? 'advance after failure' : 'retrying current track'
     journal('player', `${service}: playback error at queue position ${(get().queue?.pos ?? 0) + 1}: ${detail} (${outcome})`)
     if (blocked) {
       stopLoaded()
       toast('Воспроизведение не запустилось. Нажмите «Воспроизвести», чтобы повторить попытку.', 'error')
+      return
+    }
+    const spotifyReason =
+      service === 'spotify' && engine.lastError
+        ? /SIGNED_OUT/i.test(engine.lastError)
+          ? 'Сессия Spotify закончилась — войдите в аккаунт снова'
+          : /[а-яё]/i.test(engine.lastError)
+            ? engine.lastError
+            : undefined
+        : undefined
+    if (fatal) {
+      onFailure(t, spotifyReason, load.autoplay)
       return
     }
     if (!load.retried) {
@@ -634,7 +777,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       void loadCurrent(load.autoplay, engine.position, true)
       return
     }
-    onFailure(t, undefined, load.autoplay)
+    onFailure(t, spotifyReason, load.autoplay)
   })
 
   return {
@@ -678,40 +821,49 @@ export const usePlayer = create<PlayerState>((set, get) => {
       void loadCurrent(!opts?.paused, opts?.startAt ?? 0)
     },
 
-    async playMix(service: 'vk' | 'spotify' = 'vk') {
+    async playMix() {
       if (remote) return remote.playMix()
       const token = ++selectionToken
-      if (service === 'spotify') {
-        try {
-          const sp = await import('../spotify/api')
-          const tracks = await sp.getSpotifyMix()
-          if (token !== selectionToken) return
-          if (!tracks.length) {
-            toast('Не удалось подобрать треки для Spotify Микс', 'error')
-            return
-          }
-          get().playList(tracks, 0, { shuffle: false, source: { kind: 'mix', label: 'Spotify Микс', service: 'spotify' } })
-        } catch (e) {
-          if (token === selectionToken) toast(e instanceof Error ? e.message : 'Не удалось запустить Spotify Микс', 'error')
-        }
-        return
-      }
       try {
         const tracks = await vk.getStreamMix(20)
         if (token !== selectionToken) return
+        if (!tracks.length) {
+          toast('VK не вернул треки для микса. Попробуйте ещё раз.', 'error')
+          return
+        }
         get().playList(tracks, 0, { shuffle: false, source: { kind: 'mix', label: 'VK Микс', service: 'vk' } })
       } catch (e) {
-        if (token !== selectionToken) return
-        const { describeError } = await import('../vk/errors')
-        toast(describeError(e), 'error')
+        if (token === selectionToken) toast(describeError(e), 'error')
       }
     },
 
     async playRadio(track) {
       if (remote) return
+      if (serviceOf(track) === 'youtube') {
+        const vid = extractVideoId(track)
+        if (!vid) {
+          toast('Для этого видео радио недоступно', 'info')
+          return
+        }
+        const token = ++selectionToken
+        try {
+          const resolved = await resolveYouTubeStream(track)
+          if (token !== selectionToken) return
+          const list = dedupeAppend([track], resolved.related)
+          get().playList([track, ...list], 0, {
+            shuffle: false,
+            source: { kind: 'mix', label: `Микс · ${track.title}`, service: 'youtube', seed: vid },
+          })
+        } catch (e) {
+          if (token === selectionToken) {
+            toast(e instanceof Error ? e.message : 'Не удалось запустить микс по видео', 'error')
+          }
+        }
+        return
+      }
       const id = track.spotifyId
       if (!id) {
-        await get().playMix('vk')
+        toast('Для этого трека радио недоступно', 'info')
         return
       }
       const token = ++selectionToken
@@ -731,9 +883,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     toggle() {
       if (remote) return remote.toggle()
-      if (!get().current) return
+      const { current, isPlaying } = get()
+      if (!current) return
+      const load = currentLoad()
       const waitingNext = pendingAdvance?.session === queueSession ? pendingAdvance : null
-      const playing = (waitingNext && !engine.playing ? waitingNext.autoplay : currentLoad()?.autoplay) ?? false
+      const playing = waitingNext && !engine.playing
+        ? waitingNext.autoplay
+        : isPlaying || Boolean(load?.autoplay && (!load.attached || engine.waiting))
       if (allow(playing ? 'pause' : 'resume')) setPlayback(!playing)
     },
 
@@ -756,6 +912,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (remote) return remote.prev(always)
       const q = get().queue
       if (!q || !allow('skip')) return
+      selectionToken++
       pendingAdvance = null
       if (!always && prevAction(livePosition()) === 'restart') {
         get().seek(0)
@@ -772,17 +929,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     seek(sec) {
       if (!Number.isFinite(sec)) return
-      sec = Math.max(0, sec)
+      const { current, duration } = get()
+      sec = Math.max(0, duration > 0 ? Math.min(sec, duration) : sec)
       if (remote) {
         set({ position: sec })
         return remote.seek(sec)
       }
-      const cur = get().current
-      if (!cur || !allow('seek')) return
+      if (!current || !allow('seek')) return
       const load = currentLoad()
-      if (load?.attached) engine.seek(sec)
-      else if (load) load.startAt = sec
+      if (load && !load.attached) load.startAt = sec
       set({ position: sec })
+      if (load?.attached) engine.seek(sec)
     },
 
     seekBy(delta) {
@@ -889,6 +1046,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (remote) return
       const q = get().queue
       if (!q || orderPos < 0 || orderPos >= q.order.length || !allow('pick')) return
+      selectionToken++
       pendingAdvance = null
       set({ queue: { ...q, pos: orderPos } })
       void loadCurrent(true)
@@ -902,6 +1060,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
         current: cur && cur.key === key ? { ...cur, ...patch } : cur,
         history: get().history.map((t) => (t.key === key ? { ...t, ...patch } : t)),
       })
+    },
+
+    clearHistory() {
+      historyCleared = true
+      set({ history: [] })
+      historySaver.save([])
+      historySaver.flush()
     },
   }
 })
@@ -930,7 +1095,7 @@ const isValidSavedTrack = (t: unknown): t is Track =>
 /** Restores the last session (paused) and starts persisting changes. Call once. */
 export async function initPlayer() {
   const [saved, history] = await Promise.all([loadJSON<SavedSession>('session'), loadJSON<Track[]>('history')])
-  if (Array.isArray(history)) {
+  if (!historyCleared && Array.isArray(history)) {
     const validHistory = history.filter(isValidSavedTrack)
     if (validHistory.length) {
       const existing = usePlayer.getState().history
@@ -955,6 +1120,9 @@ export async function initPlayer() {
     const index = Number.isFinite(saved.pos) ? Math.trunc(saved.pos) : 0
     const queue = Q.createQueue(validTracks, index, false, repeat)
     const track = Q.current(queue)
+    const source: QueueSource | null = saved.source?.kind === 'mix' && saved.source.service === 'spotify' && !saved.source.seed
+      ? { ...saved.source, kind: 'list', label: 'Spotify' }
+      : saved.source
     usePlayer.setState({
       queue: { ...queue, shuffle: saved.shuffle === true },
       current: track,
@@ -962,7 +1130,7 @@ export async function initPlayer() {
       duration: track?.duration ?? 0,
       shuffle: saved.shuffle === true,
       repeat,
-      source: saved.source,
+      source,
     })
   }
   engine.setVolume(usePlayer.getState().volume ?? st.volume, usePlayer.getState().muted)

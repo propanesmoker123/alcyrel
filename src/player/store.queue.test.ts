@@ -11,35 +11,51 @@ const h = vi.hoisted(() => {
     load(url: string, startAt: number, autoplay: boolean) {
       loads.push([url, autoplay])
       starts.push(startAt)
+      h.waveformKeysAtLoad.push(h.activeWaveformKey)
       this.playing = autoplay
       fire('state')
     },
     play() { this.playing = true; fire('state') },
     pause() { this.playing = false; fire('state') },
-    stop() { this.pause() },
+    stop() {
+      this.pause()
+      h.activeWaveformKey = null
+    },
     seek: vi.fn(),
     seeking: undefined as number | undefined,
     position: 0,
     playing: false,
+    waiting: false,
     getPlaybackPositionMs() { return this.position * 1000 },
   }
   return {
     engine, fire, loads, starts,
+    activeWaveformKey: null as string | null,
+    waveformKeysAtLoad: [] as (string | null)[],
     toast: vi.fn(),
+    historySave: vi.fn(),
+    historyFlush: vi.fn(),
     getByIds: vi.fn<(tracks: Track[]) => Promise<Track[]>>(),
     getStreamMix: vi.fn<() => Promise<Track[]>>(),
-    getSpotifyMix: vi.fn<() => Promise<Track[]>>(),
     getTrackRadio: vi.fn<(seed: string) => Promise<Track[]>>(),
   }
 })
 
 vi.mock('./engine', () => ({ engine: h.engine }))
-vi.mock('./waveform', () => ({ beginWaveform() {}, captureSource() {} }))
+vi.mock('./waveform', () => ({
+  beginWaveform(key: string) { h.activeWaveformKey = key },
+  captureSource() {},
+  clearWaveformCapture() { h.activeWaveformKey = null },
+}))
 vi.mock('../app/toast', () => ({ toast: h.toast }))
 vi.mock('../lib/journal', () => ({ journal() {} }))
-vi.mock('../lib/persist', () => ({ debouncedSaver: () => ({ save() {}, flush() {} }) }))
+vi.mock('../lib/persist', () => ({
+  debouncedSaver: (name: string) => name === 'history'
+    ? { save: h.historySave, flush: h.historyFlush }
+    : { save() {}, flush() {} },
+}))
 vi.mock('../vk/api', () => ({ getByIds: h.getByIds, getStreamMix: h.getStreamMix }))
-vi.mock('../spotify/api', () => ({ getSpotifyMix: h.getSpotifyMix, getTrackRadio: h.getTrackRadio }))
+vi.mock('../spotify/api', () => ({ getTrackRadio: h.getTrackRadio }))
 
 const { usePlayer, isEngineAttachedTo, livePlaybackPositionMs } = await import('./store')
 const player = usePlayer.getState
@@ -62,14 +78,18 @@ beforeEach(() => {
   vi.useFakeTimers()
   h.loads.length = 0
   h.starts.length = 0
+  h.activeWaveformKey = null
+  h.waveformKeysAtLoad.length = 0
   h.engine.seeking = undefined
   h.engine.position = 0
   h.engine.playing = false
+  h.engine.waiting = false
   h.engine.seek.mockClear()
   h.toast.mockClear()
+  h.historySave.mockClear()
+  h.historyFlush.mockClear()
   h.getByIds.mockReset().mockImplementation(async (tracks) => tracks)
   h.getStreamMix.mockReset().mockResolvedValue([])
-  h.getSpotifyMix.mockReset().mockResolvedValue([])
   h.getTrackRadio.mockReset().mockResolvedValue([])
   usePlayer.setState({ queue: null, current: null, source: null, isPlaying: false, isLoading: false, repeat: 'off', shuffle: false })
 })
@@ -105,6 +125,18 @@ describe('player queue changes', () => {
     fresh.resolve([track(1)])
     await flush()
     expect(h.starts).toEqual([30])
+  })
+
+  test('clamps seeks to the selected duration while resolving a stream', async () => {
+    const fresh = pendingTracks()
+    h.getByIds.mockReturnValueOnce(fresh.promise)
+    player().playList([track(1, { urlFetchedAt: 0 })], 0)
+    player().seek(120)
+    expect(player().position).toBe(100)
+
+    fresh.resolve([track(1)])
+    await flush()
+    expect(h.starts).toEqual([100])
   })
 
   test('a new selection of the same track has its own retry', async () => {
@@ -234,14 +266,13 @@ describe('player queue changes', () => {
     expect(h.engine.seek).toHaveBeenCalledWith(0)
   })
 
-  test.each(['VK Mix', 'Spotify Mix', 'Spotify Radio'])('a later list selection supersedes %s still loading', async (selection) => {
+  test.each(['VK Mix', 'Spotify Radio'])('a later list selection supersedes %s still loading', async (selection) => {
     const fetched = pendingTracks()
     h.getStreamMix.mockReturnValueOnce(fetched.promise)
-    h.getSpotifyMix.mockReturnValueOnce(fetched.promise)
     h.getTrackRadio.mockReturnValueOnce(fetched.promise)
     const started = selection === 'Spotify Radio'
       ? player().playRadio(track(1, { service: 'spotify', spotifyId: 'seed' }))
-      : player().playMix(selection === 'VK Mix' ? 'vk' : 'spotify')
+      : player().playMix()
     await vi.dynamicImportSettled()
     player().playList([track(2)], 0)
 
@@ -250,6 +281,71 @@ describe('player queue changes', () => {
 
     expect(queueKeys()).toEqual(['1_2'])
     expect(h.loads).toEqual([['https://cdn/2', true]])
+  })
+
+  test('a later explicit queue selection supersedes a mix still loading', async () => {
+    const fetched = pendingTracks()
+    h.getStreamMix.mockReturnValueOnce(fetched.promise)
+    player().playList([track(1), track(2)], 0)
+    const started = player().playMix()
+    player().jumpTo(1)
+
+    fetched.resolve([track(3)])
+    await started
+
+    expect(queueKeys()).toEqual(['1_1', '1_2'])
+    expect(player().current?.key).toBe('1_2')
+  })
+
+  test('toggle resumes an unexpected pause when the UI shows the play button', () => {
+    player().playList([track(1)], 0)
+    h.engine.pause()
+    expect(player().isPlaying).toBe(false)
+
+    player().toggle()
+    expect(player().isPlaying).toBe(true)
+  })
+
+  test('a paused VK track that stalled retries at its latest position after one timeout', async () => {
+    player().playList([track(1), track(2)], 0)
+    h.fire('loading')
+    h.engine.position = 36
+    h.engine.waiting = true
+    h.fire('loading')
+    player().pause()
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(h.getByIds).not.toHaveBeenCalled()
+
+    player().play()
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(h.getByIds).toHaveBeenCalledOnce()
+    expect(h.starts).toEqual([0, 36])
+    expect(player().current?.key).toBe('1_1')
+  })
+
+  test('an expired VK session keeps the same selection available to retry after login', async () => {
+    h.getByIds.mockRejectedValueOnce({ kind: 'auth', message: 'Expired' })
+    player().playList([track(1, { urlFetchedAt: 0 }), track(2)], 0)
+    await flush()
+
+    expect(player().current?.key).toBe('1_1')
+    expect(player().isLoading).toBe(false)
+    expect(h.loads).toEqual([])
+    expect(h.toast).toHaveBeenCalledExactlyOnceWith('Сессия VK закончилась — войдите снова', 'error')
+  })
+
+  test('clearing history replaces the pending disk save and keeps the active track from reappearing', () => {
+    player().playList([track(10, { duration: 2 })], 0)
+    h.engine.position = 1
+    h.fire('time')
+    expect(h.historySave).toHaveBeenLastCalledWith([player().current])
+
+    player().clearHistory()
+    h.engine.position = 1.5
+    h.fire('time')
+    expect(player().history).toEqual([])
+    expect(h.historySave).toHaveBeenLastCalledWith([])
+    expect(h.historyFlush).toHaveBeenCalledOnce()
   })
 
   test('removing the last track from the queue sets queue to null and subsequent addToQueue starts playback', async () => {
@@ -340,5 +436,17 @@ describe('player queue changes', () => {
     await flush()
     expect(isEngineAttachedTo('1_2')).toBe(true)
     expect(livePlaybackPositionMs('1_2')).toBe(400)
+  })
+
+  test('keeps waveform capture alive across engine.stop() when refreshing a stale VK stream URL', async () => {
+    const staleTrack = track(7, { url: '', urlFetchedAt: 0 })
+    h.getByIds.mockResolvedValueOnce([track(7, { url: 'https://cdn/fresh7.m3u8', urlFetchedAt: Date.now() })])
+
+    player().playList([staleTrack], 0)
+    await flush()
+
+    expect(h.loads).toEqual([['https://cdn/fresh7.m3u8', true]])
+    expect(h.waveformKeysAtLoad).toEqual(['1_7'])
+    expect(h.activeWaveformKey).toBe('1_7')
   })
 })

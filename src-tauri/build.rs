@@ -11,9 +11,16 @@ const COMMANDS: &[&str] = &[
     "whisper_model_clear",
     "session_status",
     "session_login",
+    "session_browser_login",
+    "session_browser_cancel",
     "session_logout",
+    "browser_login_status",
+    "browser_login_reset",
+    "deep_link_take_return",
     "sc_status",
     "sc_login",
+    "sc_browser_login",
+    "sc_browser_cancel",
     "sc_logout",
     "sc_api",
     "sc_stream",
@@ -23,9 +30,23 @@ const COMMANDS: &[&str] = &[
     "spotify_close",
     "spotify_control",
     "spotify_status",
-    "spotify_login_start",
-    "spotify_login_finish",
-    "spotify_login_cancel",
+    "spotify_browser",
+    "extension_bridge_dir",
+    "extension_bridge_open_dir",
+    "extension_bridge_status",
+    "extension_bridge_pair_start",
+    "extension_bridge_pair_cancel",
+    "yt_status",
+    "yt_logout",
+    "yt_home",
+    "yt_search",
+    "yt_section",
+    "yt_stream",
+    "yt_captions",
+    "yt_like",
+    "yt_watch_later_edit",
+    "yt_subscribe",
+    "audio_stream_register",
     "set_user_agent",
     "island_set_hit_rect",
     "island_configure",
@@ -34,6 +55,9 @@ const COMMANDS: &[&str] = &[
     "clipboard_invite_code",
     "media_update",
     "set_close_to_tray",
+    "tray_hide",
+    "tray_show_main",
+    "tray_open_search",
     "import_wallpaper",
     "list_wallpapers",
     "delete_wallpaper",
@@ -43,10 +67,24 @@ const COMMANDS: &[&str] = &[
     "send_feedback",
     "fetch_notifications",
     "window_fullscreen",
+    "window_is_fullscreen",
     "app_quit",
 ];
 
 fn main() {
+    println!("cargo:rerun-if-changed=../extension/alcyrel-bridge");
+    println!("cargo:rerun-if-changed=icons/icon.ico");
+    println!("cargo:rerun-if-changed=icons/icon.png");
+    println!("cargo:rerun-if-changed=icons/32x32.png");
+    println!("cargo:rerun-if-changed=icons/128x128.png");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_VK_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_VK_REDIRECT_URI");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_VK_SCOPE");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_SPOTIFY_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_SPOTIFY_REDIRECT_URI");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_CLIENT_ID");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_OAUTH_ENDPOINT");
+    println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_REDIRECT_URI");
     // Native fixture executables need the same common-controls activation as the app binary.
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");

@@ -5,7 +5,8 @@ import * as vk from '../vk/api'
 import * as sc from '../sc/api'
 import * as spotify from '../spotify/api'
 import type { ScPlaybackSource } from '../sc/playback'
-import { serviceOf, type Track } from '../vk/models'
+import { serviceOf, type ServiceId, type Track } from '../vk/models'
+import { resolveYouTubeStream } from '../youtube/api'
 import { needsFreshUrl, SC_URL_MAX_AGE_MS } from './logic'
 import * as waveform from './waveform'
 
@@ -28,7 +29,7 @@ interface ParsedHls {
 let generation = 0
 let fetchGeneration = 0
 let activeKey: string | null = null
-let activeService: 'vk' | 'sc' | 'spotify' | null = null
+let activeService: ServiceId | null = null
 let cachedBytes = 0
 const bytesCache = new Map<string, ArrayBuffer>()
 const blobBytes = new Map<string, ArrayBuffer>()
@@ -192,6 +193,20 @@ async function preloadTrack(gen: number, track: Track, fetchGen = fetchGeneratio
     return
   }
 
+  if (svc === 'youtube') {
+    await Promise.allSettled([
+      lyricsTask,
+      isTauri()
+        ? resolveYouTubeStream(track).then((yt) => {
+            if (gen === generation && (yt.audioUrl || yt.hlsUrl)) {
+              sources.set(track.key, { url: yt.audioUrl || yt.hlsUrl || '', fetchedAt: yt.fetchedAt })
+            }
+          })
+        : Promise.resolve(),
+    ])
+    return
+  }
+
   let streamUrl = track.url ?? ''
   let fetchedAt = track.urlFetchedAt
   let scSource: ScPlaybackSource | undefined
@@ -285,6 +300,9 @@ export function takePreloadedSource(track: Track, now = Date.now()): PreloadedSo
   if (svc === 'sc') {
     return now - entry.fetchedAt < SC_URL_MAX_AGE_MS ? entry : null
   }
+  if (svc === 'youtube') {
+    return now - entry.fetchedAt < 2 * 3600_000 ? entry : null
+  }
   return !needsFreshUrl({ ...track, url: entry.url, urlFetchedAt: entry.fetchedAt }, now) ? entry : null
 }
 
@@ -307,6 +325,12 @@ export function getPreloadedResource(url: string): ArrayBuffer | Promise<ArrayBu
     if (buf.byteLength === 0) throw new Error('detached')
     return buf.slice(0)
   })
+}
+
+/** Returns true when a full preloaded audio buffer is already sitting in memory for `url`. */
+export function hasPreloadedBlob(url: string): boolean {
+  const b = bytesCache.get(url)
+  return Boolean(b && b.byteLength > 0)
 }
 
 /** Builds a one-shot `blob:` URL only when a direct audio file has finished preloading completely. */

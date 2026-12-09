@@ -34,12 +34,17 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  border-radius: 14px;
+  width: 48px;
+  height: 48px;
+  border-radius: 15px;
   /* a service not picked is a grey mark on its dark tile; the picked one shows its colour */
   opacity: 0.7;
   filter: grayscale(1);
+}
+
+/* Pure red (#ff0033) has low sRGB luma (58/255) under grayscale(1); lift idle mark to match Spotify/SoundCloud */
+.service:not([data-on]):not(:hover) {
+  --yt-mark: #96969e;
 }
 
 /* the ring in the service's colour around the chosen one */
@@ -47,7 +52,7 @@
   content: '';
   position: absolute;
   inset: 1px;
-  border-radius: 14px;
+  border-radius: 15px;
   box-shadow: 0 0 0 2px var(--ring);
   opacity: 0;
   transform: scale(0.92);
@@ -73,11 +78,16 @@
   opacity: 0.8;
 }
 
-/* «Моё»: the app's own icon, the same size as the services' */
+/* Alcyrel: matches the #1f1f23 monochrome tile + grey glyph of idle services, lighting up in full violet on hover/pick */
+.service[data-mine='true']:not([data-on]):not(:hover) {
+  opacity: 0.75;
+  filter: grayscale(1) contrast(0.88) brightness(1.18);
+}
+
 .mine {
-  width: 36px;
-  height: 36px;
-  border-radius: 11px;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
 }
 
 .divider {

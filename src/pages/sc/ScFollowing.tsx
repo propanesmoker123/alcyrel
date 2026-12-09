@@ -4,7 +4,7 @@ import { useMemo } from 'react'
 import { useRouter } from '../../app/router'
 import { Artwork } from '../../components/Artwork'
 import { Button } from '../../components/controls'
-import { EmptyState } from '../../components/cards'
+import { CardsSkeleton, EmptyState } from '../../components/cards'
 import { PageHeader } from '../../components/PageHeader'
 import { formatPlaysShort, pluralRu } from '../../lib/format'
 import * as sc from '../../sc/api'
@@ -39,6 +39,7 @@ function FollowingBody() {
   return (
     <>
       <PageHeader title="Подписки" subtitle={people.length ? `${people.length}${q.hasNextPage ? '+' : ''} ${pluralRu(people.length, 'артист', 'артиста', 'артистов')}` : undefined} />
+      {(!me || q.isLoading) && <CardsSkeleton />}
       {q.isError && people.length === 0 && (
         <EmptyState title="Подписки не загрузились" text={describeScError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />
       )}

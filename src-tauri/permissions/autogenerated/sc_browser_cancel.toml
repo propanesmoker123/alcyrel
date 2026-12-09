@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sc-browser-cancel"
+description = "Enables the sc_browser_cancel command without any pre-configured scope."
+commands.allow = ["sc_browser_cancel"]
+
+[[permission]]
+identifier = "deny-sc-browser-cancel"
+description = "Denies the sc_browser_cancel command without any pre-configured scope."
+commands.deny = ["sc_browser_cancel"]

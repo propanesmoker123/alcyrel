@@ -1,4 +1,4 @@
-// Release Nocturne: bump the version, build a signed installer, write latest.json and
+// Release Alcyrel: bump the version, build a signed installer, write latest.json and
 // (when the GitHub CLI is available) publish a GitHub release that installed copies
 // pick up through the updater.
 //
@@ -21,6 +21,7 @@ if (!/^\d+\.\d+\.\d+$/.test(version ?? '')) {
 
 const confPath = join(root, 'src-tauri', 'tauri.conf.json')
 const conf = JSON.parse(readFileSync(confPath, 'utf8'))
+const productName = conf.productName
 const repo = repoFromEndpoint(conf.plugins.updater.endpoints[0])
 if (repo.startsWith('REPLACE_ME/')) {
   console.error('Сначала впишите свой GitHub в plugins.updater.endpoints в src-tauri/tauri.conf.json')
@@ -54,7 +55,7 @@ const build = spawnSync('npx', ['tauri', 'build'], { cwd: root, env, stdio: 'inh
 if (build.status !== 0) process.exit(build.status ?? 1)
 
 // 3. latest.json next to the installer.
-const file = `Nocturne_${version}_x64-setup.exe`
+const file = `${productName}_${version}_x64-setup.exe`
 const bundleDir = join(root, 'src-tauri', 'target', 'release', 'bundle', 'nsis')
 const exe = join(bundleDir, file)
 const signature = readFileSync(`${exe}.sig`, 'utf8')
@@ -83,13 +84,13 @@ if (!hasGh) {
 try {
   const dirty = execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).trim()
   if (dirty) {
-    console.warn(`\nВнимание: рабочее дерево содержит незакоммиченные изменения (включая bump версии ${version}).\nЗакоммитьте и запушьте изменения перед публикацией тега, иначе v${version} укажет на предыдущий коммит.\nУстановщик и манифест готовы; для публикации выполните:\n  git add -A && git commit -m "release: ${version}" && git push\n  gh release create v${version} "${exe}" "${manifestPath}" --repo ${repo} --title "Nocturne ${version}"`)
+    console.warn(`\nВнимание: рабочее дерево содержит незакоммиченные изменения (включая bump версии ${version}).\nЗакоммитьте и запушьте изменения перед публикацией тега, иначе v${version} укажет на предыдущий коммит.\nУстановщик и манифест готовы; для публикации выполните:\n  git add -A && git commit -m "release: ${version}" && git push\n  gh release create v${version} "${exe}" "${manifestPath}" --repo ${repo} --title "${productName} ${version}"`)
     process.exit(0)
   }
 } catch {}
 const gh = spawnSync(
   ghBin,
-  ['release', 'create', `v${version}`, exe, manifestPath, '--repo', repo, '--title', `Nocturne ${version}`, '--notes', notes || `Nocturne ${version}`],
+  ['release', 'create', `v${version}`, exe, manifestPath, '--repo', repo, '--title', `${productName} ${version}`, '--notes', notes || `${productName} ${version}`],
   { cwd: root, stdio: 'inherit', shell: false },
 )
 process.exit(gh.status ?? 1)

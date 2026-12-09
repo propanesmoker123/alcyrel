@@ -42,7 +42,7 @@ export function AlbumNameForm({ req }: { req: Extract<SheetRequest, { kind: 'alb
   return (
     <form onSubmit={submit}>
       <h2 className={s.sheetTitle}>{editing ? 'Переименовать альбом' : 'Новый альбом'}</h2>
-      <p className={s.sheetText}>{editing ? 'Новое имя увидят все, у кого есть этот альбом.' : 'Альбом Nocturne: в нём можно смешивать треки VK и SoundCloud. Он будет на всех ваших связанных устройствах.'}</p>
+      <p className={s.sheetText}>{editing ? 'Новое имя увидят все, у кого есть этот альбом.' : 'Альбом Alcyrel: в нём можно смешивать треки VK, SoundCloud и Spotify. Он будет на всех ваших связанных устройствах.'}</p>
       <label className={s.field}>
         <span className={s.fieldLabel}>Название</span>
         <input className={s.input} value={name} maxLength={100} autoFocus onChange={(e) => setName(e.target.value)} placeholder="Например, «Ночная дорога»" />
@@ -72,7 +72,7 @@ export function AlbumShareBody({ req }: { req: Extract<SheetRequest, { kind: 'al
       <div className={d.link}>
         <div className={d.qr} aria-label="QR-код альбома" dangerouslySetInnerHTML={{ __html: qr }} />
         <div className={d.code}>{code}</div>
-        <p className={d.hint}>На телефоне ссылка открывает Nocturne. На компьютере код или ссылку вставляют в «Альбомы» → «Добавить альбом по коду».</p>
+        <p className={d.hint}>На телефоне ссылка открывает Alcyrel. На компьютере код или ссылку вставляют в «Альбомы» → «Добавить альбом по коду».</p>
       </div>
       <div className={s.sheetActions}>
         <Button

@@ -1,3 +1,4 @@
+import { getSessionPhases } from '../lib/sessionPhases'
 import { invoke, isTauri } from '../lib/tauri'
 import { readCachedLyrics, writeCachedLyrics } from '../lyrics/cache'
 import { lyricsMatch, searchQueriesFor } from '../lyrics/match'
@@ -13,6 +14,7 @@ import {
 import * as sp from '../spotify/api'
 import * as vk from '../vk/api'
 import type { Lyrics, Track } from '../vk/models'
+import { cleanYouTubeChannelName } from '../youtube/normalize'
 
 export { lyricsMatch }
 
@@ -68,7 +70,20 @@ function preferBetter(current: Lyrics | null, candidate: Lyrics | null): Lyrics 
   return current
 }
 
+function canUseVkLyrics(): boolean {
+  return !isTauri() || getSessionPhases().vk !== 'none'
+}
+
+function canUseSpotifyFallbackLyrics(): boolean {
+  return !isTauri() || getSessionPhases().spotify === 'signed-in'
+}
+
+function canUseSpotifyNativeLyrics(): boolean {
+  return !isTauri() || getSessionPhases().spotify !== 'signed-out'
+}
+
 async function vkFallbackLyrics(t: Track, health: ProviderHealth): Promise<Lyrics | null> {
+  if (!canUseVkLyrics()) return null
   const queries = searchQueriesFor(t).slice(0, 2)
   if (!queries.length) return null
   let fallback: Lyrics | null = null
@@ -102,6 +117,7 @@ async function vkFallbackLyrics(t: Track, health: ProviderHealth): Promise<Lyric
 }
 
 async function spotifyFallbackLyrics(t: Track, health: ProviderHealth): Promise<Lyrics | null> {
+  if (!canUseSpotifyFallbackLyrics()) return null
   if (typeof sp.search !== 'function' || typeof sp.getSpotifyLyrics !== 'function') return null
   const queries = searchQueriesFor(t).slice(0, 2)
   if (!queries.length) return null
@@ -150,13 +166,26 @@ export async function findLyrics(t: Track, opts?: { force?: boolean }): Promise<
   return task
 }
 
-async function resolveLyrics(t: Track): Promise<Lyrics | null> {
+const YT_VIDEO_TAG_RE =
+  /\s*(?:[\[(]\s*(?:official(?:\s+(?:music\s+)?video|\s+audio|\s+lyric(?:s)?(?:\s+video)?|\s+visualizer)?|официальн(?:ый|ое)\s+(?:клип|видео|аудио)|премьера(?:\s+клипа|\s+трека|\s+песни)?[^)\]]*|клип|mood\s*video|lyric(?:s)?\s*video|visualizer|4k(?:\s+uhd|\s+remaster(?:ed)?)?|hd|hq|mv|m\/v|prod\.?\s*(?:by)?[^)\]]*)\s*[\])]|\|\s*(?:official\s*(?:music\s*)?video|официальный\s+клип).*$)/gi
+
+/** Normalizes YouTube channel suffixes (`- Topic`, `VEVO`) and video tags (`(Official Video)`, `[4K]`, `(Клип)`) for song lyrics lookup. */
+export function normalizeTrackForSongLyrics(t: Track): Track {
+  if (t.service !== 'youtube') return t
+  const cleanedArtist = cleanYouTubeChannelName(t.artist)
+  const cleanedTitle = t.title.replace(YT_VIDEO_TAG_RE, ' ').replace(/\s+/g, ' ').trim() || t.title
+  if (cleanedArtist === t.artist && cleanedTitle === t.title) return t
+  return { ...t, artist: cleanedArtist, title: cleanedTitle }
+}
+
+async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
+  const t = normalizeTrackForSongLyrics(rawTrack)
   let best: Lyrics | null = null
   let instrumentalHint: Lyrics | null = null
   const health: ProviderHealth = { cleanResponses: 0, transportErrors: 0 }
   const fetcher = makeTrackedFetcher(health)
 
-  if (t.service === 'spotify' && t.spotifyId) {
+  if (t.service === 'spotify' && t.spotifyId && canUseSpotifyNativeLyrics()) {
     const native = await trackCall(sp.getSpotifyLyrics(t.spotifyId, t.cover?.l ?? t.cover?.m ?? t.cover?.s), health)
     if (native) {
       best = preferBetter(best, { ...native, source: native.source ?? 'spotify' })
@@ -165,7 +194,7 @@ async function resolveLyrics(t: Track): Promise<Lyrics | null> {
         return best
       }
     }
-  } else if (!t.service || t.service === 'vk') {
+  } else if ((!t.service || t.service === 'vk') && canUseVkLyrics()) {
     if (t.hasLyrics) {
       const native = await trackCall(vk.getLyrics(t), health)
       if (native) {

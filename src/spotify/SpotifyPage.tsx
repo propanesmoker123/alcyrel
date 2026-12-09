@@ -29,7 +29,6 @@ import {
   CardsSkeleton,
   Carousel,
   EmptyState,
-  MixHero,
   PlaylistCard,
   playPlaylist,
   Section,
@@ -47,14 +46,17 @@ import type { Playlist, Track } from '../vk/models'
 import * as spotify from './api'
 import type { SpotifyBrowseCard, SpotifySpotlightItem, SpotifyUser } from './api'
 import { spKeys } from './queries'
-import { spotifyError, watchSpotifyPage } from './runtime'
+import { isSpotifySignedOut, spotifyError, watchSpotifyPage } from './runtime'
 import { useSpotifySession } from './session'
+import { useSpotifyBrowserAccount } from './SpotifyBrowserAccount'
+import { SpotifySignIn } from './SpotifySignIn'
+import { ServiceSignIn } from '../components/ServiceSignIn'
 import sp from './SpotifyPage.module.css'
 
 function SpotifyErrorView({ title, error, onRetry }: { title: string; error: unknown; onRetry: () => void }) {
   const refresh = useSpotifySession((s) => s.refresh)
   const msg = spotifyError(error)
-  const signedOut = msg.includes('SIGNED_OUT')
+  const signedOut = isSpotifySignedOut(error)
   return (
     <div className={sp.emptyWrap}>
       <EmptyState
@@ -66,8 +68,13 @@ function SpotifyErrorView({ title, error, onRetry }: { title: string; error: unk
         <Button
           variant="primary"
           onClick={() => {
-            if (signedOut) void refresh(true).then(onRetry)
-            else onRetry()
+            if (signedOut) {
+              void refresh(true).then(() => {
+                if (useSpotifySession.getState().phase === 'signed-in') onRetry()
+              })
+            } else {
+              onRetry()
+            }
           }}
         >
           <RefreshCw size={15} /> {signedOut ? 'Обновить сессию' : 'Повторить'}
@@ -205,52 +212,8 @@ function SpBrowseTile({ card }: { card: SpotifyBrowseCard }) {
   )
 }
 
-function SpSignIn() {
-  const { regionBlocked, loginWaiting, signingIn, error, startLogin, finishLogin, cancelLogin, refresh } = useSpotifySession()
-
-  if (regionBlocked) {
-    return (
-      <div className={sp.signCard}>
-        <div className={sp.signIcon}><Compass size={26} /></div>
-        <h2 className={sp.signTitle}>Spotify недоступен в этом регионе</h2>
-        <p className={sp.signDesc}>Включите VPN для входа или воспроизведения и повторите проверку.</p>
-        <div className={sp.signActions}>
-          <Button variant="primary" onClick={() => void refresh(true)}>Проверить снова</Button>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className={sp.signCard}>
-      <div className={sp.signIcon}><Sparkles size={26} /></div>
-      <h2 className={sp.signTitle}>Подключите Spotify</h2>
-      <p className={sp.signDesc}>
-        Войдите в аккаунт Spotify в отдельном окне Chrome. Nocturne подхватит вашу медиатеку, рекомендации и плейлисты в тёмном интерфейсе без рекламы.
-      </p>
-      {error && <p className={sp.signErr}>{error}</p>}
-      <div className={sp.signActions}>
-        {loginWaiting ? (
-          <>
-            <Button variant="primary" disabled={signingIn} onClick={() => void finishLogin()}>
-              {signingIn ? <Spinner size={15} /> : <Check size={16} />} Готово, я вошёл
-            </Button>
-            <Button variant="gray" disabled={signingIn} onClick={() => void cancelLogin()}>Отмена</Button>
-          </>
-        ) : (
-          <Button variant="primary" disabled={signingIn} onClick={() => void startLogin()}>
-            {signingIn && <Spinner size={15} />} Войти через Chrome
-          </Button>
-        )}
-      </div>
-    </div>
-  )
-}
-
 function SpGate({ children }: { children: ReactNode }) {
-  const phase = useSpotifySession((s) => s.phase)
-  const regionBlocked = useSpotifySession((s) => s.regionBlocked)
-  const refresh = useSpotifySession((s) => s.refresh)
+  const { phase, regionBlocked, logoutFailed, loggingOut, error, refresh, logout } = useSpotifySession()
 
   useEffect(() => {
     const off = watchSpotifyPage()
@@ -258,15 +221,17 @@ function SpGate({ children }: { children: ReactNode }) {
     return off
   }, [phase, refresh])
 
-  if (phase === 'checking') {
+  if (logoutFailed || loggingOut) {
     return (
-      <div className={sp.loadingCenter}>
-        <Spinner size={28} />
-        <span>Подключаем Spotify…</span>
-      </div>
+      <ServiceSignIn service="spotify">
+        <Button variant="gray" size="lg" disabled={loggingOut} onClick={() => void logout()}>
+          {loggingOut ? <><Spinner size={15} /> Выходим…</> : 'Повторить выход'}
+        </Button>
+        {error && <p role="alert">{error}</p>}
+      </ServiceSignIn>
     )
   }
-  if (phase === 'signed-out' || regionBlocked) return <SpSignIn />
+  if (phase !== 'signed-in' || regionBlocked) return <SpotifySignIn />
   return <>{children}</>
 }
 
@@ -286,32 +251,51 @@ function playSpotifyTracks(tracks: Track[], index = 0, shuffle = false, label?: 
 
 function SpotifyHomeBody() {
   const qc = useQueryClient()
+  const sessionUserName = useSpotifySession((s) => s.user?.name)
+  const browserUserName = useSpotifyBrowserAccount((s) => s.status?.user?.name)
   const q = useQuery({ queryKey: spKeys.home(), queryFn: spotify.getHome })
   const data = q.data
 
-  const heroCovers = useMemo(() => {
-    const pool = [
-      ...(data?.recentTracks ?? []).map((t) => t.cover?.m),
-      ...(data?.topTracks ?? []).map((t) => t.cover?.m),
-      ...(data?.playlists ?? []).map((pl) => pl.cover),
-    ]
-    return [...new Set(pool.filter((x): x is string => typeof x === 'string' && x.length > 0))].slice(0, 4)
-  }, [data])
+  const feedUserName = useMemo(
+    () => data?.sections?.find((s) => /^только для (?:тебя|вас)$/i.test(s.subtitle ?? ''))?.title?.trim(),
+    [data],
+  )
+  const displayName = (sessionUserName || browserUserName || feedUserName || '').trim()
+  const headerTitle = useMemo(() => {
+    const base = (data?.greeting || 'Для вас').trim()
+    if (!displayName) return base
+    if (base.toLowerCase().includes(displayName.toLowerCase())) return base
+    return `${base}, ${displayName}`
+  }, [data?.greeting, displayName])
 
   const shownTitles = useMemo(() => new Set((data?.sections ?? []).map((s) => s.title.toLowerCase())), [data])
-  const { primarySections, secondarySections, extraTopArtists } = useMemo(() => {
+  const { primarySections, secondarySections } = useMemo(() => {
     const all = (data?.sections ?? []).slice(0, 10)
     const primary = all.filter((s) => s.personalized !== false)
     const secondary = all.filter((s) => s.personalized === false)
-    const shownArtistIds = new Set(all.flatMap((s) => s.artists.map((a) => a.id)))
-    const extraArtists = (data?.topArtists ?? []).filter((a) => !shownArtistIds.has(a.id))
-    return { primarySections: primary, secondarySections: secondary, extraTopArtists: extraArtists }
+    return { primarySections: primary, secondarySections: secondary }
   }, [data])
 
   const renderHomeSection = (sec: spotify.SpotifyHomeSection) => {
+    const isForYouShelf = /^только для (?:тебя|вас)$/i.test(sec.subtitle ?? '')
+    const cleanedSubtitle = isForYouShelf ? undefined : sec.subtitle
+    const isRedundantUserHeading =
+      isForYouShelf && Boolean(displayName) && sec.title.trim().toLowerCase() === displayName.toLowerCase()
+
     if (sec.playlists.length > 0) {
+      if (isRedundantUserHeading) {
+        return (
+          <div key={sec.id} style={{ margin: '8px 0 34px' }}>
+            <Carousel>
+              {sec.playlists.slice(0, 12).map((pl) => (
+                <PlaylistCard key={pl.spotifyId ?? pl.id} playlist={pl} />
+              ))}
+            </Carousel>
+          </div>
+        )
+      }
       return (
-        <Section key={sec.id} title={sec.title} subtitle={sec.subtitle}>
+        <Section key={sec.id} title={sec.title} subtitle={cleanedSubtitle}>
           <Carousel>
             {sec.playlists.slice(0, 12).map((pl) => (
               <PlaylistCard key={pl.spotifyId ?? pl.id} playlist={pl} />
@@ -322,7 +306,7 @@ function SpotifyHomeBody() {
     }
     if (sec.artists.length > 0) {
       return (
-        <Section key={sec.id} title={sec.title} subtitle={sec.subtitle}>
+        <Section key={sec.id} title={sec.title} subtitle={cleanedSubtitle}>
           <Carousel>
             {sec.artists.slice(0, 12).map((ar) => (
               <SpArtistTile key={ar.id} artist={ar} />
@@ -336,7 +320,7 @@ function SpotifyHomeBody() {
         <Section
           key={sec.id}
           title={sec.title}
-          subtitle={sec.subtitle}
+          subtitle={cleanedSubtitle}
           action={
             sec.tracks.length > 3
               ? { label: 'Слушать', onClick: () => playSpotifyTracks(sec.tracks, 0, false, sec.title) }
@@ -353,8 +337,7 @@ function SpotifyHomeBody() {
   return (
     <>
       <PageHeader
-        title={data?.greeting || 'Для вас'}
-        subtitle="Spotify"
+        title={headerTitle}
         actions={
           <IconButton
             label="Обновить рекомендации"
@@ -377,12 +360,10 @@ function SpotifyHomeBody() {
 
       {!q.isLoading && !q.isError && data && (
         <>
-          <MixHero title="Spotify Микс" covers={heroCovers} service="spotify" />
-
           {primarySections.map(renderHomeSection)}
 
           {(data.spotlights?.length ?? 0) > 0 && (
-            <Section title="Похоже на твои вкусы" subtitle="Индивидуальные подборки, радио и релизы">
+            <Section title="Подборки Spotify">
               <div className={sp.spotlightGrid}>
                 {data.spotlights!.slice(0, 16).map((item) => (
                   <SpSpotlightCard key={item.id} item={item} />
@@ -402,16 +383,6 @@ function SpotifyHomeBody() {
             </Section>
           )}
 
-          {extraTopArtists.length >= 2 && (
-            <Section title={shownTitles.has('любимые исполнители') ? 'Вы подписаны' : 'Любимые исполнители'}>
-              <Carousel>
-                {extraTopArtists.slice(0, 12).map((a) => (
-                  <SpArtistTile key={a.id} artist={a} />
-                ))}
-              </Carousel>
-            </Section>
-          )}
-
           {data.playlists.length > 0 && !shownTitles.has('ваши плейлисты') && (
             <Section title="Ваши плейлисты">
               <Carousel>
@@ -422,16 +393,7 @@ function SpotifyHomeBody() {
             </Section>
           )}
 
-          {data.topTracks.length > 0 && (
-            <Section
-              title="Часто слушаете"
-              action={{ label: 'Слушать всё', onClick: () => playSpotifyTracks(data.topTracks, 0, false, 'Часто слушаете') }}
-            >
-              <TrackList tracks={data.topTracks.slice(0, 10)} />
-            </Section>
-          )}
-
-          {!(data.sections?.length) && !data.topTracks.length && !data.playlists.length && !data.recentTracks.length && (
+          {!data.sections?.length && !data.spotlights?.length && !data.playlists.length && !data.recentTracks.length && (
             <EmptyState
               icon={<Sparkles size={26} />}
               title="Рекомендации пока пусты"
@@ -537,7 +499,7 @@ function SpotifyLikesBody() {
         <EmptyState
           icon={<Heart size={26} />}
           title="В любимых пока пусто"
-          text="Отмечайте треки сердцем в Spotify или в Nocturne — они сразу появятся здесь."
+          text="Отмечайте треки сердцем в Spotify или в Alcyrel — они сразу появятся здесь."
         />
       )}
 

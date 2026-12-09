@@ -1,3 +1,4 @@
+import { useEqualizer } from '../player/equalizer'
 import { usePlayer } from '../player/store'
 import { toggleLibrary } from './library'
 import { useRouter } from './router'
@@ -61,6 +62,12 @@ export function handleShortcutKeydown(e: KeyboardEvent): void {
     if (ignoreInteractive) return
     e.preventDefault()
     command({ type: 'toggle' })
+    return
+  }
+  if (e.code === 'KeyE' && !ctrl && !e.altKey && !e.shiftKey) {
+    if (ignoreInteractive) return
+    e.preventDefault()
+    useEqualizer.getState().togglePopover(null)
     return
   }
   if (ctrl && e.code === 'KeyL') {

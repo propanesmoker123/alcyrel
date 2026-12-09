@@ -5,7 +5,7 @@ import { albumRaw, blocked, encryptedOnly, playlistRaw, snippedOnly, snipPolicy,
 import { artwork, normalizeScComment, normalizeScPlaylist, normalizeScTrack, normalizeScUser, streamItems } from './normalize'
 
 describe('SoundCloud tracks', () => {
-  test('a full SoundCloud track becomes a playable Nocturne track', () => {
+  test('a full SoundCloud track becomes a playable Alcyrel track', () => {
     const t = normalizeScTrack(trackRaw(402, 'midnight demo'))
     expect(t).toMatchObject({ key: 'sc_402', service: 'sc', id: 402, ownerId: 501, artist: 'Night Owl', title: 'midnight demo', duration: 201, playable: true, liked: false, hasLyrics: false, explicit: false })
     expect(t.cover?.l).toContain('-t500x500.')

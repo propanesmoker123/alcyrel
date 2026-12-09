@@ -1,7 +1,15 @@
 import { describe, expect, test } from 'vitest'
 import type { LyricsLine } from '../vk/models'
 import { BEAT_HZ } from './beats'
-import { buildLineWords, buildLyricsWords, computeWordProgress, findActiveLineIndex, lineSeekSeconds } from './timing'
+import {
+  buildLineWords,
+  buildLyricsWords,
+  computeWordProgress,
+  findActiveLineIndex,
+  findInterludeGaps,
+  lineSeekSeconds,
+  sampleInterludeProgress,
+} from './timing'
 
 describe('lyrics timing', () => {
   test('uses real word timings when present and clamps valid end boundaries', () => {
@@ -106,5 +114,42 @@ describe('lyrics timing', () => {
     // Next clause after comma pulls toward the 2.65..2.92s vocal breath pocket
     expect(words[3].begin).toBeGreaterThan(2500)
     expect(words[3].begin).toBeLessThan(3100)
+  })
+
+  test('detects intro and mid-song instrumental interludes >= 4.5s and computes 3-dot countdown progress', () => {
+    const lines: LyricsLine[] = [
+      { text: 'First verse bar', begin: 6200, end: 8200 },
+      { text: 'Second verse bar', begin: 8400, end: 10200 },
+      { text: 'Chorus after solo', begin: 17000, end: 20000 },
+    ]
+    const lineWords = buildLyricsWords(lines)
+    const gaps = findInterludeGaps(lines, lineWords)
+
+    expect(gaps.length).toBe(2)
+    // Intro interlude before line 0
+    expect(gaps[0]).toEqual({ afterLine: -1, begin: 0, end: 6200 })
+    // Mid-song instrumental break after line 1 (8.4s..10.2s -> ~6.8s gap until 17s)
+    expect(gaps[1]?.afterLine).toBe(1)
+    expect(gaps[1]!.begin).toBeGreaterThanOrEqual(10000)
+    expect(gaps[1]?.end).toBe(17000)
+
+    // Outside interlude returns null
+    expect(sampleInterludeProgress(gaps, 7000)).toBeNull()
+
+    // Early inside intro interlude: active with partial idle wave (< 1)
+    const early = sampleInterludeProgress(gaps, 2000)
+    expect(early?.active.afterLine).toBe(-1)
+    expect(early!.dots.every((d) => d > 0 && d < 0.7)).toBe(true)
+
+    // Final 1.8s countdown right before vocal entrance: dots light sequentially toward 1
+    const midCountdown = sampleInterludeProgress(gaps, 5300) // 900ms before 6200ms (halfway through 1800ms countdown)
+    expect(midCountdown!.dots[0]).toBe(1)
+    expect(midCountdown!.dots[1]).toBeGreaterThan(0.4)
+    expect(midCountdown!.dots[2]).toBeLessThan(0.5)
+
+    const almostIn = sampleInterludeProgress(gaps, 6100)
+    expect(almostIn!.dots[0]).toBe(1)
+    expect(almostIn!.dots[1]).toBe(1)
+    expect(almostIn!.dots[2]).toBeGreaterThan(0.8)
   })
 })

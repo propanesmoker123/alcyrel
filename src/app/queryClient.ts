@@ -12,6 +12,8 @@ export const queryClient = new QueryClient({
         if (err instanceof ScApiError) {
           return err.kind === 'network' && count < 2
         }
+        const msg = err instanceof Error ? err.message : typeof err === 'string' ? err : ''
+        if (/SIGNED_OUT|Spotify не открыт|Вход в Spotify|Некорректный ID Spotify/i.test(msg)) return false
         const e = VkError.from(err)
         if (e.isAccessDenied || e.isAuth || e.isCaptcha || e.kind === 'invalid') return false
         return count < 2

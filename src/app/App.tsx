@@ -1,11 +1,14 @@
 import { motion, MotionConfig, useReducedMotion } from 'motion/react'
-import { lazy, Suspense, useLayoutEffect, useRef, useState, type ComponentType, type UIEvent } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type UIEvent } from 'react'
 import { Spinner } from '../components/controls'
+import { EqualizerPopover } from '../components/EqualizerPopover'
 import { ErrorBoundary } from '../components/ErrorBoundary'
+import { ServiceSignIn } from '../components/ServiceSignIn'
 import { Wallpaper } from '../components/Wallpaper'
 import { useSettings } from '../lib/settings'
+import { ExtensionOnboardingModal } from '../onboarding/ExtensionOnboardingModal'
 import { Home } from '../pages/Home'
-import { CopyJournalLink, Login } from '../pages/Login'
+import { CopyJournalLink, Login, VkLoginButtons } from '../pages/Login'
 import s from './App.module.css'
 import { useChrome } from './chrome'
 import { ContextMenu } from './ContextMenu'
@@ -54,6 +57,10 @@ const SpotifyArtistPage = lazyNamed(() => import('../spotify/SpotifyPage'), 'Spo
 const SpotifyPage = lazyNamed(() => import('../spotify/SpotifyPage'), 'SpotifyPage')
 const SpotifyPlaylistPage = lazyNamed(() => import('../spotify/SpotifyPage'), 'SpotifyPlaylistPage')
 const SpotifySearchPage = lazyNamed(() => import('../spotify/SpotifyPage'), 'SpotifySearchPage')
+const YtHome = lazyNamed(() => import('../pages/yt/YtPages'), 'YtHome')
+const YtSearchPage = lazyNamed(() => import('../pages/yt/YtPages'), 'YtSearchPage')
+const YtYouPage = lazyNamed(() => import('../pages/yt/YtPages'), 'YtYouPage')
+const YtEntityPage = lazyNamed(() => import('../pages/yt/YtPages'), 'YtEntityPage')
 
 function Page({ route }: { route: Route }) {
   switch (route.name) {
@@ -105,6 +112,16 @@ function Page({ route }: { route: Route }) {
       return <ScUser id={route.id} title={route.title} />
     case 'sc-search':
       return <ScSearch q={route.q ?? ''} />
+    case 'yt-home':
+      return <YtHome />
+    case 'yt-search':
+      return <YtSearchPage q={route.q ?? ''} />
+    case 'yt-you':
+      return <YtYouPage tab={route.tab} />
+    case 'yt-playlist':
+      return <YtEntityPage kind="playlist-detail" id={route.id} fallbackTitle={route.title} />
+    case 'yt-channel':
+      return <YtEntityPage kind="channel-detail" id={route.id} fallbackTitle={route.title} />
     case 'albums':
       return <AlbumsPage />
     case 'album':
@@ -113,24 +130,21 @@ function Page({ route }: { route: Route }) {
 }
 
 /** Search keeps one page instance while the query changes. */
-const routeKey = (r: Route) => (r.name === 'search' || r.name === 'sc-search' || r.name === 'spotify-search' ? r.name : JSON.stringify(r))
+const routeKey = (r: Route) =>
+  r.name === 'search' || r.name === 'sc-search' || r.name === 'spotify-search' || r.name === 'yt-search'
+    ? r.name
+    : JSON.stringify(r)
 
 /** VK login progress inside `<main>` so SoundCloud, Spotify, and «Моё» remain accessible while VK signs in. */
 function VkPendingGate({ busy }: { busy: boolean }) {
+  const { loggingIn, browserPending, error } = useSession()
+  if (loggingIn || browserPending) return <Login embedded />
   return (
-    <div className={s.splash}>
-      <Spinner size={24} />
-      {busy && (
-        <>
-          <p className={s.splashNote}>VK пока не выдаёт доступ — пробуем ещё раз…</p>
-          {/* VK may be down for hours: a way to look at it and to send what happened */}
-          <button type="button" className={s.splashLink} onClick={() => void useSession.getState().login()}>
-            Открыть окно VK
-          </button>
-          <CopyJournalLink />
-        </>
-      )}
-    </div>
+    <ServiceSignIn service="vk">
+      <VkLoginButtons />
+      <p role={error ? 'alert' : 'status'}>{error || (busy ? 'VK пока не выдаёт доступ — пробуем ещё раз…' : 'Проверяем сохранённый вход VK…')}</p>
+      {(busy || error) && <CopyJournalLink />}
+    </ServiceSignIn>
   )
 }
 
@@ -151,6 +165,9 @@ function Shell() {
   const nowPlaying = useUi((u) => u.nowPlaying)
   const [npMounted, setNpMounted] = useState(false)
   if (nowPlaying && !npMounted) setNpMounted(true)
+  useEffect(() => {
+    void import('./NowPlaying').then(() => setNpMounted(true))
+  }, [])
   const reduced = useReducedMotion()
   const needsVkAuth = routeService(route) === 'vk' && vkPhase !== 'ready'
 
@@ -274,6 +291,8 @@ export function App() {
       <Shell />
       <Toasts />
       <Sheets />
+      <EqualizerPopover />
+      <ExtensionOnboardingModal />
     </MotionConfig>
   )
 }

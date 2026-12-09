@@ -47,6 +47,7 @@ export function WaveformScrubber({ trackKey, value, buffered, height, label, val
   const [width, setWidth] = useState(0)
   const [drag, setDrag] = useState<number | null>(null)
   const [hoverBar, setHoverBar] = useState<number | null>(null)
+  const [pointerFocused, setPointerFocused] = useState(false)
   const shown = clamp(drag ?? value)
   const waveColor = useSettings((x) => x.waveColor)
   const accentVersion = useAccentVersion()
@@ -118,6 +119,7 @@ export function WaveformScrubber({ trackKey, value, buffered, height, label, val
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    setPointerFocused(false)
     if (disabled) return
     const map: Record<string, number> = { ArrowRight: value + step, ArrowUp: value + step, ArrowLeft: value - step, ArrowDown: value - step, Home: 0, End: 1 }
     if (!(e.key in map)) return
@@ -132,6 +134,7 @@ export function WaveformScrubber({ trackKey, value, buffered, height, label, val
       className={s.wave}
       style={{ height }}
       data-disabled={disabled || undefined}
+      data-pointer-focus={pointerFocused || undefined}
       role="slider"
       tabIndex={disabled ? -1 : 0}
       aria-label={label}
@@ -140,8 +143,10 @@ export function WaveformScrubber({ trackKey, value, buffered, height, label, val
       aria-valuenow={Math.round(shown * 100)}
       aria-valuetext={valueText?.(shown)}
       aria-disabled={disabled || undefined}
+      onBlur={() => setPointerFocused(false)}
       onPointerDown={(e) => {
         if (disabled || e.button !== 0) return
+        setPointerFocused(true)
         e.currentTarget.setPointerCapture(e.pointerId)
         const v = fromEvent(e)
         setDrag(v)

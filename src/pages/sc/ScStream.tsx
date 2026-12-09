@@ -45,6 +45,7 @@ export function ScStream() {
 
 function FeedBody() {
   const me = useScSession((x) => x.user?.id ?? 0)
+  const browser = useScSession((x) => x.browser)
   const [filter, setFilter] = useState<Filter>('all')
   const key = scKeys.feed(me)
   const q = useInfiniteQuery({
@@ -54,17 +55,22 @@ function FeedBody() {
     // «Обновить», or coming back after FRESH_MS, starts again from the first page
     staleTime: Infinity,
     retry: false,
-    initialPageParam: 0,
+    initialPageParam: (browser ? undefined : 0) as string | number | undefined,
     queryFn: async ({ pageParam }) => {
+      if (browser) {
+        const { items, next } = await sc.getStreamFeed(typeof pageParam === 'string' ? pageParam : undefined)
+        return { items, next, failed: 0, people: 0 }
+      }
+      const offset = typeof pageParam === 'number' ? pageParam : 0
       // the first page reads whom the person follows afresh; later pages keep that list, so nobody is skipped
       const people =
-        pageParam === 0
+        offset === 0
           ? await queryClient.fetchQuery({ queryKey: scKeys.feedPeople(me), queryFn: sc.getFeedPeople, staleTime: 0 })
           : await queryClient.ensureQueryData({ queryKey: scKeys.feedPeople(me), queryFn: sc.getFeedPeople })
-      const page = feedPage(people, pageParam, PEOPLE_PER_PAGE)
+      const page = feedPage(people, offset, PEOPLE_PER_PAGE)
       // SoundCloud's own stream once, with the first people
       const [own, activity] = await Promise.all([
-        pageParam === 0 ? settle(sc.getStreamFeed().then((r) => r.items)).then((r) => [r]) : Promise.resolve([]),
+        offset === 0 ? settle(sc.getStreamFeed().then((r) => r.items)).then((r) => [r]) : Promise.resolve([]),
         mapLimit(page.people, AT_ONCE, (p) => settle(sc.getUserActivity(p))),
       ])
       const { items, failed } = settlePage([...own, ...activity])
@@ -117,18 +123,18 @@ function FeedBody() {
       />
       {all.length > 0 && (
         <div className={c.tabs}>
-          <Segmented id="sc-feed" value={filter} options={FILTERS} onChange={setFilter} />
+          <Segmented id="sc-feed" value={filter} options={browser ? FILTERS.filter(({ value }) => value !== 'like') : FILTERS} onChange={setFilter} />
         </div>
       )}
-      {q.isLoading && <TrackListSkeleton rows={10} />}
+      {(!me || q.isLoading) && <TrackListSkeleton rows={10} />}
       {/* only when nothing is shown yet: a failed «Ещё» keeps the feed (and says so by the button) */}
       {q.isError && !q.data && <EmptyState title="Лента не загрузилась" text={describeScError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />}
       {failed > 0 && <div className={c.feedNote}>SoundCloud не ответил про {failed} {pluralRu(failed, 'профиль', 'профиля', 'профилей')} — нажмите «Обновить» чуть позже.</div>}
       {q.data && !all.length && (
         <EmptyState
           icon={<Rss size={26} />}
-          title={following ? 'Пока ничего нового' : 'Вы пока ни на кого не подписаны'}
-          text={following ? 'Здесь появятся новые треки, репосты и лайки тех, на кого вы подписаны.' : 'Подпишитесь на артистов — их треки, репосты и лайки появятся здесь.'}
+          title={browser || following ? 'Пока ничего нового' : 'Вы пока ни на кого не подписаны'}
+          text={browser ? 'Здесь появятся новые треки и репосты ваших подписок.' : following ? 'Здесь появятся новые треки, репосты и лайки тех, на кого вы подписаны.' : 'Подпишитесь на артистов — их треки, репосты и лайки появятся здесь.'}
         />
       )}
       {all.length > 0 && !shown.length && <EmptyState title="Здесь пока пусто" text="Попробуйте другой фильтр." />}

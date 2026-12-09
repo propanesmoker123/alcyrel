@@ -1,4 +1,4 @@
-// Raw VK API response shapes (only the fields Nocturne reads). Verified against
+// Raw VK API response shapes (only the fields Alcyrel reads). Verified against
 // api.vk.ru v5.289 with a web-session token on 2026-10-06 (see spec §15).
 
 export interface RawPhotoSizes {

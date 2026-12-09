@@ -39,11 +39,49 @@ export const ISLAND_MAX_TRANSPARENCY = 0.7
 export const WHISPER_MODELS = ['tiny', 'base'] as const
 export type WhisperModelSize = (typeof WHISPER_MODELS)[number]
 
+export const PARTICLE_STYLES = ['auto', 'bokeh', 'rain', 'embers', 'stars', 'mist'] as const
+export type ParticleStyle = (typeof PARTICLE_STYLES)[number]
+
+export const PARTICLE_STYLE_META: Record<ParticleStyle, { label: string; short: string; desc: string }> = {
+  auto: {
+    label: 'Авто под трек',
+    short: 'Авто',
+    desc: 'Сам подбирает дождь, искры, звёзды или боке под характер песни',
+  },
+  bokeh: {
+    label: 'Оптика (Боке)',
+    short: 'Боке',
+    desc: 'Мягкие расфокусированные световые блики студийного объектива',
+  },
+  rain: {
+    label: 'Ночной дождь',
+    short: 'Дождь',
+    desc: 'Тонкие косые капли и мягкие круги на тёмном стекле',
+  },
+  embers: {
+    label: 'Пепел и искры',
+    short: 'Искры',
+    desc: 'Тлеющие угольки со шлейфом и завихрением на ударах баса',
+  },
+  stars: {
+    label: 'Звёздная пыль',
+    short: 'Звёзды',
+    desc: 'Четырёхлучевые микро-звёзды в три слоя глубокой невесомости',
+  },
+  mist: {
+    label: 'Шёлковый туман',
+    short: 'Туман',
+    desc: 'Плавные световые волны дымки вообще без мелких точек',
+  },
+}
+
 export interface LyricsSettings {
+  ambientBg: boolean
   wordSync: boolean
   effects: boolean
   notifications: boolean
   particles: boolean
+  particleStyle: ParticleStyle
   geminiKey: string
   whisperModel: WhisperModelSize
   whisperAuto: boolean
@@ -76,7 +114,17 @@ export const DEFAULT_SETTINGS: Settings = {
   accent: 'auto',
   waveColor: 'accent',
   island: { enabled: true, expandOn: 'hover', visibility: 'always', showOnTrackChange: true, hideInFullscreen: true, monitor: null, position: null, locked: false, transparency: 0, progress: 'ring' },
-  lyrics: { wordSync: true, effects: true, notifications: false, particles: true, geminiKey: '', whisperModel: 'tiny', whisperAuto: false },
+  lyrics: {
+    ambientBg: true,
+    wordSync: true,
+    effects: true,
+    notifications: false,
+    particles: true,
+    particleStyle: 'auto',
+    geminiKey: '',
+    whisperModel: 'tiny',
+    whisperAuto: false,
+  },
   hotkeys: DEFAULT_HOTKEYS,
   hotkeysEnabled: true,
   closeToTray: true,
@@ -143,10 +191,12 @@ export function mergeSettings(saved: unknown): Settings {
       progress: oneOf(isl.progress, ISLAND_PROGRESS_STYLES, d.island.progress),
     },
     lyrics: {
+      ambientBg: bool(lyr.ambientBg, d.lyrics.ambientBg),
       wordSync: bool(lyr.wordSync, d.lyrics.wordSync),
       effects: bool(lyr.effects, d.lyrics.effects),
       notifications: bool(lyr.notifications, d.lyrics.notifications),
       particles: bool(lyr.particles, d.lyrics.particles),
+      particleStyle: oneOf(lyr.particleStyle, PARTICLE_STYLES, d.lyrics.particleStyle),
       geminiKey: typeof lyr.geminiKey === 'string' ? lyr.geminiKey.trim().slice(0, 256) : d.lyrics.geminiKey,
       whisperModel: oneOf(lyr.whisperModel, WHISPER_MODELS, d.lyrics.whisperModel),
       whisperAuto: bool(lyr.whisperAuto, d.lyrics.whisperAuto),

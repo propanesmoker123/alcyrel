@@ -23,7 +23,7 @@ async fn window(app: &AppHandle) -> Result<WebviewWindow, ScError> {
         return Ok(w);
     }
     let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(SITE.parse().expect("site")))
-        .title("Проверка SoundCloud — Nocturne")
+        .title("Проверка SoundCloud — Alcyrel")
         .inner_size(960.0, 720.0)
         .center()
         .visible(false)
@@ -133,18 +133,27 @@ async fn write(app: &AppHandle, method: &str, path: &str) -> Result<Value, ScErr
     if !owned_write_path(method, path, me) {
         return Err(ScError::Invalid { message: "request not allowed".to_string() });
     }
-    let token = st.token().ok_or(ScError::SignedOut)?;
+    let mut active_token = st.token().ok_or(ScError::SignedOut)?;
     let failed_cid = st.ids().client_id;
-    let mut answer = send(app, method, path, &token).await;
+    let mut answer = send(app, method, path, &active_token).await;
     if matches!(answer, Err(ScError::Http { status: 401 })) && api::rediscover(app, &failed_cid).await {
-        let token = st.token().ok_or(ScError::SignedOut)?;
+        active_token = st.token().ok_or(ScError::SignedOut)?;
         if st.status().user.map(|u| u.id) != Some(me) { return Err(ScError::SignedOut); }
-        answer = send(app, method, path, &token).await;
+        answer = send(app, method, path, &active_token).await;
     }
-    if matches!(answer, Err(ScError::Http { status: 401 })) && login::silent(app, &token).await.is_ok() {
-        let token = st.token().ok_or(ScError::SignedOut)?;
+    if matches!(answer, Err(ScError::Http { status: 401 })) && login::silent(app, &active_token).await.is_ok() {
+        active_token = st.token().ok_or(ScError::SignedOut)?;
         if st.status().user.map(|u| u.id) != Some(me) { return Err(ScError::SignedOut); }
-        answer = send(app, method, path, &token).await;
+        answer = send(app, method, path, &active_token).await;
+    }
+    if matches!(answer, Err(ScError::Http { status: 401 })) {
+        if login::expire_token(app, &active_token).await {
+            trace!("browser write 401 after reauth, signing out");
+            return Err(ScError::SignedOut);
+        }
+        if st.token().is_none() {
+            return Err(ScError::SignedOut);
+        }
     }
     let shown = super::shown_path(path);
     match &answer {

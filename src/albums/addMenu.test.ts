@@ -20,7 +20,7 @@ beforeEach(() => {
   useSheet.getState().close()
 })
 
-describe('the plus: add to a Nocturne album', () => {
+describe('the plus: add to a Alcyrel album', () => {
   test('the add menu lists albums by name and offers a new one first', () => {
     s().create('Ясно')
     const alpha = s().create('Альфа')

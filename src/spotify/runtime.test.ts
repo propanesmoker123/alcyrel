@@ -178,3 +178,20 @@ test('switching directly from a playing Spotify track to a playing VK track clea
   expect(h.invoke).toHaveBeenCalledWith('spotify_control', { action: 'pause' })
   off()
 })
+
+test('a Spotify intermission keeps playback ownership and the last song without advancing its clock', async () => {
+  claimSpotifyPlayback()
+  h.invoke.mockResolvedValueOnce({ open: true, playing: true, nowPlaying: { title: 'First', duration: 180, position: 170 } })
+  await spotifyStatus()
+
+  vi.advanceTimersByTime(2000)
+  h.invoke.mockResolvedValueOnce({ open: true, playing: true, nowPlaying: { title: 'Реклама', isAd: true, position: 1 } })
+  await spotifyStatus()
+  expect(useSpotify.getState()).toMatchObject({ owner: true, playing: false, track: { title: 'First', position: 172 } })
+
+  vi.advanceTimersByTime(2000)
+  expect(spotifyPosition()).toBe(172)
+  h.invoke.mockResolvedValueOnce({ open: true, playing: true, nowPlaying: { title: 'Second', duration: 180, position: 1 } })
+  await spotifyStatus()
+  expect(useSpotify.getState()).toMatchObject({ owner: true, playing: true, track: { title: 'Second', position: 1 } })
+})

@@ -25,6 +25,7 @@ export function Artist({ id, name }: { id?: string; name: string }) {
   }, [fallback, byId.data, bySearch.data, name])
 
   const loading = (!!id && byId.isLoading) || (fallback && bySearch.isLoading)
+  const playable = tracks.some((t) => t.playable)
   const albumList = (albums.data?.items ?? []).filter((p) => normalizeSearch(`${p.ownerName ?? ''} ${p.title}`).length > 0)
 
   return (
@@ -34,10 +35,10 @@ export function Artist({ id, name }: { id?: string; name: string }) {
         subtitle="Исполнитель"
         actions={
           <>
-            <Button variant="primary" disabled={!tracks.length} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false })}>
+            <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false })}>
               <IconPlay size={15} /> Слушать
             </Button>
-            <Button variant="tinted" disabled={!tracks.length} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true })}>
+            <Button variant="tinted" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true })}>
               <Shuffle size={15} strokeWidth={2.2} /> Перемешать
             </Button>
           </>

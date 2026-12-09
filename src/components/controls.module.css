@@ -157,8 +157,10 @@
 .spinner {
   position: relative;
   display: inline-block;
+  flex: none;
   width: var(--size, 20px);
   height: var(--size, 20px);
+  vertical-align: -0.15em;
 }
 .spinner i {
   position: absolute;

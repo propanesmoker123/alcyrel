@@ -1,0 +1,61 @@
+.panel {
+  display: grid;
+  gap: 12px;
+  padding: 14px 16px 16px;
+  border-top: var(--hairline) solid var(--separator-soft);
+}
+
+.panel h2,
+.panel p { margin: 0; }
+.panel h2 { font: var(--t-headline); }
+.panel p { font: var(--t-callout); }
+.secondary { color: var(--label-2); }
+.error { color: var(--sys-red); }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.library {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding-top: 12px;
+  border-top: var(--hairline) solid var(--separator-soft);
+}
+
+.items {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+}
+
+.item + .item { border-top: var(--hairline) solid var(--separator-soft); }
+
+.itemText {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: var(--t-callout);
+}
+
+.itemText .secondary { font: var(--t-footnote); }

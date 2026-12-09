@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 use super::client_id::{self, Ids};
-use super::{emit_status, login, store, trace, ScState, ScUser};
+use super::{login, trace, ScState, ScUser};
 use crate::http::Http;
 
 /// The site's ids are looked up again at most this often after a completed check.
@@ -165,17 +165,17 @@ fn url_client_id(url: &Url) -> Option<String> {
     url.query_pairs().find(|(k, _)| k == "client_id").map(|(_, v)| v.into_owned())
 }
 
-/// New ids from the site, if they differ from the ones that failed. Serialized: concurrent 401s
-/// share one lookup, and a request whose id was already rotated by another just retries.
-pub(crate) async fn rediscover(app: &AppHandle, failed_client_id: &str) -> bool {
+async fn rediscover_inner(app: &AppHandle, failed_client_id: &str, bypass_cooldown: bool) -> bool {
     let _guard = REDISCOVER.lock().await;
     let st = app.state::<ScState>();
     if st.ids().client_id != failed_client_id {
         return true;
     }
-    if let Ok(last) = st.rediscovered.lock() {
-        if last.is_some_and(|deadline| Instant::now() < deadline) {
-            return false;
+    if !bypass_cooldown {
+        if let Ok(last) = st.rediscovered.lock() {
+            if last.is_some_and(|deadline| Instant::now() < deadline) {
+                return false;
+            }
         }
     }
     let result = client_id::discover(&app.state::<Http>()).await;
@@ -185,13 +185,39 @@ pub(crate) async fn rediscover(app: &AppHandle, failed_client_id: &str) -> bool 
             st.set_ids(ids);
             (true, REDISCOVER_EVERY)
         }
-        Ok(_) => (false, REDISCOVER_EVERY),
+        Ok(_) => {
+            st.mark_ids_verified();
+            (false, REDISCOVER_EVERY)
+        }
         Err(_) => (false, REDISCOVER_ERR_COOLDOWN),
     };
     if let Ok(mut last) = st.rediscovered.lock() {
         *last = Some(Instant::now() + cooldown);
     }
     changed
+}
+
+/// New ids from the site, if they differ from the ones that failed. Serialized: concurrent 401s
+/// share one lookup, and a request whose id was already rotated by another just retries.
+pub(crate) async fn rediscover(app: &AppHandle, failed_client_id: &str) -> bool {
+    rediscover_inner(app, failed_client_id, false).await
+}
+
+/// Forces a fresh `client_id` lookup during interactive or extension sign-in, bypassing the
+/// background 10-minute cooldown so a recently rotated site `client_id` never blocks pairing.
+pub(crate) async fn force_rediscover(app: &AppHandle, failed_client_id: &str) -> bool {
+    rediscover_inner(app, failed_client_id, true).await
+}
+
+/// Best-effort pre-login check so a rotated `client_id` does not break fresh sign-ins while signed out.
+/// Bounded to 4 seconds so blocked/slow networks still open the sign-in window promptly.
+pub(crate) async fn ensure_fresh_ids(app: &AppHandle) {
+    let st = app.state::<ScState>();
+    if st.ids_verified() {
+        return;
+    }
+    let current = st.ids().client_id;
+    let _ = tokio::time::timeout(Duration::from_secs(4), rediscover(app, &current)).await;
 }
 
 /// A request with the key and the 401 steps. Journals the method, the path and the error only.
@@ -216,7 +242,10 @@ pub async fn request_url(app: &AppHandle, method: Method, mut url: Url) -> Resul
                 }
                 return Err(e);
             }
-            ok => return ok,
+            ok => {
+                st.mark_ids_verified();
+                return ok;
+            }
         }
         loop {
             match policy.next() {
@@ -233,10 +262,8 @@ pub async fn request_url(app: &AppHandle, method: Method, mut url: Url) -> Resul
                     }
                 }
                 Step::SignOut => {
-                    if st.sign_out_if_token(&token) {
+                    if login::expire_token(app, &token).await {
                         trace!("the key no longer works, signing out");
-                        store::clear_token();
-                        emit_status(app);
                         return Err(ScError::SignedOut);
                     }
                     // the key changed meanwhile: a new one gets its own try; none — someone signed out
@@ -258,6 +285,10 @@ pub async fn request(app: &AppHandle, method: &str, path: &str) -> Result<Value,
 
 #[tauri::command]
 pub async fn sc_api(app: AppHandle, method: String, path: String) -> Result<Value, ScError> {
+    if let Some((_, generation)) = app.state::<ScState>().browser_grant() {
+        let method = Method::from_bytes(method.as_bytes()).map_err(|_| invalid("bad method"))?;
+        return super::public_api::request(&app, method, &path, generation).await;
+    }
     if !allowed(&method, &path) {
         return Err(invalid("request not allowed"));
     }

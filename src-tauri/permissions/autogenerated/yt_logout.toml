@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-yt-logout"
+description = "Enables the yt_logout command without any pre-configured scope."
+commands.allow = ["yt_logout"]
+
+[[permission]]
+identifier = "deny-yt-logout"
+description = "Denies the yt_logout command without any pre-configured scope."
+commands.deny = ["yt_logout"]

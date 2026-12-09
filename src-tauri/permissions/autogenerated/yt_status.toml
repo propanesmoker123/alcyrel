@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-yt-status"
+description = "Enables the yt_status command without any pre-configured scope."
+commands.allow = ["yt_status"]
+
+[[permission]]
+identifier = "deny-yt-status"
+description = "Denies the yt_status command without any pre-configured scope."
+commands.deny = ["yt_status"]

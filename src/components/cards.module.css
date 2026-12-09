@@ -482,8 +482,12 @@
 }
 
 /* ── VK Mix hero ──────────────────────────────────────────── */
-/* Glass over the wallpaper, lit from inside by the accent: it matches any background. */
+/* Glass lit from inside by the exact cover/wallpaper mesh palette so it harmonizes seamlessly with the backdrop. */
 .mix {
+  --aura-1: var(--accent);
+  --aura-2: color-mix(in oklab, var(--accent) 62%, #7c3aed);
+  --aura-3: color-mix(in oklab, var(--accent) 55%, #06b6d4);
+  --aura-4: #101224;
   position: relative;
   overflow: hidden;
   display: grid;
@@ -494,13 +498,22 @@
   padding: 30px 34px;
   margin-bottom: 34px;
   border-radius: 26px;
-  background: color-mix(in oklab, var(--accent) 12%, var(--mat-thin));
+  background: linear-gradient(
+    125deg,
+    color-mix(in oklab, var(--aura-1) 30%, rgba(16, 17, 24, 0.74)) 0%,
+    color-mix(in oklab, var(--aura-2) 26%, rgba(14, 15, 22, 0.78)) 52%,
+    color-mix(in oklab, var(--aura-4) 68%, rgba(12, 13, 20, 0.84)) 100%
+  );
   backdrop-filter: var(--mat-blur-strong);
+  -webkit-backdrop-filter: var(--mat-blur-strong);
   box-shadow:
     var(--shadow-2),
-    inset 0 0 0 0.5px rgba(255, 255, 255, 0.14),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    inset 0 0 0 0.5px color-mix(in oklab, var(--aura-1) 28%, rgba(255, 255, 255, 0.16)),
+    inset 0 1px 0 rgba(255, 255, 255, 0.12);
   isolation: isolate;
+}
+.mix:first-child {
+  margin-top: 6px;
 }
 .mixAura {
   position: absolute;
@@ -511,34 +524,34 @@
 .mixAura i {
   position: absolute;
   border-radius: 50%;
-  filter: blur(46px);
-  opacity: 0.55;
+  filter: blur(48px);
+  opacity: 0.62;
   animation: mix-drift 18s var(--ease-in-out) infinite alternate;
 }
 .mixAura i:nth-child(1) {
-  width: 46%;
-  height: 120%;
+  width: 50%;
+  height: 130%;
   left: -12%;
-  top: -40%;
-  background: var(--aura-1, var(--accent));
+  top: -42%;
+  background: var(--aura-1);
 }
 .mixAura i:nth-child(2) {
-  width: 38%;
-  height: 110%;
-  right: 4%;
-  top: -10%;
-  background: var(--aura-2, color-mix(in oklab, var(--accent) 55%, #fff 20%));
-  opacity: 0.35;
+  width: 44%;
+  height: 120%;
+  right: 2%;
+  top: -18%;
+  background: var(--aura-2);
+  opacity: 0.54;
   animation-duration: 23s;
   animation-direction: alternate-reverse;
 }
 .mixAura i:nth-child(3) {
-  width: 52%;
-  height: 90%;
-  left: 30%;
-  bottom: -70%;
-  background: var(--aura-3, color-mix(in oklab, var(--accent) 70%, #000));
-  opacity: 0.6;
+  width: 54%;
+  height: 105%;
+  left: 26%;
+  bottom: -62%;
+  background: var(--aura-3);
+  opacity: 0.48;
   animation-duration: 27s;
 }
 @keyframes mix-drift {
@@ -547,31 +560,16 @@
   }
 }
 .mix[data-live] .mixAura i {
-  opacity: 0.75;
+  opacity: 0.78;
 }
 .mix[data-paused] .mixAura i {
   animation-play-state: paused;
 }
-/* in the wallpaper's colours: no accent tint in the glass itself */
-.mix[data-aura] {
+.mix[data-aura='glass'] {
   background: var(--mat-thin);
 }
 .mix[data-aura='glass'] .mixAura {
   display: none;
-}
-/* the playing cover, blurred into a glow — the same picture the dynamic wallpaper is made of */
-.mixAuraCover {
-  position: absolute;
-  inset: -40% -10%;
-  width: 120%;
-  height: 180%;
-  object-fit: cover;
-  filter: blur(56px) saturate(1.5);
-  opacity: 0.5;
-  transition: opacity var(--dur-3) var(--ease-out);
-}
-.mix[data-live] .mixAuraCover {
-  opacity: 0.65;
 }
 .mixBody {
   min-width: 0;
@@ -594,21 +592,35 @@
   height: 44px;
   border-radius: var(--r-pill);
   font: 600 15px/1 var(--font);
-  transition: transform var(--dur-2) var(--ease-out), background-color var(--dur-1) var(--ease-out);
+  transition:
+    transform var(--dur-2) var(--ease-out),
+    filter var(--dur-1) var(--ease-out),
+    background-color var(--dur-1) var(--ease-out);
 }
 .mixPlay {
   padding: 0 22px 0 16px;
-  background: #fff;
-  color: #000;
+  background: linear-gradient(
+    135deg,
+    color-mix(in oklab, var(--aura-1) 72%, #242038) 0%,
+    color-mix(in oklab, var(--aura-2) 68%, #1d1a30) 100%
+  );
+  color: #fff;
+  box-shadow:
+    0 10px 24px -8px color-mix(in oklab, var(--aura-1) 58%, rgba(0, 0, 0, 0.5)),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.22);
+}
+.mixPlay:hover {
+  filter: brightness(1.1);
 }
 .mixNext {
   padding: 0 18px 0 14px;
-  background: rgba(255, 255, 255, 0.14);
+  background: color-mix(in oklab, var(--aura-2) 22%, rgba(255, 255, 255, 0.1));
   color: #fff;
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.2);
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--aura-2) 34%, rgba(255, 255, 255, 0.2));
 }
 .mixNext:hover {
-  background: rgba(255, 255, 255, 0.22);
+  background: color-mix(in oklab, var(--aura-2) 32%, rgba(255, 255, 255, 0.16));
 }
 .mixPlay:active,
 .mixNext:active {

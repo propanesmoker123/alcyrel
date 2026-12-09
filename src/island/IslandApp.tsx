@@ -69,7 +69,7 @@ async function watchMoves() {
 
 /** What the player is doing right now: loading, playing (live bars) or paused. */
 function StatusGlyph({ st, accent, size, animate = true }: { st: PlayerSnapshot; accent: string; size: number; animate?: boolean }) {
-  if (st.isLoading && st.isPlaying) return <Spinner size={size} />
+  if (st.isLoading) return <Spinner size={size} />
   if (st.isPlaying) return <EqualizerBars playing={animate} height={size} width={size > 15 ? 3.5 : 3} color={accent} />
   return (
     <span className={s.paused} aria-label="Пауза">
@@ -154,7 +154,7 @@ function Expanded({ st, accent, locked, moved, waveColor, visible }: { st: Playe
       }}
     >
       <div className={s.top}>
-        <button type="button" aria-label="Открыть Nocturne" onClick={() => send({ type: 'showWindow' })}>
+        <button type="button" aria-label="Открыть Alcyrel" onClick={() => send({ type: 'showWindow' })}>
           <Artwork src={t.coverLarge ?? t.cover} size={56} radius={13} seed={t.key} />
         </button>
         <div style={{ minWidth: 0 }}>
@@ -185,7 +185,20 @@ function Expanded({ st, accent, locked, moved, waveColor, visible }: { st: Playe
               <LocateFixed size={15} strokeWidth={2.2} />
             </IconButton>
           )}
-          <IconButton className={s.round} size={30} label={t.liked ? 'Убрать из Моей музыки' : 'Добавить в Мою музыку'} onClick={() => send({ type: 'toggleLike' })}>
+          <IconButton
+            className={s.round}
+            size={30}
+            label={
+              !t.service || t.service === 'vk'
+                ? t.liked
+                  ? 'Убрать из Моей музыки'
+                  : 'Добавить в Мою музыку'
+                : t.liked
+                  ? 'Убрать из лайков'
+                  : 'Нравится'
+            }
+            onClick={() => send({ type: 'toggleLike' })}
+          >
             {t.liked ? <IconCheck size={16} /> : <IconPlus size={16} />}
           </IconButton>
           <StatusGlyph st={st} accent={accent} size={16} animate={visible} />
@@ -218,8 +231,8 @@ function Expanded({ st, accent, locked, moved, waveColor, visible }: { st: Playe
         <IconButton size={38} plain label="Предыдущий" onClick={() => send({ type: 'prev' })}>
           <IconBackward size={24} />
         </IconButton>
-        <IconButton size={44} plain label={st.isPlaying ? 'Пауза' : 'Играть'} onClick={() => send({ type: 'toggle' })}>
-          {st.isLoading && st.isPlaying ? <Spinner size={22} /> : st.isPlaying ? <IconPause size={30} /> : <IconPlay size={30} />}
+        <IconButton size={44} plain label={st.isPlaying || st.isLoading ? 'Пауза' : 'Играть'} onClick={() => send({ type: 'toggle' })}>
+          {st.isLoading ? <Spinner size={22} /> : st.isPlaying ? <IconPause size={30} /> : <IconPlay size={30} />}
         </IconButton>
         <IconButton size={38} plain label="Следующий" onClick={() => send({ type: 'next' })}>
           <IconForward size={24} />
@@ -398,7 +411,17 @@ export function IslandApp() {
             <motion.div key="peek" className={s.peek} {...fade}>
               <Artwork src={t.cover} size={44} radius={10} seed={t.key} />
               <div style={{ minWidth: 0 }}>
-                <div className={`${s.peekTitle} truncate`}>{flash === 'added' ? 'Добавлено в Мою музыку' : flash === 'removed' ? 'Убрано из Моей музыки' : t.title}</div>
+                <div className={`${s.peekTitle} truncate`}>
+                  {flash === 'added'
+                    ? !t.service || t.service === 'vk'
+                      ? 'Добавлено в Мою музыку'
+                      : 'Добавлено в лайки'
+                    : flash === 'removed'
+                      ? !t.service || t.service === 'vk'
+                        ? 'Убрано из Моей музыки'
+                        : 'Убрано из лайков'
+                      : t.title}
+                </div>
                 <div className={`${s.peekSub} truncate`}>{flash ? t.title : t.artist}</div>
               </div>
               {flash ? (

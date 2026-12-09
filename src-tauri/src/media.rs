@@ -73,7 +73,7 @@ fn command_for(event: MediaControlEvent) -> Option<serde_json::Value> {
 pub fn init(app: &AppHandle) {
     let Some(win) = app.get_window("main") else { return };
     let Ok(hwnd) = win.hwnd() else { return };
-    let config = PlatformConfig { display_name: "Nocturne", dbus_name: "nocturne", hwnd: Some(hwnd.0) };
+    let config = PlatformConfig { display_name: "Alcyrel", dbus_name: "nocturne", hwnd: Some(hwnd.0) };
     let Ok(mut controls) = MediaControls::new(config) else { return };
     let handle = app.clone();
     let attached = controls.attach(move |event| {
@@ -93,7 +93,7 @@ pub async fn media_update(app: AppHandle, update: Option<MediaUpdate>) {
     if let Some(u) = &update {
         crate::tray::set_tooltip(&app, &format!("{} — {}", u.artist, u.title));
     } else {
-        crate::tray::set_tooltip(&app, "Nocturne");
+        crate::tray::set_tooltip(&app, "Alcyrel");
     }
     let controls = Arc::clone(&app.state::<MediaState>().0);
     let _ = tauri::async_runtime::spawn_blocking(move || {

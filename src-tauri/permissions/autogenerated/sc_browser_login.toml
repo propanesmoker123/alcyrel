@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-sc-browser-login"
+description = "Enables the sc_browser_login command without any pre-configured scope."
+commands.allow = ["sc_browser_login"]
+
+[[permission]]
+identifier = "deny-sc-browser-login"
+description = "Denies the sc_browser_login command without any pre-configured scope."
+commands.deny = ["sc_browser_login"]

@@ -15,6 +15,7 @@ export type SheetRequest =
   | { kind: 'album-join' }
   | { kind: 'feedback'; defaultKind?: FeedbackKind }
   | { kind: 'notifications' }
+  | { kind: 'sc-google-help' }
   /** «Что нового»: release notes as a short list, with an optional action (e.g. «Обновить»). */
   | { kind: 'notes'; title: string; notes: string; action?: { label: string; run: () => void } }
 

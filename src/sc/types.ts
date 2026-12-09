@@ -1,4 +1,4 @@
-/** api-v2 answers as they come (only the fields Nocturne reads). Stub tracks inside playlists
+/** api-v2 answers as they come (only the fields Alcyrel reads). Stub tracks inside playlists
  *  carry just `id`, `kind` and `policy` and are filled in through `/tracks?ids=`. */
 
 export interface RawScUser {
@@ -38,7 +38,10 @@ export interface RawScTrack {
   artwork_url?: string | null
   permalink_url?: string
   policy?: string
+  access?: 'playable' | 'preview' | 'blocked' | null
   streamable?: boolean
+  metadata_artist?: string | null
+  user_favorite?: boolean
   user?: RawScUser
   /** when it was put up */
   created_at?: string
@@ -60,6 +63,7 @@ export interface RawScPlaylist {
   permalink_url?: string
   track_count?: number
   is_album?: boolean
+  playlist_type?: string
   user?: RawScUser
   tracks?: RawScTrack[]
 }

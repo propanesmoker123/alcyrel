@@ -12,7 +12,7 @@ import { useDevices } from '../../connect/devices'
 import { pluralRu } from '../../lib/format'
 import a from './albums.module.css'
 
-/** «Альбомы»: Nocturne's own albums, any service's tracks inside. */
+/** «Альбомы»: Alcyrel's own albums, any service's tracks inside. */
 export function AlbumsPage() {
   const list = useAlbums((x) => x.list)
   const docs = useAlbums((x) => x.docs)
@@ -35,7 +35,7 @@ export function AlbumsPage() {
         }
       />
       {albums.length === 0 ? (
-        <EmptyState icon={<Disc3 size={26} />} title="Альбомов пока нет" text="Соберите свой альбом из треков VK и SoundCloud — плюс в строке трека добавляет его в альбом." />
+        <EmptyState icon={<Disc3 size={26} />} title="Альбомов пока нет" text="Соберите свой альбом из треков VK, SoundCloud и Spotify — плюс в строке трека добавляет его в альбом." />
       ) : (
         <div className={a.grid}>
           {albums.map((e) => {

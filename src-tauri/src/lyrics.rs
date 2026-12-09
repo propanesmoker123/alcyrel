@@ -10,7 +10,7 @@ const MAX_AI_PROMPT_BYTES: usize = 32 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
-const LYRICS_UA: &str = concat!("Nocturne/", env!("CARGO_PKG_VERSION"), " (lyrics)");
+const LYRICS_UA: &str = concat!("Alcyrel/", env!("CARGO_PKG_VERSION"), " (lyrics)");
 
 fn has_encoded_traversal(s: &str) -> bool {
     let lower = s.to_ascii_lowercase();

@@ -126,7 +126,7 @@ struct Hover {
 
 pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("island.html".into()))
-        .title("Nocturne Island")
+        .title("Alcyrel Island")
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
         .transparent(true)

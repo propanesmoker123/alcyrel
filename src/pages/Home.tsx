@@ -1,13 +1,12 @@
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
 import { RefreshCw, Sparkles } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { useChrome } from '../app/chrome'
 import { useRouter } from '../app/router'
 import { useScroller } from '../app/scroller'
-import { useSession } from '../app/session'
 import { STRIP_SIZE, fullCardsRoute, fullListRoute, rememberBlock } from '../app/strips'
 import { Button, Spinner } from '../components/controls'
 import { Carousel, CardsSkeleton, EmptyState, MixHero, PlaylistCard, RecommendedCard, Section, TrackListSkeleton } from '../components/cards'
-import { PageHeader } from '../components/PageHeader'
 import { TrackGrid } from '../components/TrackList'
 import { pickRealTrackCovers } from '../lib/covers'
 import { usePlayer } from '../player/store'
@@ -16,13 +15,6 @@ import { describeError } from '../vk/errors'
 import type { Block, Track } from '../vk/models'
 
 export const catalogKey = () => ['catalog', vk.getMeId()] as const
-
-function greeting(name?: string): string {
-  const h = new Date().getHours()
-  const part = h < 5 ? 'Доброй ночи' : h < 12 ? 'Доброе утро' : h < 18 ? 'Добрый день' : h < 23 ? 'Добрый вечер' : 'Доброй ночи'
-  const first = name?.split(' ')[0]
-  return first ? `${part}, ${first}` : part
-}
 
 /** A few covers from the recommendations, for the VK Mix card while nothing plays from it. */
 function tasteCovers(blocks: Block[], history: Track[] = []): string[] {
@@ -133,7 +125,8 @@ export function BlockView({ block }: { block: Block }) {
 }
 
 export function Home() {
-  const user = useSession((x) => x.user)
+  const setTitle = useChrome((c) => c.setTitle)
+  useEffect(() => setTitle(''), [setTitle])
   const history = usePlayer((p) => p.history)
   const q = useQuery({ queryKey: catalogKey(), queryFn: vk.getCatalog, staleTime: 10 * 60_000 })
   const home = q.data?.[0]
@@ -142,7 +135,6 @@ export function Home() {
 
   return (
     <>
-      <PageHeader title="Для вас" subtitle={<span>{greeting(user?.name)}</span>} />
       {q.isLoading && (
         <>
           <CardsSkeleton />

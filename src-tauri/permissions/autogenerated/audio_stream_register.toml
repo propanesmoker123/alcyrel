@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-audio-stream-register"
+description = "Enables the audio_stream_register command without any pre-configured scope."
+commands.allow = ["audio_stream_register"]
+
+[[permission]]
+identifier = "deny-audio-stream-register"
+description = "Denies the audio_stream_register command without any pre-configured scope."
+commands.deny = ["audio_stream_register"]

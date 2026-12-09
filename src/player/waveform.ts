@@ -22,18 +22,26 @@ import { fetchSpotifyWaveform, structuralPeaks } from '../spotify/api'
  */
 export { useWaveform }
 
+const YT_LOCAL_STREAM_RE = /^(?:http:\/\/ytstream\.localhost\/|ytstream:\/\/|http:\/\/127\.0\.0\.1:\d+\/yt(?:-stream|\/stream)\/)/i
+
 /**
  * A whole file's bytes. In the app it comes through the app (as HLS fragments do): the page may
  * not fetch VK's servers itself, and they do not answer pages from other origins.
  */
 export async function readWhole(url: string, rawUrl?: string): Promise<ArrayBuffer> {
-  if (url.startsWith('blob:')) {
-    const preloaded = await takePreloadedBlobBytes(url)
+  const isYtUrl = YT_LOCAL_STREAM_RE.test(url)
+  const isYtRaw = Boolean(rawUrl && YT_LOCAL_STREAM_RE.test(rawUrl))
+  if ((isYtUrl && (!rawUrl || isYtRaw)) || (!isYtUrl && isYtRaw)) {
+    return new ArrayBuffer(0)
+  }
+  const fetchUrl = isYtUrl && rawUrl ? rawUrl : url
+  if (fetchUrl.startsWith('blob:')) {
+    const preloaded = await takePreloadedBlobBytes(fetchUrl)
     if (preloaded && preloaded.byteLength > 0) return preloaded
     try {
-      return await (await fetch(url)).arrayBuffer()
+      return await (await fetch(fetchUrl)).arrayBuffer()
     } catch (e) {
-      if (rawUrl) {
+      if (rawUrl && !rawUrl.startsWith('blob:')) {
         const rawPre = await takePreloadedBlobBytes(rawUrl)
         if (rawPre && rawPre.byteLength > 0) return rawPre
         if (isTauri()) return invoke<ArrayBuffer>('proxy_fetch', { url: rawUrl })
@@ -41,10 +49,10 @@ export async function readWhole(url: string, rawUrl?: string): Promise<ArrayBuff
       throw e
     }
   }
-  const preloaded = await takePreloadedBlobBytes(url)
+  const preloaded = await takePreloadedBlobBytes(fetchUrl)
   if (preloaded && preloaded.byteLength > 0) return preloaded
-  if (isTauri()) return invoke<ArrayBuffer>('proxy_fetch', { url })
-  return (await fetch(url)).arrayBuffer()
+  if (isTauri()) return invoke<ArrayBuffer>('proxy_fetch', { url: fetchUrl })
+  return (await fetch(fetchUrl)).arrayBuffer()
 }
 
 /**
@@ -442,6 +450,12 @@ export function captureSource(src: EngineSource) {
   if (src.url.startsWith('spotify:track:')) {
     const spotifyId = src.url.slice('spotify:track:'.length).trim()
     ensureSpotifyWaveform(cap.key, spotifyId, cap.duration)
+    return
+  }
+  if (YT_LOCAL_STREAM_RE.test(src.url) || (src.rawUrl && YT_LOCAL_STREAM_RE.test(src.rawUrl))) {
+    const peaks = structuralPeaks(cap.key)
+    useWaveform.setState({ key: cap.key, peaks, beats: null, vocal: null })
+    remember(cap.key, peaks, null, null)
     return
   }
   if (src.drm) {

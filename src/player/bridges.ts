@@ -7,6 +7,7 @@ import { useTogether } from '../together/session'
 import { useWaveform } from './waveformStore'
 import { runCommand, type BridgeActions } from './commands'
 import { useSpotify } from '../spotify/runtime'
+import { serviceOf } from '../vk/models'
 export { runCommand } from './commands'
 
 let accent: string | null = null
@@ -20,14 +21,14 @@ function spotifySnapshot(s: PlayerState): PlayerSnapshot | null {
   const t = sp.track
   if (!sp.owner || !t) return null
   return {
-    track: { key: `spotify:${t.title}\u0000${t.artist}`, title: t.title, artist: t.artist, cover: t.cover, coverLarge: t.coverLarge, explicit: false, liked: t.liked === true, duration: t.duration },
+    track: { key: `spotify:${t.title}\u0000${t.artist}`, service: 'spotify', title: t.title, artist: t.artist, cover: t.cover, coverLarge: t.coverLarge, explicit: false, liked: t.liked === true, duration: t.duration },
     isPlaying: sp.playing,
     isLoading: false,
     position: t.position,
     at: sp.at,
     duration: t.duration,
     volume: t.volume ?? s.volume,
-    muted: false,
+    muted: t.volume !== null ? t.volume <= 0.001 : false,
     shuffle: t.shuffle,
     repeat: t.repeat,
     accent: useSettings.getState().accent !== 'auto' ? accent : SPOTIFY_GREEN,
@@ -41,7 +42,7 @@ function snapshot(s: PlayerState): PlayerSnapshot {
   const t = s.current
   return {
     track: t
-      ? { key: t.key, title: t.title, artist: t.artist, cover: t.cover?.s, coverLarge: t.cover?.l, explicit: t.explicit, liked: t.liked, duration: t.duration }
+      ? { key: t.key, service: serviceOf(t), title: t.title, artist: t.artist, cover: t.cover?.s, coverLarge: t.cover?.l, explicit: t.explicit, liked: t.liked, duration: t.duration }
       : null,
     isPlaying: s.isPlaying,
     isLoading: s.isLoading,
@@ -82,19 +83,24 @@ export function startBridges(actions: BridgeActions) {
   let pending: ReturnType<typeof setTimeout> | undefined
   const coverOf = (s: PlayerState) => s.current?.cover?.m || s.current?.cover?.l || s.current?.cover?.s || ''
 
-  const pushIsland = () => {
+  const pushState = (includeTray = true) => {
     clearTimeout(pending)
-    if (!useSettings.getState().island.enabled) return
+    const snap = snapshot(usePlayer.getState())
     lastEmit = Date.now()
-    void emitTo('island', EV.playerState, snapshot(usePlayer.getState())).catch(() => {})
+    if (useSettings.getState().island.enabled) {
+      void emitTo('island', EV.playerState, snap).catch(() => {})
+    }
+    if (includeTray) {
+      void emitTo('tray', EV.playerState, snap).catch(() => {})
+    }
   }
+  const pushIsland = () => pushState(true)
   const scheduleIsland = () => {
-    if (!useSettings.getState().island.enabled) return
     const wait = 120 - (Date.now() - lastEmit)
-    if (wait <= 0) pushIsland()
+    if (wait <= 0) pushState(true)
     else {
       clearTimeout(pending)
-      pending = setTimeout(pushIsland, wait)
+      pending = setTimeout(() => pushState(true), wait)
     }
   }
 
@@ -217,7 +223,7 @@ export function startBridges(actions: BridgeActions) {
   setInterval(() => {
     if (!useSettings.getState().island.enabled) return
     const sp = useSpotify.getState()
-    if (usePlayer.getState().isPlaying || (sp.owner && sp.playing)) pushIsland()
+    if (usePlayer.getState().isPlaying || (sp.owner && sp.playing)) pushState(false)
   }, 2000)
 
   applyAccent(null)
@@ -227,25 +233,33 @@ export function startBridges(actions: BridgeActions) {
     pushMediaSession(initialPlayer)
     pushSmtc(initialPlayer)
   }
-  const pushIslandSettings = () => void emitTo('island', EV.islandSettings, useSettings.getState().island).catch(() => {})
+  const pushIslandSettings = () => {
+    const isl = useSettings.getState().island
+    void emitTo('island', EV.islandSettings, isl).catch(() => {})
+    void emitTo('tray', EV.islandSettings, isl).catch(() => {})
+  }
   pushIslandSettings()
   useSettings.subscribe((st, prev) => {
     if (st.island !== prev.island) {
       pushIslandSettings()
       if (st.island.enabled && !prev.island.enabled) {
-        pushIsland()
+        pushState(true)
         pushWave()
       }
     }
     if (st.accent === prev.accent) return
     applyAccent(artworkColor)
-    pushIsland()
+    pushState(true)
   })
 
   void listen<PlayerCommand>(EV.playerCommand, (e) => runCommand(e.payload, actions))
   void listen<Partial<IslandSettings>>(EV.islandSet, (e) => {
-    const { position, locked } = e.payload
-    useSettings.getState().updateIsland({ ...(position !== undefined ? { position } : {}), ...(locked !== undefined ? { locked } : {}) })
+    const { enabled, position, locked } = e.payload
+    useSettings.getState().updateIsland({
+      ...(enabled !== undefined ? { enabled } : {}),
+      ...(position !== undefined ? { position } : {}),
+      ...(locked !== undefined ? { locked } : {}),
+    })
   })
   // The island draws the same waveform: send it whenever it fills in (at most ~3 times a second)
   let waveTimer: ReturnType<typeof setTimeout> | undefined

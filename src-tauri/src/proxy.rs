@@ -30,6 +30,9 @@ const SC_SUFFIXES: &[&str] = &["sndcdn.com", "soundcloud.cloud"];
 /// Spotify's artwork and preview audio hosts.
 const SPOTIFY_SUFFIXES: &[&str] = &["scdn.co", "spotifycdn.com"];
 
+/// YouTube's thumbnail and channel avatar hosts (used for Cinema Ambilight palette extraction).
+const YT_SUFFIXES: &[&str] = &["ytimg.com", "ggpht.com", "googleusercontent.com"];
+
 const MAX_PROXY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
 
@@ -39,6 +42,7 @@ pub enum Origin {
     Vk,
     Sc,
     Spotify,
+    YouTube,
 }
 
 pub fn origin_for(url: &str) -> Option<Origin> {
@@ -54,16 +58,19 @@ pub fn origin_for(url: &str) -> Option<Origin> {
         Some(Origin::Sc)
     } else if under(SPOTIFY_SUFFIXES) {
         Some(Origin::Spotify)
+    } else if under(YT_SUFFIXES) {
+        Some(Origin::YouTube)
     } else {
         None
     }
 }
 
-fn headers_for(origin: Origin) -> (&'static str, &'static str) {
+pub(crate) fn headers_for(origin: Origin) -> (&'static str, &'static str) {
     match origin {
         Origin::Vk => ("https://vk.ru", "https://vk.ru/"),
         Origin::Sc => ("https://soundcloud.com", "https://soundcloud.com/"),
         Origin::Spotify => ("https://open.spotify.com", "https://open.spotify.com/"),
+        Origin::YouTube => ("https://www.youtube.com", "https://www.youtube.com/"),
     }
 }
 

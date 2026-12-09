@@ -1,15 +1,21 @@
-import { Copy, Disc3, ExternalLink, Heart, ListEnd, ListPlus, ListX, Mic2, Plus, Radio, Send, SquarePlus, Trash2 } from 'lucide-react'
+import { Clock3, Copy, Disc3, ExternalLink, Heart, ListEnd, ListPlus, ListX, Mic2, Plus, Radio, Send, SquarePlus, Trash2 } from 'lucide-react'
 import type { MouseEvent } from 'react'
 import { albumMenuItems } from '../albums/addMenu'
 import { IconPlay } from '../components/Icons'
 import { fullTrackName } from '../lib/format'
-import { usePlayer } from '../player/store'
+import { isTauri } from '../lib/tauri'
+import { usePlayer, type QueueSource } from '../player/store'
+import * as sc from '../sc/api'
+import { describeScError } from '../sc/errors'
 import { openInSoundCloud } from '../sc/open'
+import { scKeys } from '../sc/queries'
 import * as spotify from '../spotify/api'
 import { spKeys } from '../spotify/queries'
 import * as vk from '../vk/api'
 import { describeError } from '../vk/errors'
 import { serviceOf, type Playlist, type Track } from '../vk/models'
+import { toggleYouTubeWatchLater } from '../youtube/api'
+import { useYtLocal } from '../youtube/localStore'
 import { isInLibrary, likeLabel, toggleLibrary } from './library'
 import { showMenu, type MenuItem } from './menu'
 import { queryClient } from './queryClient'
@@ -48,15 +54,17 @@ export async function removeTracksFromPlaylist(p: Playlist, tracks: Track[]) {
   }
 }
 
-/** The track's page (in VK, SoundCloud, or Spotify): what «Скопировать ссылку» copies and what goes out when sharing. */
-export const trackLink = (t: Pick<Track, 'ownerId' | 'id' | 'service' | 'permalink' | 'spotifyId'>) =>
-  serviceOf(t) === 'spotify'
-    ? (t.permalink ?? (t.spotifyId ? `https://open.spotify.com/track/${t.spotifyId}` : 'https://open.spotify.com/'))
-    : serviceOf(t) === 'sc'
-      ? (t.permalink ?? 'https://soundcloud.com/')
-      : `https://vk.com/audio${t.ownerId}_${t.id}`
+/** The track's page (in VK, SoundCloud, Spotify, or YouTube): what «Скопировать ссылку» copies and what goes out when sharing. */
+export const trackLink = (t: Pick<Track, 'ownerId' | 'id' | 'service' | 'permalink' | 'spotifyId' | 'youtubeId'>) =>
+  serviceOf(t) === 'youtube'
+    ? (t.permalink ?? (t.youtubeId ? `https://www.youtube.com/watch?v=${t.youtubeId}` : 'https://www.youtube.com/'))
+    : serviceOf(t) === 'spotify'
+      ? (t.permalink ?? (t.spotifyId ? `https://open.spotify.com/track/${t.spotifyId}` : 'https://open.spotify.com/'))
+      : serviceOf(t) === 'sc'
+        ? (t.permalink ?? 'https://soundcloud.com/')
+        : `https://vk.com/audio${t.ownerId}_${t.id}`
 
-export async function copyTrackLink(t: Pick<Track, 'ownerId' | 'id' | 'service' | 'permalink' | 'spotifyId'>) {
+export async function copyTrackLink(t: Pick<Track, 'ownerId' | 'id' | 'service' | 'permalink' | 'spotifyId' | 'youtubeId'>) {
   await navigator.clipboard.writeText(trackLink(t))
 }
 
@@ -81,6 +89,7 @@ interface TrackMenuContext {
   list?: Track[]
   index?: number
   playlist?: Playlist
+  source?: QueueSource
   inNowPlaying?: boolean
   /** Opened on a queue row: «Играть следующим» moves that entry instead of adding a copy. */
   queuePos?: number
@@ -94,11 +103,16 @@ export function trackMenuItems(track: Track, ctx: TrackMenuContext = {}): MenuIt
   const liked = isInLibrary(track)
   const items: MenuItem[] = []
   if (!ctx.inNowPlaying) {
+    const playSource =
+      ctx.source ??
+      (ctx.playlist?.service === 'spotify' && ctx.playlist.spotifyId
+        ? ({ kind: 'list', service: 'spotify', label: ctx.playlist.title, contextUri: `spotify:${ctx.playlist.type}:${ctx.playlist.spotifyId}` } as QueueSource)
+        : undefined)
     items.push({
       label: 'Играть',
       icon: <IconPlay size={15} />,
       disabled: !track.playable,
-      onSelect: () => player.playList(ctx.list ?? [track], ctx.index ?? 0),
+      onSelect: () => player.playList(ctx.list ?? [track], ctx.index ?? 0, playSource ? { source: playSource } : undefined),
     })
   }
   const queuePos = ctx.queuePos
@@ -117,6 +131,7 @@ export function trackMenuItems(track: Track, ctx: TrackMenuContext = {}): MenuIt
   }
   if (serviceOf(track) === 'sc') return withExtra(items.concat(scTrackItems(track, liked)), ctx.extra)
   if (serviceOf(track) === 'spotify') return withExtra(items.concat(spotifyTrackItems(track, liked)), ctx.extra)
+  if (serviceOf(track) === 'youtube') return withExtra(items.concat(youtubeTrackItems(track, liked)), ctx.extra)
   items.push(
     likeItem(track, liked),
     albumItem(track),
@@ -179,10 +194,71 @@ const likeItem = (track: Track, liked: boolean): MenuItem => ({
   onSelect: () => void toggleLibrary(track),
 })
 
-/** The plus: one of Nocturne's albums, for a track of any service. */
-const albumItem = (track: Track): MenuItem => ({ label: 'Добавить в альбом Nocturne', icon: <SquarePlus {...ic} />, submenu: async () => albumMenuItems([track]) })
+/** The plus: one of Alcyrel's albums, for a track of any service. */
+const albumItem = (track: Track): MenuItem => ({ label: 'Добавить в альбом Alcyrel', icon: <SquarePlus {...ic} />, submenu: async () => albumMenuItems([track]) })
 
 const withExtra = (items: MenuItem[], extra?: MenuItem[]) => (extra?.length ? [...items, { separator: true } as MenuItem, ...extra] : items)
+
+function openExternalUrl(url: string) {
+  if (isTauri()) {
+    void import('@tauri-apps/plugin-opener')
+      .then((m) => m.openUrl(url))
+      .catch(() => window.open(url, '_blank', 'noopener,noreferrer'))
+    return
+  }
+  window.open(url, '_blank', 'noopener,noreferrer')
+}
+
+function youtubeTrackItems(track: Track, liked: boolean): MenuItem[] {
+  const inWatchLater = useYtLocal.getState().isInWatchLater(track.key)
+  const link = trackLink(track)
+  return [
+    likeItem(track, liked),
+    {
+      label: inWatchLater ? 'Убрать из «Смотреть позже»' : 'Смотреть позже',
+      icon: <Clock3 {...ic} />,
+      onSelect: () => {
+        void toggleYouTubeWatchLater(track).then((added) => {
+          void queryClient.invalidateQueries({ queryKey: ['yt-section', 'watch-later'] })
+          toast(added ? 'Добавлено в «Смотреть позже»' : 'Убрано из «Смотреть позже»', added ? 'added' : 'removed')
+        })
+      },
+    },
+    albumItem(track),
+    {
+      label: 'Запустить микс по видео',
+      icon: <Radio {...ic} />,
+      onSelect: () => {
+        void usePlayer.getState().playRadio(track)
+        useUi.getState().openNowPlaying('queue')
+      },
+    },
+    { separator: true },
+    {
+      label: 'Перейти на канал',
+      icon: <Mic2 {...ic} />,
+      onSelect: () => {
+        useUi.getState().closeNowPlaying()
+        useRouter.getState().push(artistRoute(track))
+      },
+    },
+    {
+      label: 'Открыть на YouTube',
+      icon: <ExternalLink {...ic} />,
+      onSelect: () => openExternalUrl(link),
+    },
+    {
+      label: 'Скопировать ссылку',
+      icon: <Copy {...ic} />,
+      onSelect: () => {
+        void copyTrackLink(track).then(
+          () => toast('Ссылка скопирована', 'info'),
+          () => toast('Не получилось скопировать', 'error'),
+        )
+      },
+    },
+  ]
+}
 
 /** The rest of a SoundCloud track's menu: its like, its artist, its page. Nothing of VK's. */
 function scTrackItems(track: Track, liked: boolean): MenuItem[] {
@@ -295,12 +371,76 @@ export function openTrackMenu(e: MouseEvent, track: Track, ctx: TrackMenuContext
   showMenu(e, trackMenuItems(track, ctx))
 }
 
+async function loadPlaylistTracks(p: Playlist): Promise<Track[]> {
+  if (p.service === 'spotify' && p.spotifyId) {
+    const kind = p.type === 'album' ? 'album' : 'playlist'
+    const res = await queryClient.fetchQuery({
+      queryKey: spKeys.playlist(p.spotifyId, kind),
+      queryFn: () => spotify.getPlaylistOrAlbum(p.spotifyId!, kind),
+      staleTime: 60_000,
+    })
+    return res.tracks
+  }
+  if (p.service === 'sc') {
+    const res = await queryClient.fetchQuery({
+      queryKey: scKeys.playlist(p.urn ?? String(p.id)),
+      queryFn: () => sc.getPlaylistWithTracks({ id: p.id, urn: p.urn }),
+      staleTime: 60_000,
+    })
+    return res.tracks
+  }
+  const page = await vk.getPlaylistTracks(p, 0, 500)
+  return page.items
+}
+
+function isSpotifySaved(p: Playlist): boolean {
+  if (p.isFollowed) return true
+  if (!p.spotifyId) return false
+  if (p.type === 'album') {
+    const albums = queryClient.getQueryData<{ items: Playlist[] }>(spKeys.albums())
+    if (albums?.items?.some((a) => a.spotifyId === p.spotifyId)) return true
+  } else {
+    const mine = queryClient.getQueryData<Playlist[]>(spKeys.myPlaylists())
+    if (mine?.some((m) => m.spotifyId === p.spotifyId)) return true
+  }
+  return false
+}
+
 export function playlistMenuItems(p: Playlist, tracks: Track[] | undefined): MenuItem[] {
   const player = usePlayer.getState()
+  const hasExplicitEmpty = Array.isArray(tracks) && tracks.length === 0
+  const runWithTracks = (action: (list: Track[]) => void) => async () => {
+    try {
+      const list = tracks ?? (await loadPlaylistTracks(p))
+      if (!list.length) {
+        toast('В плейлисте нет треков', 'info')
+        return
+      }
+      action(list)
+    } catch (e) {
+      toast(
+        p.service === 'sc'
+          ? describeScError(e)
+          : p.service === 'spotify'
+            ? (e instanceof Error ? e.message : 'Не удалось загрузить плейлист Spotify')
+            : describeError(e),
+        'error',
+      )
+    }
+  }
+  const source = {
+    kind: 'list' as const,
+    label: p.title,
+    ...(p.service === 'spotify' && p.spotifyId
+      ? { service: 'spotify' as const, contextUri: `spotify:${p.type === 'album' ? 'album' : 'playlist'}:${p.spotifyId}` }
+      : p.service === 'sc'
+        ? { service: 'sc' as const }
+        : {}),
+  }
   const items: MenuItem[] = [
-    { label: 'Играть', icon: <IconPlay size={15} />, disabled: !tracks?.length, onSelect: () => tracks && player.playList(tracks, 0, { shuffle: false }) },
-    { label: 'Играть следующим', icon: <ListPlus {...ic} />, disabled: !tracks?.length, onSelect: () => tracks && player.playNext(tracks) },
-    { label: 'В конец очереди', icon: <ListEnd {...ic} />, disabled: !tracks?.length, onSelect: () => tracks && player.addToQueue(tracks) },
+    { label: 'Играть', icon: <IconPlay size={15} />, disabled: hasExplicitEmpty, onSelect: runWithTracks((list) => player.playList(list, 0, { shuffle: false, source })) },
+    { label: 'Играть следующим', icon: <ListPlus {...ic} />, disabled: hasExplicitEmpty, onSelect: runWithTracks((list) => player.playNext(list)) },
+    { label: 'В конец очереди', icon: <ListEnd {...ic} />, disabled: hasExplicitEmpty, onSelect: runWithTracks((list) => player.addToQueue(list)) },
   ]
   // a SoundCloud or Spotify playlist is only listened to here; editing it stays in its service
   if (p.service === 'sc') {
@@ -312,14 +452,15 @@ export function playlistMenuItems(p: Playlist, tracks: Track[] | undefined): Men
     if (p.spotifyId) {
       const id = p.spotifyId
       const isAlbum = p.type === 'album'
+      const saved = isSpotifySaved(p)
       items.push(
         { separator: true },
         {
-          label: p.isFollowed ? 'Убрать из медиатеки' : isAlbum ? 'Сохранить альбом' : 'Сохранить плейлист',
-          icon: <Heart {...ic} fill={p.isFollowed ? 'currentColor' : 'none'} />,
+          label: saved ? 'Убрать из медиатеки' : isAlbum ? 'Сохранить альбом' : 'Сохранить плейлист',
+          icon: <Heart {...ic} fill={saved ? 'currentColor' : 'none'} />,
           onSelect: async () => {
             try {
-              const next = !p.isFollowed
+              const next = !saved
               if (isAlbum) await spotify.setAlbumSaved(id, next)
               else await spotify.setPlaylistSaved(id, next)
               void queryClient.invalidateQueries({ queryKey: isAlbum ? spKeys.albums() : spKeys.myPlaylists() })

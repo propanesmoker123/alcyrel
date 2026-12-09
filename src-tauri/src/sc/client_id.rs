@@ -28,34 +28,57 @@ pub fn fallback() -> Ids {
 const MAX_SCRIPT_BYTES: usize = 6 * 1024 * 1024;
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(25);
 
-/// `client_application_id:<digits>,client_id:"<letters and digits>"` in one of the site's scripts.
+/// `client_application_id:<digits>,client_id:"<letters and digits>"` (or reversed key order,
+/// with optional quotes around property names or numeric app_id) in one of the site's scripts.
 pub fn find_ids(js: &str) -> Option<Ids> {
     const APP: &str = "client_application_id";
     const CLIENT: &str = "client_id";
+    fn strip_opt_key_quote(s: &str) -> &str {
+        let s = s.trim_start();
+        s.strip_prefix('"').or_else(|| s.strip_prefix('\'')).unwrap_or(s)
+    }
+    fn strip_key<'a>(s: &'a str, key: &str) -> Option<&'a str> {
+        let s = s.trim_start();
+        if let Some(q) = s.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            let after_k = s[q.len_utf8()..].strip_prefix(key)?;
+            return after_k.strip_prefix(q);
+        }
+        s.strip_prefix(key)
+    }
+    fn parse_quoted_alnum(s: &str) -> Option<(String, &str)> {
+        let s = s.trim_start();
+        let quote = s.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let id_part = &s[quote.len_utf8()..];
+        let id: String = id_part.chars().take_while(char::is_ascii_alphanumeric).collect();
+        let after = id_part[id.len()..].strip_prefix(quote)?;
+        (!id.is_empty()).then_some((id, after))
+    }
+    fn parse_digits(s: &str) -> Option<(String, &str)> {
+        let s = s.trim_start();
+        if let Some(q) = s.chars().next().filter(|c| *c == '"' || *c == '\'') {
+            let num_part = &s[q.len_utf8()..];
+            let digits: String = num_part.chars().take_while(char::is_ascii_digit).collect();
+            let after = num_part[digits.len()..].strip_prefix(q)?;
+            return (!digits.is_empty()).then_some((digits, after));
+        }
+        let digits: String = s.chars().take_while(char::is_ascii_digit).collect();
+        (!digits.is_empty()).then_some((digits.clone(), &s[digits.len()..]))
+    }
+
+    // Order 1: ["]client_application_id["]:<digits>,["]client_id["]:"<id>"
     let mut rest = js;
     while let Some(at) = rest.find(APP) {
-        let after_app = &rest[at + APP.len()..].trim_start();
+        let after_app = strip_opt_key_quote(&rest[at + APP.len()..]).trim_start();
         let Some(after_colon) = after_app.strip_prefix(':') else {
             rest = after_app;
             continue;
         };
-        let after_colon = after_colon.trim_start();
-        let digits: String = after_colon.chars().take_while(char::is_ascii_digit).collect();
-        let tail = after_colon[digits.len()..].trim_start();
-        if !digits.is_empty() {
-            if let Some(after_comma) = tail.strip_prefix(',') {
-                let after_comma = after_comma.trim_start();
-                if let Some(after_client) = after_comma.strip_prefix(CLIENT) {
-                    let after_client = after_client.trim_start();
-                    if let Some(after_c_colon) = after_client.strip_prefix(':') {
-                        let after_c_colon = after_c_colon.trim_start();
-                        let quote = after_c_colon.chars().next().filter(|c| *c == '"' || *c == '\'');
-                        if let Some(q) = quote {
-                            let id_part = &after_c_colon[q.len_utf8()..];
-                            let id: String = id_part.chars().take_while(char::is_ascii_alphanumeric).collect();
-                            if !id.is_empty() && id_part[id.len()..].starts_with(q) {
-                                return Some(Ids { client_id: id, app_id: digits });
-                            }
+        if let Some((digits, tail)) = parse_digits(after_colon) {
+            if let Some(after_comma) = tail.trim_start().strip_prefix(',') {
+                if let Some(after_client) = strip_key(after_comma, CLIENT) {
+                    if let Some(after_c_colon) = after_client.trim_start().strip_prefix(':') {
+                        if let Some((id, _)) = parse_quoted_alnum(after_c_colon) {
+                            return Some(Ids { client_id: id, app_id: digits });
                         }
                     }
                 }
@@ -63,6 +86,29 @@ pub fn find_ids(js: &str) -> Option<Ids> {
         }
         rest = after_colon;
     }
+
+    // Order 2: ["]client_id["]:"<id>",["]client_application_id["]:<digits>
+    let mut rest = js;
+    while let Some(at) = rest.find(CLIENT) {
+        let after_client = strip_opt_key_quote(&rest[at + CLIENT.len()..]).trim_start();
+        let Some(after_colon) = after_client.strip_prefix(':') else {
+            rest = after_client;
+            continue;
+        };
+        if let Some((id, tail)) = parse_quoted_alnum(after_colon) {
+            if let Some(after_comma) = tail.trim_start().strip_prefix(',') {
+                if let Some(after_app) = strip_key(after_comma, APP) {
+                    if let Some(after_a_colon) = after_app.trim_start().strip_prefix(':') {
+                        if let Some((digits, _)) = parse_digits(after_a_colon) {
+                            return Some(Ids { client_id: id, app_id: digits });
+                        }
+                    }
+                }
+            }
+        }
+        rest = after_colon;
+    }
+
     None
 }
 
@@ -158,6 +204,14 @@ mod tests {
         assert_eq!(find_ids(js), Some(Ids { client_id: "AbC123xyz".to_string(), app_id: "46941".to_string() }));
         let spaced = r#"client_application_id : 99123 , client_id : 'ZxY987abc'"#;
         assert_eq!(find_ids(spaced), Some(Ids { client_id: "ZxY987abc".to_string(), app_id: "99123".to_string() }));
+        let reversed = r#"o={client_id:"RevId789",client_application_id:54321}"#;
+        assert_eq!(find_ids(reversed), Some(Ids { client_id: "RevId789".to_string(), app_id: "54321".to_string() }));
+        let reversed_spaced = r#"client_id : 'RevSpaced1' , client_application_id : 11223"#;
+        assert_eq!(find_ids(reversed_spaced), Some(Ids { client_id: "RevSpaced1".to_string(), app_id: "11223".to_string() }));
+        let json_style = r#"{"client_id":"JsonId123","client_application_id":"77889"}"#;
+        assert_eq!(find_ids(json_style), Some(Ids { client_id: "JsonId123".to_string(), app_id: "77889".to_string() }));
+        let json_style_app_first = r#"{"client_application_id":46941,"client_id":"JsonId456"}"#;
+        assert_eq!(find_ids(json_style_app_first), Some(Ids { client_id: "JsonId456".to_string(), app_id: "46941".to_string() }));
     }
 
     #[test]

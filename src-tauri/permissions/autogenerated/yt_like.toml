@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-yt-like"
+description = "Enables the yt_like command without any pre-configured scope."
+commands.allow = ["yt_like"]
+
+[[permission]]
+identifier = "deny-yt-like"
+description = "Denies the yt_like command without any pre-configured scope."
+commands.deny = ["yt_like"]

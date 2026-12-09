@@ -1,10 +1,45 @@
 use url::Url;
 
-pub fn allowed_navigation(url: &Url) -> bool {
+pub const PLAYER_LOGIN_URL: &str = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F";
+
+fn clean_https_origin(url: &Url) -> bool {
     url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
         && url.port_or_known_default() == Some(443)
-        && matches!(url.host_str(), Some("open.spotify.com" | "accounts.spotify.com" | "www.spotify.com"
-            | "accounts.google.com" | "appleid.apple.com" | "idmsa.apple.com" | "www.facebook.com"))
+}
+
+pub fn allowed_navigation(url: &Url) -> bool {
+    clean_https_origin(url)
+        && matches!(url.host_str(), Some("open.spotify.com" | "accounts.spotify.com" | "www.spotify.com"))
+}
+
+pub fn is_google_login(url: &Url) -> bool {
+    clean_https_origin(url) && url.host_str() == Some("accounts.google.com")
+}
+
+/// Hosts permitted inside Spotify's dedicated interactive sign-in window and its OAuth popups
+/// (email/password/challenges, Apple Sign-In, and Facebook Login). Google is handled separately
+/// because Google blocks embedded WebView2 sessions (`disallowed_useragent`).
+pub fn player_login_allowed_navigation(url: &Url) -> bool {
+    clean_https_origin(url)
+        && matches!(
+            url.host_str(),
+            Some(
+                "open.spotify.com"
+                    | "accounts.spotify.com"
+                    | "www.spotify.com"
+                    | "challenge.spotify.com"
+                    | "login.spotify.com"
+                    | "login5.spotify.com"
+                    | "appleid.apple.com"
+                    | "idmsa.apple.com"
+                    | "appleid.cdn-apple.com"
+                    | "facebook.com"
+                    | "www.facebook.com"
+                    | "m.facebook.com"
+                    | "web.facebook.com"
+                    | "mbasic.facebook.com"
+            )
+        )
 }
 
 pub fn target_url(page: &str, value: Option<&str>) -> Result<Url, String> {
@@ -13,7 +48,6 @@ pub fn target_url(page: &str, value: Option<&str>) -> Result<Url, String> {
         "home" | "resume" => {},
         "library" => url.set_path("/collection/playlists"),
         "liked" => url.set_path("/collection/tracks"),
-        "login" => url = Url::parse("https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F").unwrap(),
         "search" => {
             let term = value.unwrap_or_default().trim();
             if term.chars().count() > 500 { return Err("Поисковый запрос слишком длинный".into()); }
@@ -131,12 +165,59 @@ mod tests {
 
     #[test]
     fn navigation_stays_on_real_https_provider_origins() {
-        // Spotify's social sign-in links redirect the current view, not only popups.
-        for url in ["https://open.spotify.com/", "https://accounts.spotify.com/login", "https://www.spotify.com/int/why-not-available/", "https://accounts.google.com/o/oauth2/v2/auth", "https://appleid.apple.com/auth/authorize", "https://idmsa.apple.com/appleauth/auth/authorize/signin", "https://www.facebook.com/v2.0/dialog/oauth"] {
+        for url in ["https://open.spotify.com/", "https://accounts.spotify.com/login", "https://www.spotify.com/int/why-not-available/"] {
             assert!(allowed_navigation(&url::Url::parse(url).unwrap()), "{url}");
         }
-        for url in ["http://open.spotify.com/", "https://open.spotify.com.evil.test/", "https://user@open.spotify.com/", "https://open.spotify.com:444/", "file:///C:/private", "https://accounts.google.com.evil.test/", "https://user:password@accounts.google.com/", "http://accounts.google.com/", "https://accounts.google.com:8443/", "https://google.com/"] {
+        for url in ["http://open.spotify.com/", "https://open.spotify.com.evil.test/", "https://user@open.spotify.com/", "https://open.spotify.com:444/", "file:///C:/private", "https://accounts.google.com/o/oauth2/v2/auth", "https://appleid.apple.com/auth/authorize", "https://www.facebook.com/v2.0/dialog/oauth"] {
             assert!(!allowed_navigation(&url::Url::parse(url).unwrap()), "{url}");
+        }
+    }
+    #[test]
+    fn login_starts_on_spotify_and_returns_to_its_web_player() {
+        let url = Url::parse(PLAYER_LOGIN_URL).unwrap();
+        assert!(allowed_navigation(&url));
+        assert_eq!(url.host_str(), Some("accounts.spotify.com"));
+        assert_eq!(url.path(), "/login");
+        assert_eq!(url.query_pairs().collect::<Vec<_>>(), vec![("continue".into(), "https://open.spotify.com/".into())]);
+    }
+
+    #[test]
+    fn player_login_allows_spotify_apple_and_facebook_while_isolating_google_for_handoff() {
+        for url in [
+            "https://open.spotify.com/",
+            "https://accounts.spotify.com/login",
+            "https://challenge.spotify.com/c/123",
+            "https://appleid.apple.com/auth/authorize",
+            "https://idmsa.apple.com/appleauth/auth/signin",
+            "https://www.facebook.com/v20.0/dialog/oauth",
+            "https://m.facebook.com/login.php",
+            "https://facebook.com/login",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert!(player_login_allowed_navigation(&parsed), "{url}");
+            assert!(!is_google_login(&parsed), "{url}");
+        }
+        for url in [
+            "https://accounts.google.com/o/oauth2/v2/auth",
+            "https://accounts.google.com/v3/signin/identifier",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert!(is_google_login(&parsed), "{url}");
+            assert!(!player_login_allowed_navigation(&parsed), "{url}");
+            assert!(!allowed_navigation(&parsed), "{url}");
+        }
+        for url in [
+            "http://accounts.google.com/",
+            "https://accounts.google.com.example.org/",
+            "https://user@accounts.google.com/",
+            "https://accounts.google.com:8443/",
+            "http://appleid.apple.com/auth/authorize",
+            "https://www.facebook.com.evil.test/",
+            "https://evil.test/",
+        ] {
+            let parsed = Url::parse(url).unwrap();
+            assert!(!is_google_login(&parsed), "{url}");
+            assert!(!player_login_allowed_navigation(&parsed), "{url}");
         }
     }
     #[test]
@@ -150,6 +231,7 @@ mod tests {
         }
         assert!(target_url("search", Some(&"x".repeat(501))).is_err());
         assert!(target_url("arbitrary", None).is_err());
+        assert!(target_url("login", None).is_err());
     }
     #[test]
     fn child_bounds_are_finite_and_inside_the_main_window() {

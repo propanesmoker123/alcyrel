@@ -8,3 +8,6 @@ src-tauri/gen/schemas/
 !.vscode/extensions.json
 release/
 *.tsbuildinfo
+AGENTS.md
+extension/chrome-web-store/
+docs/superpowers/

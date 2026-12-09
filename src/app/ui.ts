@@ -5,6 +5,7 @@ import { invoke, isTauri } from '../lib/tauri'
 export type NowPlayingTab = 'queue' | 'lyrics'
 
 const TAB_STORAGE_KEY = 'nocturne:np-tab'
+const VIDEO_THEATER_STORAGE_KEY = 'nocturne:yt-theater'
 
 function loadInitialTab(): NowPlayingTab {
   try {
@@ -17,6 +18,42 @@ function loadInitialTab(): NowPlayingTab {
 function persistTab(tab: NowPlayingTab): void {
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(TAB_STORAGE_KEY, tab)
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+function loadInitialVideoTheater(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(VIDEO_THEATER_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function persistVideoTheater(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(VIDEO_THEATER_STORAGE_KEY, enabled ? '1' : '0')
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+}
+
+const VIDEO_SIDE_EXPANDED_KEY = 'nocturne:yt-side-expanded'
+
+function loadInitialSideExpanded(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(VIDEO_SIDE_EXPANDED_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function persistSideExpanded(enabled: boolean): void {
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.setItem(VIDEO_SIDE_EXPANDED_KEY, enabled ? '1' : '0')
   } catch {
     /* ignore storage errors */
   }
@@ -48,6 +85,7 @@ interface UiState {
   tab: NowPlayingTab
   sideOpen: boolean
   fullscreen: boolean
+  videoTheater: boolean
   setTab(tab: NowPlayingTab): void
   setSideOpen(open: boolean): void
   openNowPlaying(tab?: NowPlayingTab): void
@@ -55,6 +93,10 @@ interface UiState {
   toggleNowPlaying(tab?: NowPlayingTab): void
   setFullscreen(next: boolean): Promise<void>
   toggleFullscreen(): Promise<void>
+  setVideoTheater(next: boolean): void
+  toggleVideoTheater(): void
+  videoSideExpanded: boolean
+  toggleVideoSideExpanded(): void
 }
 
 export const useUi = create<UiState>((set, get) => ({
@@ -62,6 +104,13 @@ export const useUi = create<UiState>((set, get) => ({
   tab: loadInitialTab(),
   sideOpen: false,
   fullscreen: false,
+  videoTheater: loadInitialVideoTheater(),
+  videoSideExpanded: loadInitialSideExpanded(),
+  toggleVideoSideExpanded: () => {
+    const next = !get().videoSideExpanded
+    persistSideExpanded(next)
+    set({ videoSideExpanded: next })
+  },
   setTab: (tab) => {
     persistTab(tab)
     set({ tab })
@@ -89,5 +138,14 @@ export const useUi = create<UiState>((set, get) => ({
   async toggleFullscreen() {
     const active = await changeFullscreen(null)
     if (active !== undefined) set({ fullscreen: active })
+  },
+  setVideoTheater: (videoTheater) => {
+    persistVideoTheater(videoTheater)
+    set({ videoTheater })
+  },
+  toggleVideoTheater: () => {
+    const next = !get().videoTheater
+    persistVideoTheater(next)
+    set({ videoTheater: next })
   },
 }))

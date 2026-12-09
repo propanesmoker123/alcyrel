@@ -17,7 +17,7 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(45);
 /// Overrides the shared client's 120s total timeout so slow steady downloads succeed while
 /// `CHUNK_TIMEOUT` and the client's 20s read timeout still catch stalls.
 const FETCH_TOTAL_TIMEOUT: Duration = Duration::from_secs(3600);
-const WHISPER_UA: &str = concat!("Nocturne/", env!("CARGO_PKG_VERSION"), " (whisper)");
+const WHISPER_UA: &str = concat!("Alcyrel/", env!("CARGO_PKG_VERSION"), " (whisper)");
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -183,6 +183,7 @@ pub async fn whisper_probe_asset(app: AppHandle, http: State<'_, Http>, url: Str
                 .get(u.clone())
                 .timeout(Duration::from_secs(20))
                 .header(reqwest::header::USER_AGENT, WHISPER_UA)
+                .header(reqwest::header::ACCEPT_ENCODING, "identity")
                 .header(reqwest::header::RANGE, "bytes=0-0")
         })
         .await?;

@@ -120,7 +120,7 @@ export function buildFeedItems(
   if (availVer && !releases.some((r) => compareSemver(r.version, availVer) === 0)) {
     releases.unshift({
       version: availVer,
-      title: `Nocturne ${availVer}`,
+      title: `Alcyrel ${availVer}`,
       notes: updateState?.notes?.trim() ?? '',
       publishedAt: new Date().toISOString(),
       url: '',
@@ -287,7 +287,7 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
         })
 
         if (newlyArrivedReply) {
-          toast('Ответ от разработчика в Nocturne', 'info', {
+          toast('Ответ от разработчика в Alcyrel', 'info', {
             label: 'Открыть',
             run: () => get().openSheet(),
           })

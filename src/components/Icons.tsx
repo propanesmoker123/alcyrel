@@ -165,3 +165,65 @@ export function IconIsland(p: IconProps) {
     </Svg>
   )
 }
+
+export function IconFxBackdrop(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <circle cx="9.5" cy="10.5" r="5.8" fill="currentColor" fillOpacity={0.28} stroke="currentColor" strokeWidth={1.8} />
+      <circle cx="14.8" cy="13.8" r="5.2" fill="none" stroke="currentColor" strokeWidth={1.8} />
+    </Svg>
+  )
+}
+
+export function IconFxParticles(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <path
+        fill="currentColor"
+        d="M11 3.8c.3 3.1 1.6 4.4 4.7 4.7-3.1.3-4.4 1.6-4.7 4.7-.3-3.1-1.6-4.4-4.7-4.7 3.1-.3 4.4-1.6 4.7-4.7z"
+      />
+      <circle fill="currentColor" cx="18.2" cy="15.2" r="1.7" />
+      <circle fill="currentColor" cx="6.5" cy="17.8" r="1.35" opacity={0.8} />
+    </Svg>
+  )
+}
+
+export function IconFxWordSync(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <rect x="3.5" y="6.5" width="10.5" height="3.2" rx="1.6" fill="currentColor" />
+      <rect x="15.5" y="6.5" width="5" height="3.2" rx="1.6" fill="currentColor" fillOpacity={0.32} />
+      <rect x="3.5" y="13.8" width="6.5" height="3.2" rx="1.6" fill="currentColor" />
+      <rect x="11.5" y="13.8" width="9" height="3.2" rx="1.6" fill="currentColor" fillOpacity={0.32} />
+    </Svg>
+  )
+}
+
+export function IconFxBeat(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <g {...stroke} strokeWidth={2}>
+        <path d="M4.5 13.5v-3" />
+        <path d="M8.2 16.5v-9" />
+        <path d="M12 19.2V4.8" />
+        <path d="M15.8 16.5v-9" />
+        <path d="M19.5 13.5v-3" />
+      </g>
+    </Svg>
+  )
+}
+
+export function IconEqualizer(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <g {...stroke} strokeWidth={1.9}>
+        <path d="M5.5 4.5v4.5M5.5 13v6.5" />
+        <path d="M3.6 9h3.8v4H3.6z" fill="currentColor" fillOpacity={0.22} />
+        <path d="M12 4.5v8.5M12 17v2.5" />
+        <path d="M10.1 13h3.8v4h-3.8z" fill="currentColor" fillOpacity={0.22} />
+        <path d="M18.5 4.5v2M18.5 10.5v9" />
+        <path d="M16.6 6.5h3.8v4h-3.8z" fill="currentColor" fillOpacity={0.22} />
+      </g>
+    </Svg>
+  )
+}

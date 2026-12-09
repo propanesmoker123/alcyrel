@@ -20,7 +20,7 @@ describe('invite codes', () => {
   })
 
   test('the invite carries the code in its grouped form (the app picks it out of the clipboard)', () => {
-    expect(inviteText('K7QM-2XFD-9WRA-HT4C')).toBe('Слушаем вместе в Nocturne. Код: K7QM-2XFD-9WRA-HT4C')
+    expect(inviteText('K7QM-2XFD-9WRA-HT4C')).toBe('Слушаем вместе в Alcyrel. Код: K7QM-2XFD-9WRA-HT4C')
   })
 
   test('the room id comes from the code, whatever way it was typed, and reveals nothing of it', async () => {

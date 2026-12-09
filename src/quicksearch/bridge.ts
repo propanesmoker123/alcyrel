@@ -2,19 +2,26 @@ import type { InfiniteData } from '@tanstack/react-query'
 import { myTracksKey } from '../app/library'
 import { queryClient } from '../app/queryClient'
 import { useService } from '../app/service'
+import { useSession } from '../app/session'
+import { useUi } from '../app/ui'
 import { EV, type QuickPlay, type QuickQuery, type QuickResults } from '../lib/events'
 import { emitTo, invoke, listen } from '../lib/tauri'
 import { usePlayer } from '../player/store'
 import * as sc from '../sc/api'
 import { describeScError } from '../sc/errors'
 import { nextCursor, scKeys } from '../sc/queries'
+import { useScSession } from '../sc/session'
 import * as spotify from '../spotify/api'
 import { spKeys } from '../spotify/queries'
 import { spotifyError } from '../spotify/runtime'
+import { useSpotifySession } from '../spotify/session'
 import * as vk from '../vk/api'
 import type { Page } from '../vk/api'
 import { describeError } from '../vk/errors'
-import type { Track } from '../vk/models'
+import type { ServiceId, Track } from '../vk/models'
+import { searchYouTube } from '../youtube/api'
+import { useYtLocal } from '../youtube/localStore'
+import { useYtSession } from '../youtube/session'
 import { quickResults, toQuickTrack } from './results'
 
 /**
@@ -98,7 +105,7 @@ async function scLikes(onProgress?: (items: Track[], partial: boolean) => void):
           }
           const page = await sc.getLikes(me, cursor)
           const updated = queryClient.setQueryData<InfiniteData<sc.ScPage<Track>>>(scKeys.likes(me), (prev) => {
-            if (!prev) return prev
+            if (!prev || nextCursor(prev.pages, SC_LIKES_MAX) !== cursor) return prev
             return {
               pages: [...prev.pages, page],
               pageParams: [...prev.pageParams, cursor],
@@ -107,7 +114,7 @@ async function scLikes(onProgress?: (items: Track[], partial: boolean) => void):
           const items = updated?.pages.flatMap((p) => p.items) ?? []
           const more = Boolean(updated && nextCursor(updated.pages, SC_LIKES_MAX))
           entry.onProgress?.(items, more)
-          if (!more || !page.items.length) break
+          if (!more) break
         }
       } catch {
         const cur = queryClient.getQueryData<InfiniteData<sc.ScPage<Track>>>(scKeys.likes(me))
@@ -141,7 +148,7 @@ async function spLikes(): Promise<Track[]> {
       for (;;) {
         const page = await spotify.getLikes(offset, 50)
         items.push(...page.items)
-        if (!page.items.length || page.nextOffset === undefined || items.length >= Math.min(page.total || 500, 500)) break
+        if (!page.items.length || page.nextOffset === undefined || page.nextOffset <= offset || items.length >= Math.min(page.total || 500, 500)) break
         offset = page.nextOffset
       }
       return items
@@ -150,14 +157,42 @@ async function spLikes(): Promise<Track[]> {
   })
 }
 
+function ytOwnTracks(): Promise<Track[]> {
+  const { liked, history } = useYtLocal.getState()
+  const seen = new Set<string>()
+  const merged: Track[] = []
+  for (const item of [...liked, ...history]) {
+    if (!seen.has(item.key)) {
+      seen.add(item.key)
+      merged.push(item)
+    }
+  }
+  return Promise.resolve(merged)
+}
+
+function searchAccount(service: ServiceId): string | number | null {
+  if (service === 'youtube') {
+    const yt = useYtSession.getState()
+    return yt.phase === 'signed-in' ? (yt.user?.channelId ?? 'yt_user') : null
+  }
+  if (service === 'spotify') {
+    const s = useSpotifySession.getState()
+    return s.phase === 'signed-in' ? s.user?.id ?? 'spotify_user' : null
+  }
+  if (service === 'sc') return useScSession.getState().phase === 'signed-in' ? sc.getScMeId() : null
+  return useSession.getState().phase === 'ready' ? vk.getMeId() : null
+}
+
 let activeReq = 0
-let shown: { q: string; service: 'vk' | 'sc' | 'spotify'; own: Track[]; others: Track[] } = { q: '', service: 'vk', own: [], others: [] }
+let shown: { q: string; service: ServiceId; account: string | number | null; own: Track[]; others: Track[] } | null = null
 
 function answer({ seq, q }: QuickQuery) {
   // Use a bridge-local request counter so quicksearch WebView reloads (which reset seq to 1) never stall permanently.
   const reqId = ++activeReq
   const term = q.trim()
   const service = useService.getState().current
+  const account = searchAccount(service)
+  shown = null
   if (service !== 'sc' && scLikesFill) scLikesFill.onProgress = null
   let own: Track[] | null = null
   let ownPartial = false
@@ -165,16 +200,17 @@ function answer({ seq, q }: QuickQuery) {
   let error: string | null = null
   const publish = () => {
     if (reqId !== activeReq) return
-    const found = quickResults(own ?? [], global ?? [], term)
-    shown = { q: term, service, ...found }
+    const sameAccount = service === useService.getState().current && account === searchAccount(service)
+    const found = sameAccount ? quickResults(own ?? [], global ?? [], term) : { own: [], others: [] }
+    shown = sameAccount ? { q: term, service, account, ...found } : null
     const payload: QuickResults = {
       seq,
       own: found.own.map(toQuickTrack),
       others: found.others.map(toQuickTrack),
       service,
-      ownPartial: ownPartial || undefined,
-      loading: own === null || (global === null && error === null),
-      error,
+      ownPartial: (sameAccount && ownPartial) || undefined,
+      loading: sameAccount && (own === null || (global === null && error === null)),
+      error: sameAccount ? error : 'Аккаунт или площадка изменились. Повторите поиск.',
       accent: document.documentElement.style.getPropertyValue('--accent').trim() || null,
       playingKey: usePlayer.getState().current?.key ?? null,
       playing: usePlayer.getState().isPlaying,
@@ -184,6 +220,11 @@ function answer({ seq, q }: QuickQuery) {
   if (term.length < 2) {
     own = []
     global = []
+    return publish()
+  }
+  if (account === null) {
+    own = []
+    error = 'Войдите в аккаунт, чтобы искать музыку на этой площадке.'
     return publish()
   }
   // the service picked in the main window is the one searched
@@ -205,38 +246,59 @@ function answer({ seq, q }: QuickQuery) {
       },
     )
   } else {
-    const ownReq = service === 'spotify' ? spLikes() : wholeLibrary()
+    const ownReq = service === 'youtube' ? ytOwnTracks() : service === 'spotify' ? spLikes() : wholeLibrary()
     ownReq.then(
       (items) => ((own = items), publish()),
       () => ((own = []), publish()),
     )
   }
   const found =
-    service === 'spotify'
-      ? queryClient.fetchQuery({ queryKey: spKeys.search(term), queryFn: () => spotify.search(term) }).then((r) => r.tracks)
-      : service === 'sc'
-        ? queryClient.fetchQuery({ queryKey: scKeys.search(term), queryFn: () => sc.search(term) }).then((r) => r.tracks)
-        : queryClient.fetchQuery({ queryKey: ['search-tracks', term], queryFn: () => vk.searchTracks(term, 0, 80) }).then((page) => page.items)
+    service === 'youtube'
+      ? queryClient.fetchQuery({ queryKey: ['yt-search', term], queryFn: () => searchYouTube(term) }).then((r) => r.videos)
+      : service === 'spotify'
+        ? queryClient.fetchQuery({ queryKey: spKeys.search(term), queryFn: () => spotify.search(term) }).then((r) => r.tracks)
+        : service === 'sc'
+          ? queryClient.fetchQuery({ queryKey: scKeys.search(term), queryFn: () => sc.search(term) }).then((r) => r.tracks)
+          : queryClient.fetchQuery({ queryKey: ['search-tracks', term], queryFn: () => vk.searchTracks(term, 0, 80) }).then((page) => page.items)
   found.then(
     (items) => ((global = items), publish()),
-    (e: unknown) => ((error = service === 'spotify' ? spotifyError(e) : service === 'sc' ? describeScError(e) : describeError(e)), publish()),
+    (e: unknown) =>
+      ((error =
+        service === 'youtube'
+          ? (e instanceof Error ? e.message : 'Поиск YouTube временно недоступен.')
+          : service === 'spotify'
+            ? spotifyError(e)
+            : service === 'sc'
+              ? describeScError(e)
+              : describeError(e)),
+      publish()),
   )
 }
 
 function play({ key, next }: QuickPlay) {
+  if (!shown || shown.service !== useService.getState().current || shown.account === null || shown.account !== searchAccount(shown.service)) return
   const at = shown.own.findIndex((t) => t.key === key)
   const list = at >= 0 ? shown.own : shown.others
   const index = at >= 0 ? at : shown.others.findIndex((t) => t.key === key)
   if (index < 0 || !list[index].playable) return
   const p = usePlayer.getState()
   if (next) p.playNext([list[index]])
-  else p.playList(list, index, { source: { kind: 'list', service: shown.service, label: `Поиск: «${shown.q}»` } })
+  else {
+    p.playList(list, index, {
+      source:
+        shown.service === 'youtube'
+          ? { kind: 'mix', service: 'youtube', seed: list[index].youtubeId, label: `Поиск: «${shown.q}»` }
+          : { kind: 'list', service: shown.service, label: `Поиск: «${shown.q}»` },
+    })
+    if (shown.service === 'youtube') useUi.getState().openNowPlaying('queue')
+  }
 }
 
 /** The hotkey: show the panel over whatever is in front (or hide it if it already is). */
 export function openQuickSearch() {
   const service = useService.getState().current
-  void (service === 'spotify' ? spLikes() : service === 'sc' ? scLikes() : wholeLibrary()).catch(() => {})
+  if (searchAccount(service) === null) return
+  void (service === 'youtube' ? ytOwnTracks() : service === 'spotify' ? spLikes() : service === 'sc' ? scLikes() : wholeLibrary()).catch(() => {})
   void invoke('search_open').catch(() => {})
 }
 

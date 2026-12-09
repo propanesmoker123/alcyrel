@@ -94,32 +94,8 @@
   color: #fff;
 }
 
-.splash {
-  position: relative;
-  display: grid;
-  place-items: center;
-  align-content: center;
-  gap: 14px;
-  min-height: calc(100vh - var(--titlebar-h) - var(--player-h) - 62px);
-  color: var(--label-2);
-}
 .routeFallback {
   display: grid;
   place-items: center;
   min-height: 240px;
-}
-.splashNote {
-  max-width: 320px;
-  margin: 0;
-  text-align: center;
-  font: var(--t-callout);
-}
-.splashChrome {
-  position: absolute;
-  top: 0;
-  right: 0;
-}
-.splashLink {
-  color: var(--accent-text);
-  font: 500 14px/18px var(--font);
 }

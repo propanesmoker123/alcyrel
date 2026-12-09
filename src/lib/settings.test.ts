@@ -86,39 +86,46 @@ describe('mergeSettings', () => {
     expect(s.island.enabled).toBe(DEFAULT_SETTINGS.island.enabled)
   })
 
-  test('validates lyrics wordSync, effects, notifications, particles, whisper, and geminiKey settings', () => {
+  test('validates lyrics ambientBg, wordSync, effects, notifications, particles, particleStyle, whisper, and geminiKey settings', () => {
     expect(DEFAULT_SETTINGS.lyrics).toEqual({
+      ambientBg: true,
       wordSync: true,
       effects: true,
       notifications: false,
       particles: true,
+      particleStyle: 'auto',
       geminiKey: '',
       whisperModel: 'tiny',
       whisperAuto: false,
     })
     const s = mergeSettings({
       lyrics: {
+        ambientBg: false,
         wordSync: false,
         effects: false,
         notifications: 'bad',
         particles: false,
+        particleStyle: 'rain',
         geminiKey: '  AIzaTestKey123  ',
         whisperModel: 'base',
         whisperAuto: true,
       },
     })
     expect(s.lyrics).toEqual({
+      ambientBg: false,
       wordSync: false,
       effects: false,
       notifications: false,
       particles: false,
+      particleStyle: 'rain',
       geminiKey: 'AIzaTestKey123',
       whisperModel: 'base',
       whisperAuto: true,
     })
-    expect(mergeSettings({ lyrics: { geminiKey: 42, whisperModel: 'large-evil' } }).lyrics).toMatchObject({
+    expect(mergeSettings({ lyrics: { geminiKey: 42, whisperModel: 'large-evil', particleStyle: 'confetti' } }).lyrics).toMatchObject({
       geminiKey: '',
       whisperModel: 'tiny',
+      particleStyle: 'auto',
     })
   })
 

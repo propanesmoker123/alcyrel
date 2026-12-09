@@ -300,3 +300,77 @@ export function lineSeekSeconds(beginMs: number, nextBeginMs?: number): number {
       : 85
   return Math.max(0, (beginMs + leadMs) / 1000)
 }
+
+export const MIN_INTERLUDE_GAP_MS = 4500
+
+export interface InterludeGap {
+  /** `-1` for intro before line 0; `i` for an instrumental break between line `i` and line `i + 1`. */
+  afterLine: number
+  begin: number
+  end: number
+}
+
+/** Detects >= 4.5s vocal-free intro and mid-song instrumental windows for the breathing `• • •` indicator. */
+export function findInterludeGaps(lines: LyricsLine[], lineWords: TimedWord[][]): InterludeGap[] {
+  const out: InterludeGap[] = []
+  const firstBegin = lines[0]?.begin
+  if (firstBegin !== undefined && firstBegin >= MIN_INTERLUDE_GAP_MS) {
+    out.push({ afterLine: -1, begin: 0, end: firstBegin })
+  }
+  for (let i = 0; i < lines.length - 1; i++) {
+    const cur = lines[i]
+    const nextBegin = lines[i + 1]?.begin
+    if (cur?.begin === undefined || nextBegin === undefined || nextBegin <= cur.begin) continue
+    const words = lineWords[i] ?? []
+    const vocalEnd = words.length > 0 ? words[words.length - 1]!.end : (cur.end ?? cur.begin + 1800)
+    if (nextBegin - vocalEnd >= MIN_INTERLUDE_GAP_MS) {
+      out.push({
+        afterLine: i,
+        begin: Math.min(nextBegin - 600, vocalEnd + 220),
+        end: nextBegin,
+      })
+    }
+  }
+  return out
+}
+
+/**
+ * Computes active interlude state and per-dot `[0..1]` fill levels:
+ * gentle sequential wave during the body of the break, then a crisp 3-dot fill countdown across the final 1.8s.
+ */
+export function sampleInterludeProgress(
+  gaps: InterludeGap[],
+  posMs: number,
+): { active: InterludeGap; overall: number; dots: [number, number, number] } | null {
+  for (let i = 0; i < gaps.length; i++) {
+    const gap = gaps[i]!
+    if (posMs < gap.begin || posMs >= gap.end - 55) continue
+    const span = Math.max(1, gap.end - gap.begin)
+    const overall = Math.max(0, Math.min(1, (posMs - gap.begin) / span))
+    const countdownMs = Math.min(1800, span * 0.65)
+    const rem = gap.end - posMs
+    if (rem <= countdownMs) {
+      const cp = Math.max(0, Math.min(1, 1 - rem / countdownMs))
+      return {
+        active: gap,
+        overall,
+        dots: [
+          Math.max(0.28, Math.min(1, cp * 3)),
+          Math.max(0.28, Math.min(1, (cp - 1 / 3) * 3)),
+          Math.max(0.28, Math.min(1, (cp - 2 / 3) * 3)),
+        ],
+      }
+    }
+    const phase = (posMs - gap.begin) * 0.0034
+    return {
+      active: gap,
+      overall,
+      dots: [
+        0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase)),
+        0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase - 0.95)),
+        0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase - 1.9)),
+      ],
+    }
+  }
+  return null
+}

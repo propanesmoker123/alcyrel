@@ -1,15 +1,18 @@
 import { create } from 'zustand'
 import { queryClient } from '../app/queryClient'
-import { loadJSON, saveJSON } from '../lib/persist'
+import { EV } from '../lib/events'
+import { saveJSON } from '../lib/persist'
+import { setSpotifyPhase } from '../lib/sessionPhases'
 import { invoke, isTauri, listen } from '../lib/tauri'
 import { getMe, type SpotifyUser } from './api'
+import { applySpotifyBrowserReturned } from './SpotifyBrowserAccount'
 import {
   clearSpotifyCache,
   hydrateSpotifySnapshots,
   readSpotifySessionSnapshot,
   writeSpotifySessionSnapshot,
 } from './cache'
-import { DEFAULT_SPOTIFY_RUNTIME, readSpotifyStatus, SPOTIFY_FILTER_KEY } from './runtime'
+import { DEFAULT_SPOTIFY_RUNTIME, isSpotifySignedOut, readSpotifyStatus, SPOTIFY_FILTER_KEY } from './status'
 
 export type SpotifyPhase = 'checking' | 'signed-in' | 'signed-out'
 
@@ -17,23 +20,49 @@ interface SpotifySessionState {
   phase: SpotifyPhase
   user: SpotifyUser | null
   filterEnabled: boolean
-  loginWaiting: boolean
-  signingIn: boolean
+  loginOpen: boolean
+  loginPending: boolean
+  browserPending: boolean
+  browserReturned: boolean
+  loginGuidance: string | null
+  loggingOut: boolean
+  disconnected: boolean
+  logoutFailed: boolean
   error: string | null
   regionBlocked: boolean
   drm: boolean | null
   patchedCount: number
-  startLogin(): Promise<void>
-  finishLogin(): Promise<void>
-  cancelLogin(): Promise<void>
   toggleFilter(): Promise<void>
-  refresh(init?: boolean): Promise<void>
+  login(): Promise<void>
+  loginInBrowser(): Promise<void>
+  cancelBrowserLogin(): Promise<void>
+  refresh(init?: boolean, clearDisconnected?: boolean): Promise<void>
   logout(): Promise<void>
 }
 
-const MOCK_USER: SpotifyUser = { id: 'spotify_listener', name: 'Spotify Listener' }
+const DESKTOP_ONLY = 'Подключение Spotify доступно в настольном приложении Alcyrel'
+const CHECK_FAILED = 'Spotify пока не ответил. Повторите проверку подключения.'
+const LOGOUT_FAILED = 'Не удалось завершить выход из Spotify. Повторите выход.'
+const LOGIN_FAILED = 'Не удалось открыть окно Spotify. Попробуйте ещё раз.'
+const BROWSER_LOGIN_FAILED = 'Не удалось завершить вход Spotify через браузер.'
+const BROWSER_CANCEL_FAILED = 'Не удалось отменить вход Spotify.'
+const GOOGLE_HANDOFF_GUIDANCE = 'Google не поддерживает вход во встроенном окне — завершите вход в открывшемся окне браузера. Alcyrel откроется автоматически.'
+const SPOTIFY_QUERIES = { predicate: (q: { queryKey: readonly unknown[] }) => String(q.queryKey[0]).startsWith('sp-') }
+
+export type SpotifyBrowserHandoffEvent =
+  | { state: 'started' }
+  | { state: 'done'; authenticated?: boolean }
+  | { state: 'error'; message?: string }
+
+const realProfile = (user: SpotifyUser | null | undefined) => user && user.id !== 'spotify_user' ? user : null
+
+function clearSpotifySessionData() {
+  clearSpotifyCache()
+  queryClient.removeQueries(SPOTIFY_QUERIES)
+}
 
 let sessionEpoch = 0
+let browserLoginRequest = 0
 let refreshInFlight: { epoch: number; init: boolean; promise: Promise<void> } | null = null
 const profileRetryTimers = new Set<ReturnType<typeof setTimeout>>()
 
@@ -46,126 +75,126 @@ export const useSpotifySession = create<SpotifySessionState>((set, get) => ({
   phase: 'checking',
   user: null,
   filterEnabled: DEFAULT_SPOTIFY_RUNTIME.enabled,
-  loginWaiting: false,
-  signingIn: false,
+  loginOpen: false,
+  loginPending: false,
+  browserPending: false,
+  browserReturned: false,
+  loginGuidance: null,
+  loggingOut: false,
+  disconnected: false,
+  logoutFailed: false,
   error: null,
   regionBlocked: false,
   drm: null,
   patchedCount: 0,
 
-  async refresh(init = false) {
+  async refresh(init = false, clearDisconnected = false) {
     if (!isTauri()) {
-      set({ phase: 'signed-in', user: MOCK_USER })
+      set({ phase: 'signed-out', user: null, error: DESKTOP_ONLY })
       return
     }
-    if (refreshInFlight && refreshInFlight.epoch === sessionEpoch && (!init || refreshInFlight.init)) {
-      return refreshInFlight.promise
+    if (clearDisconnected && get().disconnected) {
+      sessionEpoch++
+      refreshInFlight = null
+      set({ disconnected: false, logoutFailed: false, error: null })
     }
+    if (get().disconnected) return
     const myEpoch = sessionEpoch
+    if (refreshInFlight?.epoch === myEpoch) {
+      if (!init || refreshInFlight.init) return refreshInFlight.promise
+      await refreshInFlight.promise
+      if (myEpoch === sessionEpoch) return get().refresh(true)
+      return
+    }
     const run = (async () => {
       try {
         const raw = await invoke<unknown>('spotify_status', init ? { request: { kind: 'init' } } : undefined)
         if (myEpoch !== sessionEpoch) return
         const st = readSpotifyStatus(raw, get().filterEnabled)
         const regionBlocked = st.phase === 'region'
-        let account = st.account
-        let user = get().user
-        const wasSignedIn = get().phase === 'signed-in'
-
-        if (account === 'in') {
-          set({
-            phase: 'signed-in',
-            user: user ?? { id: 'spotify_user', name: 'Spotify' },
-            filterEnabled: st.enabled,
-            loginWaiting: st.loginWaiting,
-            regionBlocked: false,
-            drm: st.drm,
-            patchedCount: st.patchedCount,
-            error: null,
-          })
-        }
-
-        if ((st.phase === 'ready' || account === 'in') && account !== 'out') {
+        const confirmedByPage = st.phase === 'ready' && st.account === 'in' && st.accountSource === 'page'
+        let signedOut = st.account === 'out' || regionBlocked || st.phase === 'login'
+        let me: SpotifyUser | null = null
+        if (st.phase === 'ready' && !signedOut) {
           try {
-            const me = await getMe()
-            if (myEpoch !== sessionEpoch) return
-            if (me) {
-              user = me
-              account = 'in'
-            }
-          } catch {
-            // Never force account='out' when sp_dc cookie or session is still warming up.
+            me = await getMe(init)
+          } catch (meErr) {
+            signedOut = isSpotifySignedOut(meErr)
           }
         }
         if (myEpoch !== sessionEpoch) return
 
-        if (account === 'in') {
-          const finalUser = user ?? { id: 'spotify_user', name: 'Spotify' }
-          writeSpotifySessionSnapshot(true, finalUser)
+        const confirmedByCookieMe =
+          st.phase === 'ready' &&
+          st.account === 'in' &&
+          st.accountSource === 'cookie' &&
+          Boolean(me && me.id === 'spotify_user')
+        const previous = get()
+        const wasSignedIn = previous.phase === 'signed-in'
+        const status = {
+          filterEnabled: st.enabled,
+          loginOpen: st.loginOpen,
+          loginGuidance: st.loginOpen ? previous.loginGuidance : null,
+          regionBlocked,
+          drm: st.drm,
+          patchedCount: st.patchedCount,
+        }
+        if (!signedOut && (realProfile(me) || confirmedByPage || confirmedByCookieMe)) {
+          const finalUser = realProfile(me) ?? realProfile(previous.user) ?? me ?? { id: 'spotify_user', name: 'Spotify' }
+          const userId = realProfile(finalUser)?.id
+          const previousId = realProfile(previous.user)?.id
+          const savedId = readSpotifySessionSnapshot()?.user?.id
+          if (previousId ? userId !== previousId : savedId && savedId !== userId) {
+            clearSpotifySessionData()
+          } else if (userId && !previousId && savedId === userId) {
+            hydrateSpotifySnapshots(queryClient)
+          }
+          if (userId) writeSpotifySessionSnapshot(true, finalUser)
           set({
+            ...status,
             phase: 'signed-in',
             user: finalUser,
-            filterEnabled: st.enabled,
-            loginWaiting: st.loginWaiting,
-            regionBlocked: false,
-            drm: st.drm,
-            patchedCount: st.patchedCount,
+            browserPending: false,
+            browserReturned: false,
             error: null,
+            loginGuidance: null,
           })
-          if (!wasSignedIn) {
-            void queryClient.invalidateQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('sp-') })
+          if (!wasSignedIn || (previousId && userId !== previousId)) {
+            void queryClient.invalidateQueries(SPOTIFY_QUERIES)
           }
           clearProfileRetries()
-          if (finalUser.id === 'spotify_user') {
-            const scheduleRetry = (delayMs: number) => {
+          if (!userId) {
+            for (const delayMs of [1800, 4500]) {
               const t = setTimeout(() => {
                 profileRetryTimers.delete(t)
-                if (myEpoch !== sessionEpoch) return
-                if (get().phase === 'signed-in' && get().user?.id === 'spotify_user') {
-                  void getMe()
-                    .then((me) => {
-                      if (myEpoch !== sessionEpoch) return
-                      if (me && me.id !== 'spotify_user') {
-                        writeSpotifySessionSnapshot(true, me)
-                        set({ user: me })
-                      }
-                    })
-                    .catch(() => {})
-                }
+                if (myEpoch !== sessionEpoch || get().phase !== 'signed-in' || realProfile(get().user)) return
+                void getMe().then((me) => {
+                  const profile = realProfile(me)
+                  if (myEpoch !== sessionEpoch || get().phase !== 'signed-in' || !profile) return
+                  writeSpotifySessionSnapshot(true, profile)
+                  set({ user: profile })
+                }).catch(() => {})
               }, delayMs)
               profileRetryTimers.add(t)
             }
-            scheduleRetry(1800)
-            scheduleRetry(4500)
           }
-        } else if (account === 'out' || regionBlocked) {
+        } else if (st.phase === 'loading' && previous.phase === 'checking') {
+          set({ ...status, ...(init ? { error: CHECK_FAILED } : {}) })
+        } else if (signedOut || !wasSignedIn) {
           clearProfileRetries()
-          clearSpotifyCache()
-          queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('sp-') })
+          if (signedOut) clearSpotifySessionData()
           set({
+            ...status,
             phase: 'signed-out',
             user: null,
-            filterEnabled: st.enabled,
-            loginWaiting: st.loginWaiting,
-            regionBlocked,
-            drm: st.drm,
-            patchedCount: st.patchedCount,
           })
         } else {
-          set({
-            phase: get().phase === 'checking' ? 'signed-out' : get().phase,
-            filterEnabled: st.enabled,
-            loginWaiting: st.loginWaiting,
-            regionBlocked,
-            drm: st.drm,
-            patchedCount: st.patchedCount,
-          })
+          set(status)
         }
       } catch (e) {
         if (myEpoch !== sessionEpoch) return
         set({
-          phase: get().phase === 'checking' ? 'signed-out' : get().phase,
-          error: typeof e === 'string' ? e : e instanceof Error ? e.message : null,
+          error: typeof e === 'string' ? e : e instanceof Error ? e.message : CHECK_FAILED,
         })
       }
     })().finally(() => {
@@ -175,36 +204,76 @@ export const useSpotifySession = create<SpotifySessionState>((set, get) => ({
     return run
   },
 
-  async startLogin() {
+  async login() {
+    const previous = get()
     if (!isTauri()) {
-      set({ phase: 'signed-in', user: MOCK_USER })
+      set({ error: DESKTOP_ONLY })
       return
     }
-    set({ signingIn: true, error: null })
+    if (previous.loginPending || previous.browserPending || previous.loggingOut || previous.logoutFailed || previous.phase === 'signed-in') return
+    const myEpoch = ++sessionEpoch
+    set({
+      disconnected: false,
+      loginPending: true,
+      error: null,
+      loginGuidance: previous.loginOpen ? previous.loginGuidance : null,
+    })
     try {
-      await invoke('spotify_login_start')
-      set({ signingIn: false, loginWaiting: true })
+      const { loginOpen } = await invoke<{ loginOpen: boolean }>('spotify_status', { request: { kind: 'login_start' } })
+      if (myEpoch === sessionEpoch) {
+        set({ loginOpen, loginPending: false })
+        await get().refresh()
+      }
     } catch (e) {
-      set({ signingIn: false, error: typeof e === 'string' ? e : 'Не удалось запустить Chrome для входа в Spotify' })
+      if (myEpoch === sessionEpoch) set({ error: typeof e === 'string' && e.trim() ? e : LOGIN_FAILED })
+    } finally {
+      if (myEpoch === sessionEpoch) set({ loginPending: false })
     }
   },
 
-  async finishLogin() {
-    if (!isTauri()) return
-    set({ signingIn: true, error: null })
+  async loginInBrowser() {
+    const previous = get()
+    if (!isTauri()) {
+      set({ error: DESKTOP_ONLY })
+      return
+    }
+    if (previous.loginOpen || previous.loginPending || previous.browserPending || previous.loggingOut || previous.logoutFailed || previous.phase === 'signed-in') return
+    sessionEpoch++
+    refreshInFlight = null
+    const request = ++browserLoginRequest
+    set({
+      disconnected: false,
+      browserPending: true,
+      browserReturned: false,
+      error: null,
+      loginGuidance: null,
+    })
     try {
-      await invoke('spotify_login_finish')
-      set({ signingIn: false, loginWaiting: false })
-      await get().refresh(true)
+      const res = await invoke<{ authenticated?: boolean }>('spotify_status', { request: { kind: 'browser_login' } })
+      if (request === browserLoginRequest && res?.authenticated) {
+        await get().refresh(true)
+      }
     } catch (e) {
-      set({ signingIn: false, error: typeof e === 'string' ? e : 'Вход пока не завершён в окне Chrome' })
+      if (request === browserLoginRequest) {
+        set({ error: typeof e === 'string' && e.trim() ? e : e instanceof Error && e.message.trim() ? e.message : BROWSER_LOGIN_FAILED })
+      }
+    } finally {
+      if (request === browserLoginRequest) set({ browserPending: false, browserReturned: false, loginGuidance: null })
     }
   },
 
-  async cancelLogin() {
-    if (!isTauri()) return
-    await invoke('spotify_login_cancel').catch(() => {})
-    set({ signingIn: false, loginWaiting: false, error: null })
+  async cancelBrowserLogin() {
+    if (!get().browserPending) return
+    const request = ++browserLoginRequest
+    try {
+      if (isTauri()) await invoke('spotify_status', { request: { kind: 'browser_cancel' } })
+    } catch (e) {
+      if (request === browserLoginRequest) {
+        set({ error: typeof e === 'string' && e.trim() ? e : BROWSER_CANCEL_FAILED })
+      }
+    } finally {
+      if (request === browserLoginRequest) set({ browserPending: false, browserReturned: false, loginGuidance: null })
+    }
   },
 
   async toggleFilter() {
@@ -217,30 +286,74 @@ export const useSpotifySession = create<SpotifySessionState>((set, get) => ({
   },
 
   async logout() {
-    sessionEpoch++
+    const myEpoch = ++sessionEpoch
+    browserLoginRequest++
     refreshInFlight = null
     clearProfileRetries()
-    clearSpotifyCache()
-    queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('sp-') })
-    set({ phase: 'signed-out', user: null, loginWaiting: false, error: null })
-    if (isTauri()) {
-      await invoke('spotify_status', { request: { kind: 'logout' } }).catch(() => {})
+    clearSpotifySessionData()
+    set({
+      phase: 'signed-out', user: null, disconnected: true, loggingOut: true, logoutFailed: false, error: null,
+      loginOpen: false, loginPending: false, browserPending: false, browserReturned: false, loginGuidance: null,
+    })
+    if (typeof Audio !== 'undefined') {
+      try {
+        const [{ usePlayer }, { releaseSpotifyPlayback }] = await Promise.all([
+          import('../player/store'),
+          import('./runtime'),
+        ])
+        if (usePlayer.getState().current?.service === 'spotify') {
+          usePlayer.getState().pause()
+        }
+        releaseSpotifyPlayback()
+      } catch {
+        /* ignore if player runtime is unavailable */
+      }
+    }
+    try {
+      if (isTauri()) await invoke('spotify_status', { request: { kind: 'logout' } })
+    } catch (e) {
+      if (myEpoch === sessionEpoch) set({ logoutFailed: true, error: typeof e === 'string' ? e : LOGOUT_FAILED })
+    } finally {
+      if (myEpoch === sessionEpoch) set({ loggingOut: false })
     }
   },
 }))
 
-/** Synchronously restores last signed-in Spotify snapshot before first React paint so relaunches feel instant. */
-export function hydrateSpotifyWarmState(): void {
-  if (!isTauri()) return
-  const snap = readSpotifySessionSnapshot()
-  if (!snap?.signedIn) return
-  hydrateSpotifySnapshots(queryClient)
-  const cur = useSpotifySession.getState()
-  if (cur.phase === 'checking') {
+useSpotifySession.subscribe((s) => setSpotifyPhase(s.phase))
+
+export function applySpotifyBrowserHandoff(event: SpotifyBrowserHandoffEvent) {
+  if (event.state === 'started') {
+    sessionEpoch++
+    browserLoginRequest++
+    refreshInFlight = null
     useSpotifySession.setState({
-      phase: 'signed-in',
-      user: snap.user ?? { id: 'spotify_user', name: 'Spotify' },
+      disconnected: false,
+      loginOpen: false,
+      loginPending: false,
+      browserPending: true,
+      browserReturned: false,
+      error: null,
+      loginGuidance: GOOGLE_HANDOFF_GUIDANCE,
     })
+    return
+  }
+  if (!useSpotifySession.getState().browserPending) return
+  if (event.state === 'error') {
+    useSpotifySession.setState({
+      browserPending: false,
+      browserReturned: false,
+      loginGuidance: null,
+      error: event.message?.trim() || BROWSER_LOGIN_FAILED,
+    })
+    return
+  }
+  useSpotifySession.setState({
+    browserPending: false,
+    browserReturned: false,
+    loginGuidance: null,
+  })
+  if (event.authenticated) {
+    void useSpotifySession.getState().refresh(true)
   }
 }
 
@@ -250,21 +363,34 @@ export async function initSpotifySession() {
   if (initialized) return
   initialized = true
   if (!isTauri()) {
-    useSpotifySession.setState({ phase: 'signed-in', user: MOCK_USER })
+    useSpotifySession.setState({ phase: 'signed-out', user: null, error: DESKTOP_ONLY })
     return
   }
-  hydrateSpotifyWarmState()
-  const savedFilter = await loadJSON<boolean>(SPOTIFY_FILTER_KEY)
-  const enabled = typeof savedFilter === 'boolean' ? savedFilter : true
-  useSpotifySession.setState({ filterEnabled: enabled })
-  await invoke('spotify_filter', { enabled }).catch(() => {})
+  useSpotifySession.setState({ filterEnabled: true })
+  await invoke('spotify_filter', { enabled: true }).catch(() => {})
 
-  void listen('spotify:page', () => {
-    void useSpotifySession.getState().refresh(false)
-  })
-  void listen('spotify:external-login', () => {
-    void useSpotifySession.getState().startLogin()
-  })
+  await Promise.allSettled([
+    listen('spotify:page', () => {
+      if (useSpotifySession.getState().browserPending) return
+      const pending = refreshInFlight?.promise
+      if (pending) void pending.then(() => useSpotifySession.getState().refresh(false))
+      else void useSpotifySession.getState().refresh(false)
+    }),
+    listen<string>('spotify:login-help', ({ payload }) => {
+      const state = useSpotifySession.getState()
+      if (state.loginOpen || state.loginPending) useSpotifySession.setState({ loginGuidance: payload })
+    }),
+    listen<boolean | null>(EV.spotifyBrowserReturned, (e) => {
+      const active = e?.payload !== false
+      if (active) applySpotifyBrowserReturned()
+      if (useSpotifySession.getState().browserPending) {
+        useSpotifySession.setState({ browserReturned: active })
+      }
+    }),
+    listen<SpotifyBrowserHandoffEvent>(EV.spotifyBrowserHandoff, (e) => {
+      if (e?.payload) applySpotifyBrowserHandoff(e.payload)
+    }),
+  ])
 
   await useSpotifySession.getState().refresh(true)
 }

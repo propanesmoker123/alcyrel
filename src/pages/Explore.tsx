@@ -1,13 +1,16 @@
 import { useQuery } from '@tanstack/react-query'
 import { Compass, RefreshCw } from 'lucide-react'
+import { useEffect } from 'react'
+import { useChrome } from '../app/chrome'
 import { Button } from '../components/controls'
 import { CardsSkeleton, EmptyState, TrackListSkeleton } from '../components/cards'
-import { PageHeader } from '../components/PageHeader'
 import * as vk from '../vk/api'
 import { describeError } from '../vk/errors'
 import { BlockView, NearEnd, catalogKey, useSectionRest } from './Home'
 
 export function Explore() {
+  const setTitle = useChrome((c) => c.setTitle)
+  useEffect(() => setTitle(''), [setTitle])
   const catalog = useQuery({ queryKey: catalogKey(), queryFn: vk.getCatalog, staleTime: 10 * 60_000 })
   const sectionId = catalog.data?.find((s) => /section=explore/.test(s.url ?? '') || s.title === 'Обзор')?.id
   const q = useQuery({
@@ -22,7 +25,6 @@ export function Explore() {
 
   return (
     <>
-      <PageHeader title="Обзор" subtitle="Новинки, чарты и подборки VK Музыки" />
       {loading && (
         <>
           <CardsSkeleton />

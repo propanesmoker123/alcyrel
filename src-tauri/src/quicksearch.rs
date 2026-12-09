@@ -29,7 +29,7 @@ pub fn panel_origin(monitor: PxRect, size: (i32, i32)) -> (i32, i32) {
 
 pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("search.html".into()))
-        .title("Nocturne — поиск")
+        .title("Alcyrel — поиск")
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
         .transparent(true)

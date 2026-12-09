@@ -7,15 +7,13 @@ import { IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { TrackList } from '../components/TrackList'
-import { saveJSON } from '../lib/persist'
-import * as Q from '../player/queue'
 import { usePlayer } from '../player/store'
-import { serviceOf, type ServiceId, type Track } from '../vk/models'
+import { serviceOf, type ServiceId } from '../vk/models'
 import s from './pages.module.css'
 
 const RECENT_FILTER_KEY = 'nocturne:recent-filter:v1'
 type RecentServiceFilter = Record<ServiceId, boolean>
-const DEFAULT_FILTER: RecentServiceFilter = { vk: true, sc: true, spotify: true }
+const DEFAULT_FILTER: RecentServiceFilter = { vk: true, sc: true, spotify: true, youtube: true }
 
 function loadRecentFilter(): RecentServiceFilter {
   try {
@@ -27,6 +25,7 @@ function loadRecentFilter(): RecentServiceFilter {
       vk: typeof parsed.vk === 'boolean' ? parsed.vk : true,
       sc: typeof parsed.sc === 'boolean' ? parsed.sc : true,
       spotify: typeof parsed.spotify === 'boolean' ? parsed.spotify : true,
+      youtube: typeof parsed.youtube === 'boolean' ? parsed.youtube : true,
     }
   } catch {
     return DEFAULT_FILTER
@@ -39,30 +38,6 @@ function saveRecentFilter(filter: RecentServiceFilter): void {
   } catch {}
 }
 
-function syncRecentQueue(history: Track[], nextFilter: RecentServiceFilter) {
-  const st = usePlayer.getState()
-  if (st.source?.label !== 'Недавние' || !st.queue) return
-  const nextFiltered = history.filter((t) => nextFilter[serviceOf(t)])
-  if (nextFiltered.length === 0) {
-    st.pause()
-    usePlayer.setState({ queue: null })
-    return
-  }
-  const cur = st.current
-  if (cur && nextFilter[serviceOf(cur)]) {
-    const idx = nextFiltered.findIndex((t) => t.key === cur.key)
-    if (idx >= 0) {
-      usePlayer.setState({ queue: Q.createQueue(nextFiltered, idx, st.shuffle, st.repeat) })
-      return
-    }
-  }
-  st.playList(nextFiltered, 0, {
-    shuffle: st.shuffle,
-    source: { kind: 'list', label: 'Недавние' },
-    paused: !st.isPlaying,
-  })
-}
-
 export function Recent() {
   const history = usePlayer((p) => p.history)
   const [filter, setFilter] = useState<RecentServiceFilter>(loadRecentFilter)
@@ -73,7 +48,6 @@ export function Recent() {
     const next = { ...filter, [id]: !filter[id] }
     setFilter(next)
     saveRecentFilter(next)
-    syncRecentQueue(history, next)
   }
 
   return (
@@ -101,14 +75,7 @@ export function Recent() {
               >
                 <Shuffle size={15} strokeWidth={2.2} /> Перемешать
               </Button>
-              <Button
-                onClick={() => {
-                  usePlayer.setState({ history: [] })
-                  void saveJSON('history', [])
-                }}
-              >
-                Очистить
-              </Button>
+              <Button onClick={() => usePlayer.getState().clearHistory()}>Очистить</Button>
             </>
           )
         }

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tray-show-main"
+description = "Enables the tray_show_main command without any pre-configured scope."
+commands.allow = ["tray_show_main"]
+
+[[permission]]
+identifier = "deny-tray-show-main"
+description = "Denies the tray_show_main command without any pre-configured scope."
+commands.deny = ["tray_show_main"]

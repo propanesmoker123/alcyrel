@@ -1,0 +1,314 @@
+name: Release Windows (SignPath)
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      signing_policy:
+        description: 'SignPath signing policy (test-signing for dry-run, release-signing for production)'
+        type: choice
+        default: test-signing
+        options:
+          - test-signing
+          - release-signing
+      publish_release:
+        description: 'Publish artifacts to GitHub Releases'
+        type: boolean
+        default: false
+      release_notes:
+        description: 'Release notes (included in GitHub Release and latest.json)'
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release-windows:
+    name: Build, Sign, and Release (Windows x64)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: 'src-tauri -> target'
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Resolve release metadata and check versions
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_POLICY: ${{ inputs.signing_policy }}
+          INPUT_PUBLISH: ${{ inputs.publish_release }}
+          VAR_POLICY: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          HAS_SP_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+          HAS_SP_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID != '' }}
+          HAS_UPDATER_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY != '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REF_TYPE -eq 'tag') {
+            $lines = node scripts/write-manifest.mjs --check-versions --tag $env:REF_NAME
+          } else {
+            $lines = node scripts/write-manifest.mjs --check-versions
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $map = @{}
+          foreach ($line in $lines) {
+            if ($line -match '^([^=]+)=(.*)$') { $map[$Matches[1]] = $Matches[2] }
+          }
+          $version = $map['version']
+          $productName = $map['product_name']
+          if (-not $version -or -not $productName) {
+            throw 'Failed to read version or productName from project manifests.'
+          }
+
+          $tag = "v$version"
+          $installerName = "${productName}_${version}_x64-setup.exe"
+          $defaultPolicy = if ($env:VAR_POLICY) { $env:VAR_POLICY } else { 'release-signing' }
+          $signingPolicy = if ($env:EVENT_NAME -eq 'workflow_dispatch' -and $env:INPUT_POLICY) {
+            $env:INPUT_POLICY
+          } else {
+            $defaultPolicy
+          }
+          $signpathEnabled = ($env:HAS_SP_TOKEN -eq 'true') -and ($env:HAS_SP_ORG -eq 'true')
+          $updaterEnabled = ($env:HAS_UPDATER_KEY -eq 'true')
+          $shouldPublish = ($env:REF_TYPE -eq 'tag') -or ($env:INPUT_PUBLISH -eq 'true')
+
+          "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "product_name=$productName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "installer_name=$installerName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signing_policy=$signingPolicy" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "signpath_enabled=$($signpathEnabled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "updater_signing_enabled=$($updaterEnabled.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "should_publish=$($shouldPublish.ToString().ToLowerInvariant())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+          Write-Host "Release: $productName $tag ($installerName)"
+          Write-Host "SignPath enabled: $signpathEnabled (policy: $signingPolicy)"
+          Write-Host "Tauri updater signing enabled: $updaterEnabled"
+          Write-Host "Publish GitHub Release: $shouldPublish"
+
+      - name: Run frontend typecheck and unit tests
+        run: |
+          npm run typecheck
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm test -- --maxWorkers=2
+
+      - name: Build Alcyrel.exe (without installer bundle yet)
+        run: npx tauri build --no-bundle --ci
+
+      - name: Upload unsigned Alcyrel.exe for SignPath
+        id: upload-unsigned-app
+        if: steps.meta.outputs.signpath_enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-alcyrel-exe-${{ steps.meta.outputs.tag }}
+          path: src-tauri/target/release/${{ steps.meta.outputs.product_name }}.exe
+          retention-days: 1
+
+      - name: Sign Alcyrel.exe via SignPath Foundation
+        if: steps.meta.outputs.signpath_enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'alcyrel' }}
+          signing-policy-slug: ${{ steps.meta.outputs.signing_policy }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-app.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ./signed-app
+
+      - name: Install and verify signed Alcyrel.exe
+        if: steps.meta.outputs.signpath_enabled == 'true'
+        env:
+          EXE_NAME: ${{ steps.meta.outputs.product_name }}.exe
+          SIGNING_POLICY: ${{ steps.meta.outputs.signing_policy }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = Join-Path 'src-tauri\target\release' $env:EXE_NAME
+          $found = Get-ChildItem -Path './signed-app' -Recurse -Filter $env:EXE_NAME -File | Select-Object -First 1
+          if (-not $found) {
+            $zip = Get-ChildItem -Path './signed-app' -Recurse -Filter '*.zip' -File | Select-Object -First 1
+            if ($zip) {
+              Expand-Archive -Path $zip.FullName -DestinationPath './signed-app-unpacked' -Force
+              $found = Get-ChildItem -Path './signed-app-unpacked' -Recurse -Filter $env:EXE_NAME -File | Select-Object -First 1
+            }
+          }
+          if (-not $found) {
+            throw "Signed $env:EXE_NAME was not found in ./signed-app"
+          }
+          $sig = Get-AuthenticodeSignature -FilePath $found.FullName
+          Write-Host "Authenticode status for $($env:EXE_NAME): $($sig.Status) / Subject: $($sig.SignerCertificate.Subject)"
+          if (-not $sig.SignerCertificate) {
+            throw "Signed $env:EXE_NAME has no Authenticode certificate."
+          }
+          if ($env:SIGNING_POLICY -ne 'test-signing' -and $sig.Status -ne 'Valid') {
+            throw "Expected Valid Authenticode signature for $env:EXE_NAME, got $($sig.Status)."
+          }
+          Copy-Item -Path $found.FullName -Destination $target -Force
+
+      - name: Bundle NSIS installer (preserving signed Alcyrel.exe)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          '{"bundle":{"createUpdaterArtifacts":false}}' | Set-Content -Path '.tauri-ci-bundle.json' -Encoding utf8
+          try {
+            npx tauri bundle --bundles nsis --no-sign --no-binary-patching --ci --config .tauri-ci-bundle.json
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Remove-Item -Path '.tauri-ci-bundle.json' -Force -ErrorAction SilentlyContinue
+          }
+
+      - name: Upload unsigned NSIS installer for SignPath
+        id: upload-unsigned-installer
+        if: steps.meta.outputs.signpath_enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-alcyrel-installer-${{ steps.meta.outputs.tag }}
+          path: src-tauri/target/release/bundle/nsis/${{ steps.meta.outputs.installer_name }}
+          retention-days: 1
+
+      - name: Sign NSIS installer via SignPath Foundation
+        if: steps.meta.outputs.signpath_enabled == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG || 'alcyrel' }}
+          signing-policy-slug: ${{ steps.meta.outputs.signing_policy }}
+          artifact-configuration-slug: ${{ vars.SIGNPATH_ARTIFACT_CONFIGURATION_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned-installer.outputs.artifact-id }}
+          wait-for-completion: true
+          wait-for-completion-timeout-in-seconds: 1800
+          output-artifact-directory: ./signed-installer
+
+      - name: Assemble release directory and verify installer signature
+        env:
+          EXE_NAME: ${{ steps.meta.outputs.product_name }}.exe
+          INSTALLER_NAME: ${{ steps.meta.outputs.installer_name }}
+          SIGNPATH_ENABLED: ${{ steps.meta.outputs.signpath_enabled }}
+          SIGNING_POLICY: ${{ steps.meta.outputs.signing_policy }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Path './release-dist' -Force | Out-Null
+
+          $dstInstaller = Join-Path './release-dist' $env:INSTALLER_NAME
+          if ($env:SIGNPATH_ENABLED -eq 'true') {
+            $found = Get-ChildItem -Path './signed-installer' -Recurse -Filter $env:INSTALLER_NAME -File | Select-Object -First 1
+            if (-not $found) {
+              $zip = Get-ChildItem -Path './signed-installer' -Recurse -Filter '*.zip' -File | Select-Object -First 1
+              if ($zip) {
+                Expand-Archive -Path $zip.FullName -DestinationPath './signed-installer-unpacked' -Force
+                $found = Get-ChildItem -Path './signed-installer-unpacked' -Recurse -Filter $env:INSTALLER_NAME -File | Select-Object -First 1
+              }
+            }
+            if (-not $found) {
+              throw "Signed $env:INSTALLER_NAME was not found in ./signed-installer"
+            }
+            $sig = Get-AuthenticodeSignature -FilePath $found.FullName
+            Write-Host "Authenticode status for $($env:INSTALLER_NAME): $($sig.Status) / Subject: $($sig.SignerCertificate.Subject)"
+            if (-not $sig.SignerCertificate) {
+              throw "Signed $env:INSTALLER_NAME has no Authenticode certificate."
+            }
+            if ($env:SIGNING_POLICY -ne 'test-signing' -and $sig.Status -ne 'Valid') {
+              throw "Expected Valid Authenticode signature for $env:INSTALLER_NAME, got $($sig.Status)."
+            }
+            Copy-Item -Path $found.FullName -Destination $dstInstaller -Force
+          } else {
+            Write-Warning 'SignPath secrets are not configured; packaging unsigned Windows binaries.'
+            $unsignedInstaller = Join-Path 'src-tauri\target\release\bundle\nsis' $env:INSTALLER_NAME
+            Copy-Item -Path $unsignedInstaller -Destination $dstInstaller -Force
+          }
+
+          Copy-Item -Path (Join-Path 'src-tauri\target\release' $env:EXE_NAME) -Destination (Join-Path './release-dist' $env:EXE_NAME) -Force
+
+      - name: Sign final installer for Tauri auto-updater and generate latest.json
+        if: steps.meta.outputs.updater_signing_enabled == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          INSTALLER_NAME: ${{ steps.meta.outputs.installer_name }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installerPath = Join-Path './release-dist' $env:INSTALLER_NAME
+          npx tauri signer sign --app-version $env:APP_VERSION $installerPath
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $sigPath = "$installerPath.sig"
+          node scripts/write-manifest.mjs `
+            --file $env:INSTALLER_NAME `
+            --sig $sigPath `
+            --out './release-dist/latest.json'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Remove-Item -Path $sigPath -Force
+
+      - name: Write SHA-256 checksums
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $files = Get-ChildItem -Path './release-dist' -File | Sort-Object Name
+          $lines = foreach ($f in $files) {
+            $h = (Get-FileHash -Path $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$h  $($f.Name)"
+          }
+          $lines | Set-Content -Path './release-dist/SHA256SUMS.txt' -Encoding utf8
+          Get-Content './release-dist/SHA256SUMS.txt'
+
+      - name: Upload final release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: alcyrel-windows-${{ steps.meta.outputs.tag }}
+          path: ./release-dist/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: steps.meta.outputs.should_publish == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          TITLE: ${{ steps.meta.outputs.product_name }} ${{ steps.meta.outputs.version }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $assets = @(Get-ChildItem -Path './release-dist' -File | ForEach-Object { $_.FullName })
+          gh release view $env:TAG *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $env:TAG @assets --clobber
+          } else {
+            if ($env:RELEASE_NOTES) {
+              gh release create $env:TAG @assets --title $env:TITLE --notes $env:RELEASE_NOTES
+            } else {
+              gh release create $env:TAG @assets --title $env:TITLE --generate-notes
+            }
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

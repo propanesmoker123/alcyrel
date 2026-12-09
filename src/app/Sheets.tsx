@@ -1,11 +1,12 @@
 import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
-import { Bell, Megaphone, MessageCircle, RefreshCw, Sparkles } from 'lucide-react'
+import { Bell, Megaphone, MessageCircle, RefreshCw, Sparkles, X } from 'lucide-react'
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { Button, IconButton, Segmented, Spinner, Switch } from '../components/controls'
 import { sendFeedback, type FeedbackKind } from '../lib/feedback'
 import { journalTail } from '../lib/journal'
 import { compareSemver, formatNotificationDate, useNotifications } from '../lib/notifications'
 import { useUpdates } from '../lib/updates'
+import { useScSession } from '../sc/session'
 import * as vk from '../vk/api'
 import { LinkDevice } from '../connect/DevicesPanel'
 import { describeError, VkError } from '../vk/errors'
@@ -183,7 +184,7 @@ function SendTrackBody({ req }: { req: Extract<SheetRequest, { kind: 'send-track
       // 7/15 (or an auth refusal on this one method): this VK sign-in may not send messages at all — hand over the link instead
       if (err.kind === 'auth' || (err.kind === 'vk' && (err.code === 7 || err.code === 15))) {
         await copyTrackLink(t).catch(() => {})
-        toast('VK не дал отправить из Nocturne — ссылка на трек скопирована', 'info')
+        toast('VK не дал отправить из Alcyrel — ссылка на трек скопирована', 'info')
         close()
         return
       }
@@ -250,6 +251,55 @@ function LinkDeviceBody() {
   )
 }
 
+function ScGoogleHelpBody() {
+  const close = useSheet((x) => x.close)
+  return (
+    <>
+      <div className={s.sheetHead}>
+        <h2 className={s.sheetTitle} style={{ margin: 0 }}>Вход через аккаунт Google</h2>
+        <IconButton size={28} label="Закрыть" onClick={close}>
+          <X size={16} strokeWidth={2.2} />
+        </IconButton>
+      </div>
+      <p className={s.sheetText}>
+        Google блокирует свою кнопку входа в сторонних плеерах, но ваш аккаунт SoundCloud открывается напрямую по почте Gmail:
+      </p>
+      <ol className={s.scStepsCard}>
+        <li className={s.scStepRow}>
+          <span className={s.scStepBadge}>1</span>
+          <span className={s.scStepText}>
+            Введите свою почту <strong>@gmail.com</strong> в обычное поле email в окне входа (кнопку Google не нажимайте).
+          </span>
+        </li>
+        <li className={s.scStepRow}>
+          <span className={s.scStepBadge}>2</span>
+          <span className={s.scStepText}>
+            Если входите впервые и пароля нет — нажмите <strong>Forgot your password?</strong> и задайте пароль из письма в Gmail. Все лайки и плейлисты сохранятся.
+          </span>
+        </li>
+        <li className={s.scStepRow}>
+          <span className={s.scStepBadge}>3</span>
+          <span className={s.scStepText}>
+            Войдите с этой почтой и паролем — дальше Alcyrel запомнит сессию автоматически.
+          </span>
+        </li>
+      </ol>
+      <div className={s.sheetActions}>
+        <Button onClick={close}>Закрыть</Button>
+        <Button
+          variant="primary"
+          onClick={() => {
+            close()
+            void useScSession.getState().login()
+          }}
+        >
+          Открыть окно входа
+        </Button>
+      </div>
+    </>
+  )
+}
+
 function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }> }) {
   const initialKind = req.defaultKind ?? 'bug'
   const [kind, setKind] = useState<FeedbackKind>(initialKind)
@@ -296,34 +346,39 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
 
   return (
     <form onSubmit={submit}>
-      <h2 className={s.sheetTitle}>Обратная связь</h2>
+      <div className={s.sheetHead}>
+        <h2 className={s.sheetTitle} style={{ margin: 0 }}>Обратная связь</h2>
+        <IconButton size={28} label="Закрыть" onClick={close}>
+          <X size={16} strokeWidth={2.2} />
+        </IconButton>
+      </div>
       <div className={s.feedbackSwitch}>
         <Segmented
           id="feedback-kind"
           value={kind}
           onChange={changeKind}
           options={[
-            { value: 'bug', label: 'Ошибка (баг)' },
+            { value: 'bug', label: 'Ошибка' },
             { value: 'idea', label: 'Идея / отзыв' },
           ]}
         />
       </div>
       <label className={s.field}>
-        <span className={s.fieldLabel}>{kind === 'bug' ? 'Что случилось и как повторить' : 'Описание идеи или пожелания'}</span>
+        <span className={s.fieldLabel}>{kind === 'bug' ? 'Что произошло' : 'Ваша идея или отзыв'}</span>
         <textarea
           className={s.textarea}
           value={message}
           maxLength={4000}
           autoFocus
           onChange={(e) => setMessage(e.target.value)}
-          placeholder={kind === 'bug' ? 'Например: при входе в SoundCloud через Google открывается белое окно…' : 'Например: хочется видеть…'}
+          placeholder={kind === 'bug' ? 'Опишите проблему и шаги, чтобы её повторить…' : 'Расскажите, чего не хватает или что сделать удобнее…'}
         />
       </label>
       <div className={s.feedbackLogRow}>
         <div className={s.feedbackLogMeta}>
           <span className={s.feedbackLogTitle}>Прикрепить журнал работы</span>
           <button type="button" className={s.feedbackPreviewBtn} onClick={() => void togglePreview()}>
-            {preview !== null ? 'Скрыть лог' : 'Посмотреть что внутри'}
+            {preview !== null ? 'Скрыть лог' : 'Посмотреть содержимое'}
           </button>
         </div>
         <Switch
@@ -418,7 +473,7 @@ function NotificationsBody() {
             <p className={s.notifEmptySub}>
               {tab === 'replies'
                 ? 'Когда вы отправите баг через форму обратной связи, ответ придёт прямо сюда.'
-                : 'Здесь появляются релизы Nocturne и личные ответы на ваши обращения.'}
+                : 'Здесь появляются релизы Alcyrel и личные ответы на ваши обращения.'}
             </p>
           </div>
         ) : (
@@ -483,7 +538,7 @@ function NotificationsBody() {
                   <div className={s.notifMeta}>
                     <span className={s.notifAuthor}>
                       <Sparkles size={14} />
-                      Nocturne {rel.version}
+                      Alcyrel {rel.version}
                     </span>
                     <span className={s.notifMetaRight}>
                       {item.isAvailable && <span className={s.notifPillAvail}>Доступно</span>}
@@ -499,7 +554,7 @@ function NotificationsBody() {
                       ))}
                     </ul>
                   ) : (
-                    <p className={s.notifBody}>Вышла новая версия Nocturne.</p>
+                    <p className={s.notifBody}>Вышла новая версия Alcyrel.</p>
                   )}
                   {(canInstall || isDownloading) && (
                     <div className={s.notifItemActions}>
@@ -708,6 +763,8 @@ export function Sheets() {
                 <FeedbackBody req={sheet} />
               ) : sheet.kind === 'notifications' ? (
                 <NotificationsBody />
+              ) : sheet.kind === 'sc-google-help' ? (
+                <ScGoogleHelpBody />
               ) : (
                 <PlaylistForm req={sheet} />
               )}

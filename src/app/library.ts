@@ -6,9 +6,12 @@ import { describeScError } from '../sc/errors'
 import { scKeys } from '../sc/queries'
 import * as spotify from '../spotify/api'
 import { spKeys } from '../spotify/queries'
+import { spotifyError } from '../spotify/status'
 import * as vk from '../vk/api'
 import { describeError } from '../vk/errors'
 import { serviceOf, type Track } from '../vk/models'
+import { setYouTubeLiked } from '../youtube/api'
+import { useYtLocal } from '../youtube/localStore'
 import { patchTrackInCache, queryClient } from './queryClient'
 import { toast } from './toast'
 
@@ -20,13 +23,15 @@ export function clearDeletedOwnKeys() {
 }
 
 export function isInLibrary(t: Track): boolean {
+  if (serviceOf(t) === 'youtube') return t.liked || useYtLocal.getState().isLikedLocal(t.key)
   if (serviceOf(t) === 'sc' || serviceOf(t) === 'spotify') return t.liked
   if (deletedOwnKeys.has(t.key)) return false
   return t.liked || t.ownerId === vk.getMeId()
 }
 
-/** What the heart button says: VK's «Моя музыка», or SoundCloud/Spotify likes. */
+/** What the heart button says: VK's «Моя музыка», or SoundCloud/Spotify/YouTube likes. */
 export function likeLabel(t: Track, liked: boolean): string {
+  if (serviceOf(t) === 'youtube') return liked ? 'Убрать из Понравившихся' : 'Нравится'
   if (serviceOf(t) === 'sc' || serviceOf(t) === 'spotify') return liked ? 'Убрать из лайков' : 'Нравится'
   return liked ? 'Удалить из Моей музыки' : 'Добавить в Мою музыку'
 }
@@ -108,15 +113,34 @@ async function likeOnSpotify(t: Track) {
     toast(liked ? 'Добавлено в Любимые треки Spotify' : 'Убрано из Любимых треков Spotify', liked ? 'added' : 'removed')
   } catch (e) {
     markLiked(t.key, !liked)
-    toast(typeof e === 'string' ? e : 'Не удалось обновить лайк в Spotify', 'error')
+    toast(spotifyError(e), 'error')
   } finally {
     inFlight.delete(t.key)
   }
 }
 
-/** Adds the track to "Моя музыка" or removes it (with an undo action); for SoundCloud/Spotify, its like. */
+async function likeOnYouTube(t: Track) {
+  if (inFlight.has(t.key)) return
+  inFlight.add(t.key)
+  const liked = !isInLibrary(t)
+  markLiked(t.key, liked)
+  try {
+    await setYouTubeLiked(t, liked)
+    void queryClient.invalidateQueries({ queryKey: ['yt-section', 'liked'] })
+    void queryClient.invalidateQueries({ queryKey: ['yt-home'] })
+    toast(liked ? 'Добавлено в «Понравившиеся» YouTube' : 'Убрано из «Понравившихся» YouTube', liked ? 'added' : 'removed')
+  } catch (e) {
+    markLiked(t.key, !liked)
+    toast(e instanceof Error ? e.message : 'Не удалось обновить лайк YouTube', 'error')
+  } finally {
+    inFlight.delete(t.key)
+  }
+}
+
+/** Adds the track to "Моя музыка" or removes it (with an undo action); for SoundCloud/Spotify/YouTube, its like. */
 export async function toggleLibrary(t: Track | null | undefined): Promise<void> {
   if (!t) return
+  if (serviceOf(t) === 'youtube') return likeOnYouTube(t)
   if (serviceOf(t) === 'sc') return likeOnSoundCloud(t)
   if (serviceOf(t) === 'spotify') return likeOnSpotify(t)
   if (inFlight.has(t.key)) return

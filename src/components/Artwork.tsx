@@ -36,11 +36,11 @@ interface ArtworkProps {
 
 export function Artwork({ src, mosaic, size, radius, seed = '', alt = '', className, style }: ArtworkProps) {
   const [loaded, setLoaded] = useState<string | null>(null)
-  const [failed, setFailed] = useState<string | null>(null)
+  const [failed, setFailed] = useState<Record<string, true>>({})
   const dim = typeof size === 'number' ? `${size}px` : size
   const rad = radius === undefined ? undefined : typeof radius === 'number' ? `${radius}px` : radius
-  const showImg = !!src && failed !== src
-  const mosaicFallback = !showImg && mosaic && mosaic.length > 0 && mosaic.length < 4 && failed !== mosaic[0] ? mosaic[0] : undefined
+  const showImg = !!src && !failed[src]
+  const mosaicFallback = !showImg && mosaic && mosaic.length > 0 && mosaic.length < 4 && !failed[mosaic[0]] ? mosaic[0] : undefined
   const activeSrc = showImg ? src : mosaicFallback
   const tiles = !activeSrc && mosaic && mosaic.length >= 4 ? mosaic.slice(0, 4) : null
 
@@ -59,7 +59,13 @@ export function Artwork({ src, mosaic, size, radius, seed = '', alt = '', classN
           draggable={false}
           data-loaded={loaded === activeSrc || undefined}
           onLoad={() => setLoaded(activeSrc)}
-          onError={() => setFailed(activeSrc)}
+          onError={() =>
+            setFailed((prev) => {
+              if (prev[activeSrc]) return prev
+              const keys = Object.keys(prev)
+              return keys.length >= 6 ? { [activeSrc]: true } : { ...prev, [activeSrc]: true }
+            })
+          }
         />
       ) : tiles ? (
         <div className={s.artMosaic}>

@@ -36,14 +36,21 @@ export function hslToRgb(h: number, s: number, l: number): RGB {
 
 const BINS = 24
 
-function pickFromHistogram(
+export type MeshPalette = [RGB, RGB, RGB, RGB]
+
+interface HueBin {
+  w: number
+  r: number
+  g: number
+  b: number
+}
+
+function buildHueBins(
   data: Uint8ClampedArray,
   minSat: number,
   minLight: number,
   maxLight: number,
-  minWeight: number,
-  liftSat: number,
-): RGB | null {
+): HueBin[] {
   const bins = Array.from({ length: BINS }, () => ({ w: 0, r: 0, g: 0, b: 0 }))
   for (let i = 0; i + 3 < data.length; i += 4) {
     if (data[i + 3] < 128) continue
@@ -58,11 +65,131 @@ function pickFromHistogram(
     bin.g += px.g * w
     bin.b += px.b * w
   }
+  return bins
+}
+
+function binDistance(a: number, b: number): number {
+  const diff = Math.abs(a - b)
+  return Math.min(diff, BINS - diff)
+}
+
+function wrapHue(h: number): number {
+  return ((h % 1) + 1) % 1
+}
+
+/**
+ * Pure blue/indigo/violet hues (`h ≈ 0.58..0.78`) have low perceptual luminance at HSL `l = 0.52`,
+ * reading as muddy dark purple on dark glass/waveforms. Lift their lightness floor smoothly.
+ */
+function readableLightness(h: number, l: number, baseMin = 0.52, baseMax = 0.68): number {
+  const distFromIndigo = Math.min(Math.abs(h - 0.67), 1 - Math.abs(h - 0.67))
+  const coolBoost = distFromIndigo < 0.14 ? Math.cos((distFromIndigo / 0.14) * (Math.PI * 0.5)) * 0.13 : 0
+  return Math.min(baseMax + coolBoost * 0.5, Math.max(baseMin + coolBoost, l))
+}
+
+function pickFromHistogram(
+  data: Uint8ClampedArray,
+  minSat: number,
+  minLight: number,
+  maxLight: number,
+  minWeight: number,
+  liftSat: number,
+): RGB | null {
+  const bins = buildHueBins(data, minSat, minLight, maxLight)
   const best = bins.reduce((a, b) => (b.w > a.w ? b : a))
   if (best.w < minWeight) return null
   const avg = { r: best.r / best.w, g: best.g / best.w, b: best.b / best.w }
   const { h, s, l } = rgbToHsl(avg)
-  return hslToRgb(h, Math.max(s, liftSat), Math.min(0.66, Math.max(0.52, l)))
+  const coolExtraSat = Math.min(Math.abs(h - 0.67), 1 - Math.abs(h - 0.67)) < 0.14 ? 0.1 : 0
+  return hslToRgb(h, Math.min(0.92, Math.max(s, liftSat + coolExtraSat)), readableLightness(h, l))
+}
+
+/** Synthesizes a rich 4-tone ambient mesh palette around a single seed color. */
+export function paletteFromSeed(seed: RGB): MeshPalette {
+  const { h, s } = rgbToHsl(seed)
+  const sat = Math.max(s, 0.68)
+  return [
+    hslToRgb(h, sat, readableLightness(h, 0.54, 0.52, 0.64)),
+    hslToRgb(wrapHue(h + 0.19), Math.max(sat * 0.94, 0.62), readableLightness(wrapHue(h + 0.19), 0.48, 0.46, 0.6)),
+    hslToRgb(wrapHue(h - 0.23), Math.max(sat * 0.9, 0.6), readableLightness(wrapHue(h - 0.23), 0.56, 0.5, 0.64)),
+    hslToRgb(wrapHue(h + 0.08), Math.min(0.9, sat * 1.05), 0.24),
+  ]
+}
+
+/**
+ * Extracts a 4-color ambient mesh palette (`[primary, secondary, highlight, deep]`) from RGBA pixels.
+ * Captures genuine multi-color harmony (including muted warm/cool secondary regions) and synthesizes
+ * clearly separated companion hues on single-hue covers so moving blobs never merge into one flat color.
+ */
+export function pickPalette(data: Uint8ClampedArray): MeshPalette | null {
+  const vividBins = buildHueBins(data, 0.24, 0.09, 0.92)
+  const broadBins = buildHueBins(data, 0.13, 0.08, 0.94)
+  let primaryIdx = 0
+  for (let i = 1; i < BINS; i++) {
+    if (vividBins[i]!.w > vividBins[primaryIdx]!.w) primaryIdx = i
+  }
+  let bins = vividBins
+  let liftSat = 0.68
+  if (vividBins[primaryIdx]!.w < 0.5) {
+    bins = broadBins
+    primaryIdx = 0
+    for (let i = 1; i < BINS; i++) {
+      if (broadBins[i]!.w > broadBins[primaryIdx]!.w) primaryIdx = i
+    }
+    if (broadBins[primaryIdx]!.w < 2.0) return null
+    liftSat = 0.54
+  }
+
+  const b1 = bins[primaryIdx]!
+  const h1 = rgbToHsl({ r: b1.r / b1.w, g: b1.g / b1.w, b: b1.b / b1.w })
+  const baseSat = Math.max(h1.s, liftSat)
+  const primary = hslToRgb(h1.h, baseSat, readableLightness(h1.h, h1.l, 0.5, 0.62))
+
+  // Search broadBins for secondary/tertiary hues so warm cream/pastel regions pair with vivid focal patches
+  const refWeight = Math.max(b1.w, broadBins[primaryIdx]!.w * 0.45)
+  let secIdx = -1
+  for (let i = 0; i < BINS; i++) {
+    if (binDistance(i, primaryIdx) < 3) continue
+    if (broadBins[i]!.w < refWeight * 0.08) continue
+    if (secIdx < 0 || broadBins[i]!.w > broadBins[secIdx]!.w) secIdx = i
+  }
+  const h2 =
+    secIdx >= 0
+      ? rgbToHsl({
+          r: broadBins[secIdx]!.r / broadBins[secIdx]!.w,
+          g: broadBins[secIdx]!.g / broadBins[secIdx]!.w,
+          b: broadBins[secIdx]!.b / broadBins[secIdx]!.w,
+        })
+      : { h: wrapHue(h1.h + 0.19), s: baseSat * 0.94, l: 0.48 }
+  const secondary = hslToRgb(
+    h2.h,
+    Math.max(h2.s, liftSat * 0.92),
+    readableLightness(h2.h, h2.l, 0.46, 0.58),
+  )
+
+  let tertIdx = -1
+  for (let i = 0; i < BINS; i++) {
+    if (binDistance(i, primaryIdx) < 3) continue
+    if (secIdx >= 0 && binDistance(i, secIdx) < 3) continue
+    if (broadBins[i]!.w < refWeight * 0.06) continue
+    if (tertIdx < 0 || broadBins[i]!.w > broadBins[tertIdx]!.w) tertIdx = i
+  }
+  const h3 =
+    tertIdx >= 0
+      ? rgbToHsl({
+          r: broadBins[tertIdx]!.r / broadBins[tertIdx]!.w,
+          g: broadBins[tertIdx]!.g / broadBins[tertIdx]!.w,
+          b: broadBins[tertIdx]!.b / broadBins[tertIdx]!.w,
+        })
+      : { h: wrapHue(h1.h - 0.23), s: baseSat * 0.9, l: 0.56 }
+  const highlight = hslToRgb(
+    h3.h,
+    Math.max(h3.s, liftSat * 0.88),
+    readableLightness(h3.h, h3.l, 0.5, 0.64),
+  )
+
+  const deep = hslToRgb(wrapHue(h2.h + 0.06), Math.min(0.88, Math.max(baseSat, 0.62)), 0.22)
+  return [primary, secondary, highlight, deep]
 }
 
 /**
@@ -119,6 +246,7 @@ export function parseCssRgb(value: string): RGB | null {
 
 const MAX_CACHE = 200
 const cache = new Map<string, Promise<RGB | null>>()
+const paletteCache = new Map<string, Promise<MeshPalette | null>>()
 let scratchCtx: CanvasRenderingContext2D | null = null
 
 function getScratchCtx(): CanvasRenderingContext2D | null {
@@ -204,5 +332,39 @@ export function artworkAccent(url: string | undefined): Promise<RGB | null> {
     if (oldest !== undefined) cache.delete(oldest)
   }
   cache.set(url, p)
+  return p
+}
+
+/** 4-color mesh palette of an artwork URL (cached). Null when the image is grayscale or fails to load. */
+export function artworkPalette(url: string | undefined): Promise<MeshPalette | null> {
+  if (!url) return Promise.resolve(null)
+  const existing = paletteCache.get(url)
+  if (existing) {
+    paletteCache.delete(url)
+    paletteCache.set(url, existing)
+    return existing
+  }
+  let p: Promise<MeshPalette | null> | undefined
+  p = (async () => {
+    let src: ImageBitmap | HTMLImageElement | null = null
+    try {
+      src = await loadBitmap(url)
+      const ctx = getScratchCtx()
+      if (!ctx) return null
+      ctx.clearRect(0, 0, 32, 32)
+      ctx.drawImage(src, 0, 0, 32, 32)
+      return pickPalette(ctx.getImageData(0, 0, 32, 32).data)
+    } catch {
+      if (p && paletteCache.get(url) === p) paletteCache.delete(url)
+      return null
+    } finally {
+      if (src && 'close' in src && typeof src.close === 'function') src.close()
+    }
+  })()
+  if (paletteCache.size >= MAX_CACHE) {
+    const oldest = paletteCache.keys().next().value
+    if (oldest !== undefined) paletteCache.delete(oldest)
+  }
+  paletteCache.set(url, p)
   return p
 }

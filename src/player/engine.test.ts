@@ -30,8 +30,11 @@ const h = vi.hoisted(() => {
     private ls = new Map<string, Set<() => void>>()
     preload = 'auto'
     src = ''
+    crossOrigin: string | null = null
     volume = 1
     muted = false
+    playbackRate = 1
+    defaultPlaybackRate = 1
     paused = false
     currentTime = 0
     duration = 120
@@ -55,7 +58,10 @@ const h = vi.hoisted(() => {
     }
     play = vi.fn(async () => { this.paused = false; this.fire('play') })
     pause = vi.fn(() => { this.paused = true; this.fire('pause') })
-    removeAttribute() {}
+    removeAttribute(attr?: string) {
+      if (attr === 'crossorigin') this.crossOrigin = null
+      if (attr === 'src') this.src = ''
+    }
     load() {}
   }
 
@@ -623,6 +629,30 @@ describe('Engine crossfade', () => {
     expect(engine.audio.volume).toBeCloseTo(1, 2)
   })
 
+  test('keeps the outgoing audio at its current volume while the next HLS track buffers', () => {
+    engine.setVolume(1, false)
+    engine.load('https://cdn.example/one.mp3', 0, true)
+    const outgoing = engine.audio as unknown as InstanceType<typeof h.MockAudio>
+    outgoing.currentTime = 116
+    engine.setPreFade(0.6)
+
+    engine.prepareCrossfade(2)
+    engine.load('https://cdn.example/two/playlist.m3u8', 0, true)
+    const incoming = engine.audio as unknown as InstanceType<typeof h.MockAudio>
+    incoming.readyState = 1
+    h.hlsHandlers.get('hlsManifestParsed')?.forEach((fn) => fn('hlsManifestParsed'))
+    vi.advanceTimersByTime(1100)
+
+    expect(outgoing.volume).toBeCloseTo(0.6, 2)
+    expect(incoming.volume).toBeCloseTo(0, 2)
+
+    incoming.readyState = 3
+    incoming.fire('playing')
+    vi.advanceTimersByTime(1000)
+    expect(outgoing.volume).toBeLessThan(0.6)
+    expect(incoming.volume).toBeGreaterThan(0)
+  })
+
   const withInvokeMock = async (
     impl: (cmd: unknown, payload?: unknown) => Promise<unknown>,
     run: () => Promise<void>,
@@ -738,6 +768,109 @@ describe('Engine crossfade', () => {
 
         expect(engine.playing).toBe(false)
         expect(onEnded).not.toHaveBeenCalled()
+      })
+    } finally {
+      off()
+    }
+  })
+
+  test('a Spotify buffering pause in the final seconds does not look like the end of a track', async () => {
+    const id = '4cOdK2wGLETKBW3PvgPWqT'
+    let paused = false
+    const onEnded = vi.fn()
+    const off = engine.on('ended', onEnded)
+    try {
+      await withInvokeMock(async (cmd, payload) => {
+        if (cmd === 'spotify_status' && payload) return { ok: true }
+        return {
+          playing: !paused,
+          nowPlaying: { trackId: id, position: 178.8, buffered: 178.8, duration: 180, paused },
+        }
+      }, async () => {
+        engine.load(`spotify:track:${id}`, 0, true)
+        await vi.advanceTimersByTimeAsync(950)
+        paused = true
+        await vi.advanceTimersByTimeAsync(950)
+        expect(onEnded).not.toHaveBeenCalled()
+      })
+    } finally {
+      off()
+    }
+  })
+
+  test('a confirmed Spotify player becoming signed out reports the expired session', async () => {
+    const id = '4cOdK2wGLETKBW3PvgPWqT'
+    let signedOut = false
+    const onError = vi.fn()
+    const off = engine.on('error', onError)
+    try {
+      await withInvokeMock(async (cmd, payload) => {
+        if (cmd === 'spotify_status' && payload) return { ok: true }
+        if (signedOut) return { open: true, phase: 'login', account: 'out', playing: false }
+        return {
+          open: true, phase: 'ready', account: 'in', playing: true,
+          nowPlaying: { trackId: id, position: 15, duration: 180, paused: false },
+        }
+      }, async () => {
+        engine.load(`spotify:track:${id}`, 0, true)
+        await vi.advanceTimersByTimeAsync(950)
+        signedOut = true
+        await vi.advanceTimersByTimeAsync(950)
+        expect(onError).toHaveBeenCalledOnce()
+        expect(engine.lastError).toBe('SIGNED_OUT')
+        expect(engine.lastErrorKind).toBe('fatal')
+      })
+    } finally {
+      off()
+    }
+  })
+
+  test('replaying a saved Spotify track while signed out does not wait for the start timeout', async () => {
+    const onError = vi.fn()
+    const off = engine.on('error', onError)
+    try {
+      await withInvokeMock(async (cmd, payload) => {
+        if (cmd === 'spotify_status' && payload) return { ok: true }
+        return { open: true, phase: 'ready', account: 'out', playing: false }
+      }, async () => {
+        engine.load('spotify:track:4cOdK2wGLETKBW3PvgPWqT', 0, true)
+        await vi.advanceTimersByTimeAsync(950)
+        expect(onError).toHaveBeenCalledOnce()
+        expect(engine.lastError).toBe('SIGNED_OUT')
+        expect(engine.lastErrorKind).toBe('fatal')
+        expect(engine.waiting).toBe(false)
+      })
+    } finally {
+      off()
+    }
+  })
+
+  test('waits for the Spotify account to resolve while starting a track', async () => {
+    const id = '4cOdK2wGLETKBW3PvgPWqT'
+    const onError = vi.fn()
+    const off = engine.on('error', onError)
+    let raw: Record<string, unknown> = { open: true, phase: 'loading', account: null }
+    try {
+      await withInvokeMock(async (cmd, payload) => {
+        if (cmd === 'spotify_status' && payload) return { ok: true }
+        return raw
+      }, async () => {
+        engine.load(`spotify:track:${id}`, 0, true)
+        await vi.advanceTimersByTimeAsync(950)
+        expect(engine.waiting).toBe(true)
+
+        raw = { open: true, phase: 'ready', account: 'out', startPending: true }
+        await vi.advanceTimersByTimeAsync(950)
+        expect(engine.waiting).toBe(true)
+
+        raw = {
+          open: true, phase: 'ready', account: 'in', playing: true,
+          nowPlaying: { trackId: id, position: 1, duration: 180, paused: false },
+        }
+        await vi.advanceTimersByTimeAsync(950)
+        expect(onError).not.toHaveBeenCalled()
+        expect(engine.waiting).toBe(false)
+        expect(engine.playing).toBe(true)
       })
     } finally {
       off()
@@ -1401,5 +1534,42 @@ describe('Engine crossfade', () => {
     } finally {
       offEnded()
     }
+  })
+
+  test('setPlaybackRate clamps speed and preserves it across subsequent audio loads', () => {
+    expect(engine.playbackRate).toBe(1)
+    engine.setPlaybackRate(1.5)
+    expect(engine.playbackRate).toBe(1.5)
+    expect(engine.audio.playbackRate).toBe(1.5)
+    expect(engine.audio.defaultPlaybackRate).toBe(1.5)
+
+    engine.load('https://cdn.example/song.mp3', 0, true)
+    expect(engine.audio.playbackRate).toBe(1.5)
+    expect(engine.audio.defaultPlaybackRate).toBe(1.5)
+
+    engine.setPlaybackRate(99)
+    expect(engine.playbackRate).toBe(2)
+    engine.setPlaybackRate(0.05)
+    expect(engine.playbackRate).toBe(0.25)
+    engine.setPlaybackRate(1)
+  })
+
+  test('sets anonymous crossOrigin only for ytstream local CORS proxy and switches eqMode cleanly for DRM/Spotify', () => {
+    engine.load('http://ytstream.localhost/yt/stream/' + 'a'.repeat(64), 0, false)
+    const ytAudio = engine.audio as unknown as InstanceType<typeof h.MockAudio>
+    expect(ytAudio.crossOrigin).toBe('anonymous')
+    expect(engine.eqMode).toBe('ready')
+
+    engine.load('https://cdn.example/fallback.mp3', 0, false)
+    expect(ytAudio.crossOrigin).toBeNull()
+    expect(engine.eqMode).toBe('ready')
+
+    engine.load('https://playback.media-streaming.soundcloud.cloud/a/playlist.m3u8', 0, false, {
+      drm: { licenseToken: 'tok', appId: 'app' },
+    })
+    expect(engine.eqMode).toBe('drm')
+
+    engine.load('spotify:track:4cOdK2wGLETKBW3PvgPWqT', 0, false)
+    expect(engine.eqMode).toBe('spotify')
   })
 })

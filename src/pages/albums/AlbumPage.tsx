@@ -152,7 +152,7 @@ export function AlbumPage({ id }: { id: string }) {
           </span>
         </button>
         <div style={{ minWidth: 0 }}>
-          <div className={s.heroKind}>{shared ? 'Общий альбом' : 'Альбом Nocturne'}</div>
+          <div className={s.heroKind}>{shared ? 'Общий альбом' : 'Альбом Alcyrel'}</div>
           <h1 className={s.heroTitle}>{name}</h1>
           <div className={s.heroMeta}>{[`${tracks.length} ${pluralRu(tracks.length, 'трек', 'трека', 'треков')}`, total ? formatLongDuration(total) : null].filter(Boolean).join(' · ')}</div>
           <div className={s.heroActions}>

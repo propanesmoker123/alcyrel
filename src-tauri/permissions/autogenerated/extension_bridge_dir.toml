@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-extension-bridge-dir"
+description = "Enables the extension_bridge_dir command without any pre-configured scope."
+commands.allow = ["extension_bridge_dir"]
+
+[[permission]]
+identifier = "deny-extension-bridge-dir"
+description = "Denies the extension_bridge_dir command without any pre-configured scope."
+commands.deny = ["extension_bridge_dir"]

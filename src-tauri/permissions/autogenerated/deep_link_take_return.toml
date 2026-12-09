@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-deep-link-take-return"
+description = "Enables the deep_link_take_return command without any pre-configured scope."
+commands.allow = ["deep_link_take_return"]
+
+[[permission]]
+identifier = "deny-deep-link-take-return"
+description = "Denies the deep_link_take_return command without any pre-configured scope."
+commands.deny = ["deep_link_take_return"]

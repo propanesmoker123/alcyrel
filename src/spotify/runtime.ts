@@ -2,45 +2,29 @@ import { create } from 'zustand'
 import { invoke, isTauri } from '../lib/tauri'
 import { usePlayer } from '../player/store'
 import type { PlayerCommand } from '../lib/events'
-import type { RepeatMode } from '../player/queue'
+import {
+  DEFAULT_SPOTIFY_RUNTIME,
+  isSpotifySignedOut,
+  readSpotifyStatus,
+  SPOTIFY_FILTER_KEY,
+  spotifyError,
+  type SpotifyAction,
+  type SpotifyBounds,
+  type SpotifyStatus,
+  type SpotifyTrack,
+} from './status'
 
-/** What Spotify's own bottom bar shows: display fields only, read from the web player. */
-export interface SpotifyTrack {
-  trackId?: string
-  title: string
-  artist: string
-  album: string
-  cover?: string
-  coverLarge?: string
-  /** seconds at `SpotifyLive.at` */
-  position: number
-  duration: number
-  /** seconds buffered ahead on the active media element */
-  buffered?: number
-  liked: boolean | null
-  shuffle: boolean
-  repeat: RepeatMode
-  /** 0..1, null when the volume slider is not on the page */
-  volume: number | null
+export {
+  DEFAULT_SPOTIFY_RUNTIME,
+  isSpotifySignedOut,
+  readSpotifyStatus,
+  SPOTIFY_FILTER_KEY,
+  spotifyError,
+  type SpotifyAction,
+  type SpotifyBounds,
+  type SpotifyStatus,
+  type SpotifyTrack,
 }
-
-export interface SpotifyStatus {
-  open: boolean
-  phase?: 'ready' | 'login' | 'region' | 'loading'
-  title?: string
-  enabled?: boolean
-  removed?: number
-  intercepted?: number
-  unsupported?: number
-  drm?: boolean | null
-  playing?: boolean | null
-  loginWaiting?: boolean
-  /** Whether the web player shows a signed-in account; null while it cannot tell. */
-  account?: 'in' | 'out' | null
-  nowPlaying?: SpotifyTrack | null
-}
-export interface SpotifyBounds { x: number; y: number; width: number; height: number }
-export type SpotifyAction = 'toggle' | 'play' | 'pause' | 'next' | 'previous' | 'reload' | 'shuffle' | 'repeat' | 'mute' | 'like' | 'seek' | 'volume'
 
 interface SpotifyLive {
   status: SpotifyStatus
@@ -153,25 +137,6 @@ export function handleSpotifyCommand(command: PlayerCommand): boolean {
   return true
 }
 
-export const SPOTIFY_FILTER_KEY = 'spotify-filter'
-export const DEFAULT_SPOTIFY_RUNTIME = { enabled: true }
-
-export function readSpotifyStatus(raw: unknown, fallbackEnabled = true) {
-  const r = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
-  const phase: SpotifyStatus['phase'] =
-    r.phase === 'ready' || r.phase === 'login' || r.phase === 'region' || r.phase === 'loading' ? r.phase : 'loading'
-  const account: SpotifyStatus['account'] = r.account === 'in' || r.account === 'out' ? r.account : null
-  return {
-    open: r.open === true,
-    phase,
-    account,
-    enabled: typeof r.enabled === 'boolean' ? r.enabled : fallbackEnabled,
-    loginWaiting: r.loginWaiting === true,
-    drm: typeof r.drm === 'boolean' ? r.drm : null,
-    patchedCount: Number(r.removed) || 0,
-  }
-}
-
 let reading: Promise<SpotifyStatus> | null = null
 export function spotifyStatus(): Promise<SpotifyStatus> {
   if (!isTauri()) return Promise.resolve({ open: false })
@@ -201,7 +166,7 @@ function apply(raw: SpotifyStatus, epochAtStart: number): SpotifyStatus {
   }
   const nativeSpotify = usePlayer.getState().current?.service === 'spotify'
   // The hidden 2x2 Spotify WebView must NEVER auto-hijack playback or pause VK/SC on its own.
-  // If a background ad or rogue stream starts while Nocturne is not playing Spotify, suppress it immediately.
+  // If a background ad or rogue stream starts while Alcyrel is not playing Spotify, suppress it immediately.
   if (!owner && !nativeSpotify && (status.playing === true || rawIsAd)) {
     const now = Date.now()
     if (now - lastRoguePauseAt >= 1500) {
@@ -210,12 +175,17 @@ function apply(raw: SpotifyStatus, epochAtStart: number): SpotifyStatus {
     }
   }
   const effectiveOwner = available && owner && !nativeSpotify
+  const previous = useSpotify.getState()
+  const at = Date.now()
+  const track = effectiveOwner && rawIsAd && previous.track
+    ? { ...previous.track, position: spotifyPosition(previous, at) }
+    : parsedTrack
   useSpotify.setState({
     status,
     owner: effectiveOwner,
     playing: effectiveOwner && !rawIsAd && status.playing === true,
-    track: effectiveOwner ? parsedTrack : null,
-    at: Date.now(),
+    track: effectiveOwner ? track : null,
+    at,
   })
   return status
 }
@@ -254,4 +224,3 @@ export function startSpotifyBridge(): () => void {
   }, 2000)
   return () => { off(); clearInterval(timer); clearTimeout(refreshSoon) }
 }
-export const spotifyError = (error: unknown) => typeof error === 'string' ? error : error instanceof Error ? error.message : 'Spotify не ответил. Попробуйте обновить страницу.'

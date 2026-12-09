@@ -1,0 +1,703 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 36px;
+}
+
+/* ── Compact category filter pills (no dark bar, zero wasted header height) ── */
+.chipsBar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 2px 6px;
+  margin: 0 -2px;
+}
+
+.chipsBar::-webkit-scrollbar {
+  display: none;
+}
+
+.chip {
+  flex: none;
+  height: 31px;
+  padding: 0 14px;
+  border-radius: var(--r-pill, 999px);
+  background: rgba(255, 255, 255, 0.06);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.11);
+  color: rgba(235, 235, 245, 0.78);
+  font: 500 13px/31px var(--font);
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    box-shadow 150ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+
+.chip:hover {
+  background: rgba(255, 255, 255, 0.115);
+  color: #fff;
+}
+
+.chip:active {
+  transform: scale(0.97);
+}
+
+.chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.chip[data-active] {
+  background: #f5f5f7;
+  color: #0b0b0e;
+  font-weight: 600;
+  box-shadow:
+    0 4px 14px -4px rgba(0, 0, 0, 0.45),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.signInLead {
+  max-width: 40ch;
+  margin-bottom: 4px !important;
+  font: 400 13.5px/19px var(--font) !important;
+  color: rgba(235, 235, 245, 0.72) !important;
+  text-wrap: balance;
+}
+
+.securityLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: rgba(235, 235, 245, 0.56);
+  font: 500 12.5px/17px var(--font);
+  cursor: pointer;
+  transition: color var(--dur-1) var(--ease-out);
+}
+
+.securityLink:hover {
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.securityLink:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.feedBlock {
+  margin-top: 4px;
+}
+
+/* ── Proportional 16:9 video grid & cards (scales generously on 1080p, 1440p, and 21:9 ultrawide) ── */
+.videoGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(344px, 1fr));
+  gap: 28px 20px;
+}
+
+@media (min-width: 2000px) {
+  .videoGrid {
+    grid-template-columns: repeat(auto-fill, minmax(396px, 1fr));
+    gap: 32px 22px;
+  }
+}
+
+@media (min-width: 2800px) {
+  .videoGrid {
+    grid-template-columns: repeat(auto-fill, minmax(448px, 1fr));
+    gap: 34px 24px;
+  }
+}
+
+.videoCard {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  min-width: 0;
+  scroll-snap-align: start;
+}
+
+.thumbBtn {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #19191f;
+  cursor: pointer;
+  display: block;
+  padding: 0;
+  box-shadow:
+    0 10px 24px -12px rgba(0, 0, 0, 0.65),
+    0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+.thumbImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.thumbBtn:hover .thumbImg {
+  transform: scale(1.03);
+}
+
+.thumbHoverOverlay {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  background: rgba(0, 0, 0, 0.26);
+  opacity: 0;
+  transition: opacity 160ms var(--ease-out);
+}
+
+.thumbBtn:hover .thumbHoverOverlay,
+.thumbBtn[data-playing] .thumbHoverOverlay {
+  opacity: 1;
+}
+
+.playBadge {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: rgba(18, 18, 22, 0.86);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: #fff;
+  box-shadow:
+    0 6px 18px rgba(0, 0, 0, 0.48),
+    0 0 0 0.5px rgba(255, 255, 255, 0.16);
+}
+
+.durationPill {
+  position: absolute;
+  right: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: rgba(10, 10, 14, 0.84);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: #fff;
+  font: 600 11.5px/15px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+
+.durationPill[data-live] {
+  background: #ff0033;
+  letter-spacing: 0.02em;
+}
+
+.cardBody {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
+.avatarBtn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  overflow: hidden;
+  flex: none;
+  padding: 0;
+  margin-top: 1px;
+  background: #23232a;
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.avatarImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.cardText {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.videoTitleBtn {
+  padding: 0;
+  text-align: left;
+  font: 600 15px/20px var(--font);
+  letter-spacing: -0.01em;
+  color: #f5f5f7;
+  cursor: pointer;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.videoTitleBtn:hover {
+  color: #fff;
+}
+
+.channelBtn {
+  padding: 0;
+  margin-top: 1px;
+  text-align: left;
+  font: 500 13px/17px var(--font);
+  color: rgba(235, 235, 245, 0.64);
+  cursor: pointer;
+  width: fit-content;
+  max-width: 100%;
+}
+
+.channelBtn:hover {
+  color: rgba(255, 255, 255, 0.94);
+}
+
+.metaText {
+  font: 400 12.5px/16px var(--font);
+  color: rgba(235, 235, 245, 0.5);
+  font-variant-numeric: tabular-nums;
+}
+
+.moreBtn {
+  opacity: 0;
+  flex: none;
+  margin: -2px -4px 0 0;
+  transition: opacity 140ms var(--ease-out);
+}
+
+.videoCard:hover .moreBtn,
+.moreBtn:focus-visible {
+  opacity: 0.85;
+}
+
+.moreBtn:hover {
+  opacity: 1;
+}
+
+/* ── Playlist & Channel cards ───────────────────────────────────── */
+.playlistCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  text-align: left;
+  cursor: pointer;
+  scroll-snap-align: start;
+  transition: background-color 150ms ease;
+}
+
+.playlistCard:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.playlistThumb {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 9px;
+  object-fit: cover;
+  background: #1f1f26;
+}
+
+.playlistTitle {
+  font: 600 13.5px/18px var(--font);
+  color: #fff;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.playlistMeta {
+  font: 400 12px/15px var(--font);
+  color: rgba(235, 235, 245, 0.56);
+}
+
+.channelStrip {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 12px;
+}
+
+.channelCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  cursor: pointer;
+  text-align: left;
+  transition: background-color 150ms ease;
+}
+
+.channelCard:hover {
+  background: rgba(255, 255, 255, 0.085);
+}
+
+.channelCardAvatar {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #23232a;
+  flex: none;
+}
+
+.centerBox {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 56px 20px;
+  text-align: center;
+  color: rgba(235, 235, 245, 0.68);
+}
+
+/* ── Compact "You" Section Header ──────────────────────────────── */
+.heroHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 4px 0 2px;
+}
+
+.heroLeft {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.heroAvatar {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  object-fit: cover;
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  flex: none;
+}
+
+.heroTitles {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.heroTitle {
+  margin: 0;
+  font: 700 22px/26px var(--font);
+  letter-spacing: -0.022em;
+  color: #fff;
+}
+
+.heroSub {
+  font: 500 12.5px/16px var(--font);
+  color: var(--label-2);
+}
+
+.heroActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* ── Rich Channel Header (YouTube-style banner + avatar + stats) ── */
+.channelHero {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  margin-bottom: 2px;
+}
+
+.channelBannerWrap {
+  width: 100%;
+  height: clamp(112px, 12.5vw, 188px);
+  border-radius: 16px;
+  overflow: hidden;
+  background: #17171d;
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+}
+
+.channelBannerImg {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.channelHeroRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.channelHeroIdentity {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+
+.channelHeroAvatar {
+  width: 68px;
+  height: 68px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #23232a;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.12);
+  flex: none;
+}
+
+.channelHeroTitle {
+  margin: 0;
+  font: 700 28px/33px var(--font);
+  letter-spacing: -0.025em;
+  color: #ffffff;
+}
+
+.channelHeroSub {
+  font: 500 13.5px/18px var(--font);
+  color: rgba(235, 235, 245, 0.64);
+}
+
+.loadMoreFooter {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px 0 8px;
+  min-height: 52px;
+}
+
+.loadMoreStatus {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font: 500 13px/17px var(--font);
+  color: rgba(235, 235, 245, 0.66);
+}
+
+/* ── Channel Subscribe Button ──────────────────────────────────── */
+.subscribeBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  background: #f5f5f7;
+  color: #0c0c10;
+  font: 650 13.5px/1 var(--font);
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 160ms var(--ease-out),
+    color 160ms var(--ease-out),
+    transform 120ms var(--ease-out),
+    box-shadow 160ms var(--ease-out);
+  box-shadow: 0 4px 16px -6px rgba(255, 255, 255, 0.35);
+}
+
+.subscribeBtn:hover:enabled {
+  background: #ffffff;
+  transform: translateY(-1px);
+}
+
+.subscribeBtn:active:enabled {
+  transform: scale(0.97);
+}
+
+.subscribeBtn[data-subscribed] {
+  background: rgba(255, 255, 255, 0.11);
+  color: rgba(255, 255, 255, 0.92);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.16);
+}
+
+.subscribeBtn[data-subscribed]:hover:enabled {
+  background: rgba(255, 255, 255, 0.17);
+  color: #ffffff;
+}
+
+.subscribeBtn:disabled {
+  opacity: 0.58;
+  cursor: wait;
+}
+
+/* ── YouTube Search Filters ────────────────────────────────────── */
+.filtersWrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.filtersTop {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filtersToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  padding: 0 13px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.065);
+  color: rgba(245, 245, 248, 0.88);
+  font: 600 13px/1 var(--font);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.1);
+  cursor: pointer;
+  transition: background-color 150ms var(--ease-out), color 150ms var(--ease-out);
+}
+
+.filtersToggle:hover,
+.filtersToggle[data-open] {
+  background: rgba(255, 255, 255, 0.13);
+  color: #ffffff;
+}
+
+.filtersBadge {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent, #ff375f);
+  color: #ffffff;
+  font: 700 11px/18px var(--font);
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.filtersReset {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: transparent;
+  color: rgba(235, 235, 245, 0.62);
+  font: 500 12.5px/1 var(--font);
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.filtersReset:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.filtersPanel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 180ms ease;
+  pointer-events: none;
+}
+
+.filtersPanel[data-open] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.filtersPanelInner {
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 14px 20px;
+  padding: 0 16px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.038);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  transition: padding 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.filtersPanel[data-open] .filtersPanelInner {
+  padding: 14px 16px;
+}
+
+.filterGroup {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.filterGroupLabel {
+  font: 600 11.5px/14px var(--font);
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: rgba(235, 235, 245, 0.48);
+}
+
+.filterOptions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.filterPill {
+  padding: 5px 10px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.055);
+  color: rgba(235, 235, 245, 0.78);
+  font: 500 12.5px/16px var(--font);
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out);
+}
+
+.filterPill:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+
+.filterPill[data-active] {
+  background: #f5f5f7;
+  color: #0b0b0e;
+  font-weight: 650;
+}
+
+.channelGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 12px;
+}
+
+.playlistGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 14px;
+}

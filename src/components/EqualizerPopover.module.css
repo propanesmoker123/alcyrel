@@ -1,0 +1,673 @@
+.triggerBtn {
+  position: relative;
+  flex: none;
+}
+
+.triggerDot {
+  position: absolute;
+  right: 5px;
+  bottom: 5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent, #ff375f);
+  box-shadow: 0 0 6px var(--accent, #ff375f);
+  pointer-events: none;
+}
+
+.popover {
+  position: fixed;
+  z-index: 80;
+  width: min(520px, calc(100vw - 28px));
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 16px 18px 15px;
+  border-radius: 22px;
+  background: linear-gradient(
+    180deg,
+    rgba(24, 24, 30, 0.94) 0%,
+    rgba(14, 14, 18, 0.95) 100%
+  );
+  backdrop-filter: var(--mat-blur-strong);
+  -webkit-backdrop-filter: var(--mat-blur-strong);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  box-shadow:
+    0 34px 88px -12px rgba(0, 0, 0, 0.85),
+    0 12px 30px -8px rgba(0, 0, 0, 0.58),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  color: var(--label, #fff);
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  user-select: none;
+  isolation: isolate;
+}
+
+.ambientGlow {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  z-index: -1;
+  background:
+    radial-gradient(
+      80% 42% at 50% -6%,
+      color-mix(in oklab, var(--accent, #ff375f) 18%, transparent),
+      transparent 72%
+    ),
+    radial-gradient(
+      55% 32% at 50% 106%,
+      color-mix(in oklab, var(--accent, #ff375f) 10%, transparent),
+      transparent 74%
+    );
+  opacity: 0.6;
+  transition: opacity 260ms var(--ease-out);
+}
+
+.popover[data-active] .ambientGlow {
+  opacity: 1;
+}
+
+.popover[data-disabled] .ambientGlow {
+  opacity: 0.15;
+}
+
+.popover[data-disabled] .presetsRow,
+.popover[data-disabled] .macrosGrid,
+.popover[data-disabled] .stage,
+.popover[data-disabled] .footer {
+  opacity: 0.46;
+  filter: saturate(0.45);
+  transition:
+    opacity 220ms var(--ease-out),
+    filter 220ms var(--ease-out);
+}
+
+/* ── Header ──────────────────────────────────────────────────── */
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.headLeft {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.title {
+  margin: 0;
+  font: 700 17px/21px var(--font-lyrics);
+  letter-spacing: -0.02em;
+  color: #ffffff;
+}
+
+.statusPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  padding: 0 9px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.075);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  color: rgba(235, 235, 245, 0.72);
+  font: 600 11.5px/1 var(--font);
+  white-space: nowrap;
+  overflow: hidden;
+  transition:
+    background-color 200ms var(--ease-out),
+    color 200ms var(--ease-out),
+    box-shadow 200ms var(--ease-out);
+}
+
+.statusPill[data-active] {
+  background: color-mix(in oklab, var(--accent, #ff375f) 20%, rgba(255, 255, 255, 0.06));
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--accent, #ff375f) 42%, transparent);
+  color: color-mix(in oklab, var(--accent, #ff375f) 32%, #ffffff);
+}
+
+.statusText {
+  display: inline-block;
+}
+
+.liveBars {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 1.5px;
+  height: 10px;
+}
+
+.liveBar {
+  width: 2px;
+  height: 10px;
+  border-radius: 999px;
+  background: currentColor;
+  opacity: 0.78;
+  transform-origin: bottom;
+}
+
+.liveBar:nth-child(1) {
+  transform: scaleY(0.45);
+}
+
+.liveBar:nth-child(2) {
+  transform: scaleY(0.88);
+}
+
+.liveBar:nth-child(3) {
+  transform: scaleY(0.6);
+}
+
+.liveBars[data-playing] .liveBar {
+  opacity: 0.95;
+  animation: eqPulse 920ms ease-in-out infinite;
+}
+
+.liveBars[data-playing] .liveBar:nth-child(1) {
+  animation-delay: 0ms;
+}
+
+.liveBars[data-playing] .liveBar:nth-child(2) {
+  animation-delay: -320ms;
+}
+
+.liveBars[data-playing] .liveBar:nth-child(3) {
+  animation-delay: -640ms;
+}
+
+@keyframes eqPulse {
+  0%,
+  100% {
+    transform: scaleY(0.32);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.headActions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.resetIconWrap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.noticeBanner {
+  padding: 7px 11px;
+  border-radius: 11px;
+  background: rgba(255, 159, 10, 0.11);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 159, 10, 0.28);
+  color: #ffd188;
+  font: 500 12px/16px var(--font);
+}
+
+/* ── Presets ─────────────────────────────────────────────────── */
+
+.presetsRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.presetPill {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 28px;
+  padding: 0 11.5px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.075);
+  color: rgba(235, 235, 245, 0.76);
+  font: 600 12px/1 var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+  isolation: isolate;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 160ms var(--ease-out),
+    box-shadow 160ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+
+.presetPill:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: #ffffff;
+}
+
+.presetPill:active {
+  transform: scale(0.96);
+}
+
+.presetPill[data-custom] {
+  cursor: default;
+}
+
+.presetPill[data-custom]:active {
+  transform: none;
+}
+
+.presetPill[data-active] {
+  background: transparent;
+  box-shadow: none;
+  color: #ffffff;
+}
+
+.presetActiveBg {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  z-index: -1;
+  background: color-mix(in oklab, var(--accent, #ff375f) 32%, rgba(22, 22, 28, 0.85));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--accent, #ff375f) 62%, rgba(255, 255, 255, 0.2)),
+    0 6px 18px -6px color-mix(in oklab, var(--accent, #ff375f) 65%, transparent);
+}
+
+.presetLabel {
+  position: relative;
+  z-index: 1;
+  line-height: 1;
+}
+
+/* ── Macro Sculpt Cards ──────────────────────────────────────── */
+
+.macrosGrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+@media (max-width: 460px) {
+  .macrosGrid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.macroCard {
+  --macro-lvl: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px 11px 10px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.038);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  transition:
+    background-color 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
+}
+
+.macroCard:hover {
+  background: rgba(255, 255, 255, 0.062);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.13);
+}
+
+.macroCard[data-active] {
+  background: color-mix(
+    in oklab,
+    var(--accent, #ff375f) calc(5% + var(--macro-lvl, 0) * 9%),
+    rgba(255, 255, 255, 0.04)
+  );
+  box-shadow: inset 0 0 0 0.5px
+    color-mix(
+      in oklab,
+      var(--accent, #ff375f) calc(18% + var(--macro-lvl, 0) * 32%),
+      rgba(255, 255, 255, 0.08)
+    );
+}
+
+.macroTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.macroLabelWrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.macroIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: rgba(235, 235, 245, 0.48);
+  transition: color 180ms var(--ease-out);
+}
+
+.macroCard[data-active] .macroIcon {
+  color: color-mix(in oklab, var(--accent, #ff375f) 72%, #ffffff);
+}
+
+.macroLabel {
+  font: 600 12.5px/16px var(--font);
+  color: rgba(255, 255, 255, 0.92);
+}
+
+.macroVal {
+  font: 600 12px/16px var(--font);
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+  transition: color 160ms var(--ease-out);
+}
+
+.macroVal[data-accent] {
+  color: color-mix(in oklab, var(--accent, #ff375f) 42%, #ffffff);
+}
+
+/* ── Acoustic 10-Band Stage ──────────────────────────────────── */
+
+.stage {
+  position: relative;
+  height: 186px;
+  padding: 8px 10px 8px 26px;
+  border-radius: 16px;
+  background:
+    radial-gradient(
+      90% 70% at 50% 100%,
+      color-mix(in oklab, var(--accent, #ff375f) 9%, transparent),
+      transparent 72%
+    ),
+    rgba(6, 6, 9, 0.72);
+  box-shadow:
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.095),
+    inset 0 12px 24px -16px rgba(0, 0, 0, 0.85);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.stageScale {
+  position: absolute;
+  left: 5px;
+  top: 26px;
+  bottom: 23px;
+  width: 17px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-end;
+  pointer-events: none;
+  z-index: 1;
+  font: 500 8.5px/1 var(--font);
+  color: rgba(235, 235, 245, 0.28);
+  font-variant-numeric: tabular-nums;
+}
+
+.canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  color: var(--accent, #ff375f);
+  pointer-events: none;
+}
+
+.bandsGrid {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(10, minmax(0, 1fr));
+  gap: 2px;
+}
+
+.bandCol {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.bandValue {
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: 600 10px/1 var(--font);
+  color: #ffffff;
+  font-variant-numeric: tabular-nums;
+  background: rgba(18, 18, 24, 0.84);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  opacity: 0;
+  transform: translateY(2px);
+  transition:
+    opacity 130ms var(--ease-out),
+    transform 130ms var(--ease-out);
+  pointer-events: none;
+}
+
+.bandCol:hover .bandValue,
+.bandCol[data-dragging] .bandValue,
+.bandCol:focus-within .bandValue,
+.bandValue[data-visible] {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.bandTrackWrap {
+  position: relative;
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  margin: 4px 0 6px;
+}
+
+.bandRail {
+  position: relative;
+  width: 3px;
+  height: 100%;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.13);
+  transition: background-color 140ms var(--ease-out);
+}
+
+.bandCol:hover .bandRail,
+.bandCol[data-dragging] .bandRail {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+.bandZeroTick {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 1px;
+  transform: translate(-50%, -50%);
+  background: rgba(255, 255, 255, 0.24);
+  pointer-events: none;
+}
+
+.bandFill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 999px;
+  background: var(--accent, #ff375f);
+  box-shadow: 0 0 8px color-mix(in oklab, var(--accent, #ff375f) 55%, transparent);
+  transition:
+    bottom 280ms cubic-bezier(0.16, 1, 0.3, 1),
+    height 280ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bandThumb {
+  position: absolute;
+  left: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid var(--accent, #ff375f);
+  box-shadow:
+    0 2px 8px rgba(0, 0, 0, 0.65),
+    0 0 0 0 color-mix(in oklab, var(--accent, #ff375f) 0%, transparent);
+  transform: translate(-50%, 50%);
+  transition:
+    bottom 280ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 120ms var(--ease-out),
+    box-shadow 140ms var(--ease-out);
+  pointer-events: none;
+}
+
+.bandCol[data-dragging] .bandFill,
+.bandCol[data-dragging] .bandThumb {
+  transition-duration: 0ms;
+}
+
+.bandCol:hover .bandThumb,
+.bandCol[data-dragging] .bandThumb {
+  transform: translate(-50%, 50%) scale(1.22);
+  box-shadow:
+    0 2px 10px rgba(0, 0, 0, 0.7),
+    0 0 0 4px color-mix(in oklab, var(--accent, #ff375f) 28%, transparent);
+}
+
+.bandCol:focus,
+.bandCol:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+
+.bandCol:focus-visible .bandRail {
+  background: color-mix(in oklab, var(--accent, #ff375f) 48%, rgba(255, 255, 255, 0.2));
+}
+
+.bandCol:focus-visible .bandThumb {
+  transform: translate(-50%, 50%) scale(1.22);
+  box-shadow:
+    0 0 0 4px color-mix(in oklab, var(--accent, #ff375f) 42%, transparent),
+    0 2px 8px rgba(0, 0, 0, 0.6);
+}
+
+.bandFreq {
+  font: 500 10px/13px var(--font);
+  color: rgba(235, 235, 245, 0.48);
+  font-variant-numeric: tabular-nums;
+  transition: color 140ms var(--ease-out);
+  pointer-events: none;
+}
+
+.bandCol[data-modified] .bandFreq {
+  color: rgba(235, 235, 245, 0.78);
+}
+
+.bandCol:hover .bandFreq,
+.bandCol[data-dragging] .bandFreq {
+  color: #ffffff;
+}
+
+/* ── Footer ──────────────────────────────────────────────────── */
+
+.footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.preampWrap {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex: 1;
+  min-width: 185px;
+}
+
+.preampLabel {
+  font: 500 12px/16px var(--font);
+  color: var(--label-2);
+  white-space: nowrap;
+}
+
+.preampSlider {
+  flex: 1;
+  min-width: 72px;
+}
+
+.preampVal {
+  min-width: 52px;
+  text-align: right;
+  font: 600 11.5px/16px var(--font);
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+  transition: color 140ms var(--ease-out);
+}
+
+.preampVal[data-accent] {
+  color: color-mix(in oklab, var(--accent, #ff375f) 42%, #ffffff);
+}
+
+.autoGainBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 11.5px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  color: rgba(235, 235, 245, 0.72);
+  font: 500 12px/1 var(--font);
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background-color 150ms var(--ease-out),
+    color 150ms var(--ease-out),
+    box-shadow 150ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+
+.autoGainBtn:hover {
+  background: rgba(255, 255, 255, 0.11);
+  color: #ffffff;
+}
+
+.autoGainBtn:active {
+  transform: scale(0.96);
+}
+
+.autoGainBtn[data-on] {
+  background: color-mix(in oklab, var(--accent, #ff375f) 22%, rgba(255, 255, 255, 0.05));
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--accent, #ff375f) 52%, transparent);
+  color: color-mix(in oklab, var(--accent, #ff375f) 32%, #ffffff);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .liveBars[data-playing] .liveBar {
+    animation: none;
+  }
+  .bandFill,
+  .bandThumb {
+    transition-duration: 0ms;
+  }
+}

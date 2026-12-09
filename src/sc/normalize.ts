@@ -21,7 +21,7 @@ export interface ScComment {
   user: { name: string; avatar?: string }
 }
 
-/** SoundCloud's `-large` artwork (100 px) in the three sizes Nocturne shows. */
+/** SoundCloud's `-large` artwork (100 px) in the three sizes Alcyrel shows. */
 export function artwork(url: string | null | undefined): Cover | undefined {
   if (!url) return undefined
   const size = (s: string) => url.replace('-large.', `-${s}.`)
@@ -41,6 +41,7 @@ export function setDrmAvailable(on: boolean) {
 /** Clear HLS (AAC or MP3), or CTR HLS in MP4 where this computer has Widevine/PlayReady; full tracks only. CBC requires FairPlay. */
 export function playableTrack(r: RawScTrack): boolean {
   if (r.streamable === false || r.policy === 'BLOCK' || r.policy === 'SNIP') return false
+  if (r.access) return r.access === 'playable'
   return (r.media?.transcodings ?? []).some((c) => {
     const mime = c.format?.mime_type ?? ''
     if (c.snipped) return false
@@ -51,7 +52,7 @@ export function playableTrack(r: RawScTrack): boolean {
 
 export function normalizeScTrack(r: RawScTrack, liked = false): Track {
   const user = r.user
-  const artist = r.publisher_metadata?.artist?.trim() || user?.username || ''
+  const artist = r.publisher_metadata?.artist?.trim() || user?.username || r.metadata_artist?.trim() || ''
   const ms = (r.full_duration && r.full_duration > 0 ? r.full_duration : r.duration) ?? 0
   return {
     service: 'sc',
@@ -87,7 +88,7 @@ export function normalizeScPlaylist(r: RawScPlaylist): Playlist {
     isOwn: false,
     isFollowed: false,
     canEdit: false,
-    type: r.is_album ? 'album' : 'playlist',
+    type: r.is_album || r.playlist_type === 'album' ? 'album' : 'playlist',
     ownerName: r.user?.username,
     permalink: r.permalink_url,
   }

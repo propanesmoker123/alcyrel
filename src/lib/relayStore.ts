@@ -1,4 +1,4 @@
-import { schnorr } from '@noble/secp256k1'
+import { schnorr, utils } from '@noble/secp256k1'
 import { signedEvent, type EventKeys } from '../together/seal'
 import { loadJSON, saveJSON } from './persist'
 import { serverNow } from './serverTime'
@@ -173,7 +173,7 @@ export async function loadDeviceKeys(): Promise<EventKeys> {
   const saved = await loadJSON<{ secret: string }>('album-keys')
   if (saved && /^[0-9a-f]{64}$/.test(saved.secret)) {
     const secretKey = Uint8Array.from(saved.secret.match(/../g)!, (b) => parseInt(b, 16))
-    return { secretKey, publicKey: schnorr.getPublicKey(secretKey) }
+    if (utils.isValidSecretKey(secretKey)) return { secretKey, publicKey: schnorr.getPublicKey(secretKey) }
   }
   const keys = schnorr.keygen()
   await saveJSON('album-keys', { secret: hex(keys.secretKey) })

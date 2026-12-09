@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bell, Bug, Clock3, Compass, Disc3, Heart, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, Users } from 'lucide-react'
+import { Bell, Bug, Clock3, Compass, Disc3, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Artwork } from '../components/Artwork'
 import { IconButton } from '../components/controls'
@@ -9,6 +9,9 @@ import { useScSession } from '../sc/session'
 import * as spotify from '../spotify/api'
 import { spKeys } from '../spotify/queries'
 import { useSpotifySession } from '../spotify/session'
+import { useSpotifyBrowserAccount } from '../spotify/SpotifyBrowserAccount'
+import * as yt from '../youtube/api'
+import { useYtSession } from '../youtube/session'
 import * as vk from '../vk/api'
 import s from './Sidebar.module.css'
 import appIcon from '../assets/app-icon.png'
@@ -37,14 +40,25 @@ function NavItem({ route, icon, label }: { route: Route; icon: ReactNode; label:
   )
 }
 
-/** The search of the selected service: VK's `search`, SoundCloud's `sc-search`, or Spotify's `spotify-search`. */
+/** The search of the selected service: VK's `search`, SoundCloud's `sc-search`, Spotify's `spotify-search`, or YouTube's `yt-search`. */
 function SearchField() {
   const route = useRouter((r) => r.route)
+  const mine = routeSection(route) === 'mine'
   const { push, replace } = useRouter.getState()
   const service = useService((x) => x.current)
-  const page = service === 'spotify' ? 'spotify-search' : service === 'sc' ? 'sc-search' : 'search'
+  const page =
+    service === 'youtube'
+      ? 'yt-search'
+      : service === 'spotify'
+        ? 'spotify-search'
+        : service === 'sc'
+          ? 'sc-search'
+          : 'search'
   const here = route.name === page
-  const rawRouteQ = route.name === 'search' || route.name === 'sc-search' || route.name === 'spotify-search' ? (route.q ?? '') : ''
+  const rawRouteQ =
+    route.name === 'search' || route.name === 'sc-search' || route.name === 'spotify-search' || route.name === 'yt-search'
+      ? (route.q ?? '')
+      : ''
   const [value, setValue] = useState(rawRouteQ.startsWith('genre:') ? '' : rawRouteQ)
   const ref = useRef<HTMLInputElement>(null)
 
@@ -66,13 +80,24 @@ function SearchField() {
         ref={ref}
         id="global-search"
         className={s.searchInput}
-        placeholder={service === 'spotify' ? 'Поиск в Spotify' : service === 'sc' ? 'Поиск в SoundCloud' : 'Поиск в VK'}
+        placeholder={
+          mine
+            ? 'Поиск музыки'
+            : service === 'youtube'
+              ? 'Поиск в YouTube'
+              : service === 'spotify'
+                ? 'Поиск в Spotify'
+                : service === 'sc'
+                  ? 'Поиск в SoundCloud'
+                  : 'Поиск в VK'
+        }
         value={value}
         spellCheck={false}
         onFocus={() => !here && push({ name: page, q: value })}
         onChange={(e) => update(e.target.value)}
         onKeyDown={(e) => {
           if (e.key === 'Escape') {
+            if (here && (value || rawRouteQ)) replace({ name: page, q: '' })
             setValue('')
             ref.current?.blur()
           }
@@ -141,6 +166,7 @@ function ScPlaylistLinks() {
             className={`${s.item} ${s.playlistItem}`}
             aria-current={active ? 'page' : undefined}
             onClick={() => push({ name: 'sc-playlist', id: p.id, urn: p.urn, title: p.title })}
+            onContextMenu={(e) => showMenu(e, playlistMenuItems(p, undefined))}
           >
             <Artwork src={p.cover} size={24} radius={5} seed={p.title} />
             <span className={`${s.itemLabel} truncate`}>{p.title}</span>
@@ -179,10 +205,11 @@ function VkNav() {
 }
 
 function ScNav() {
+  const browser = useScSession((x) => x.browser)
   return (
     <>
       <div className={s.group}>
-        <NavItem route={{ name: 'sc-home' }} icon={<Home {...ic} />} label="Для вас" />
+        <NavItem route={{ name: 'sc-home' }} icon={<Home {...ic} />} label={browser ? 'Недавнее' : 'Для вас'} />
         <NavItem route={{ name: 'sc-stream' }} icon={<Rss {...ic} />} label="Лента" />
       </div>
       <div className={s.group}>
@@ -199,7 +226,7 @@ function ScNav() {
   )
 }
 
-/** «Моё»: Nocturne's own albums and what was heard, whichever service it came from. */
+/** «Моё»: Alcyrel's own albums and what was heard, whichever service it came from. */
 function MineNav() {
   const route = useRouter((r) => r.route)
   const push = useRouter((r) => r.push)
@@ -209,8 +236,8 @@ function MineNav() {
   return (
     <>
       <div className={s.group}>
-        <NavItem route={{ name: 'albums' }} icon={<Disc3 {...ic} />} label="Альбомы" />
         <NavItem route={{ name: 'recent' }} icon={<Clock3 {...ic} />} label="Недавние" />
+        <NavItem route={{ name: 'albums' }} icon={<Disc3 {...ic} />} label="Альбомы" />
       </div>
       <div className={s.group}>
         <div className={s.groupHead}>Мои альбомы</div>
@@ -238,7 +265,7 @@ function UpdateCard() {
   return (
     <div className={s.update}>
       <div className={s.updateText}>
-        <div className={s.updateTitle}>Nocturne {version}</div>
+        <div className={s.updateTitle}>Alcyrel {version}</div>
         {phase === 'downloading' ? (
           <div className={s.updateSub}>Загружаем… {Math.round(progress * 100)}%</div>
         ) : notes?.trim() ? (
@@ -267,33 +294,70 @@ export function Sidebar() {
   const scPhase = useScSession((x) => x.phase)
   const spUser = useSpotifySession((x) => x.user)
   const spPhase = useSpotifySession((x) => x.phase)
+  const spBrowserUser = useSpotifyBrowserAccount((x) => x.status?.user)
+  const ytUser = useYtSession((x) => x.user)
+  const ytPhase = useYtSession((x) => x.phase)
   const push = useRouter((r) => r.push)
+  const onSettings = useRouter((r) => r.route.name === 'settings')
   const service = useService((x) => x.current)
   const mine = useRouter((r) => routeSection(r.route) === 'mine')
   const feedbackOpen = useSheet((x) => x.sheet?.kind === 'feedback')
   const notificationsOpen = useSheet((x) => x.sheet?.kind === 'notifications')
   const unreadCount = useNotifications((n) => unreadNotificationCount(n.items, n.seenIds))
   // the account of the service picked on the rail
-  const user = accountFor(service, vkUser, scUser, spUser)
+  const svcName = serviceInfo(service).name
+  const user = accountFor(service, vkUser, scUser, spUser ?? spBrowserUser, ytUser)
+  const signedIn =
+    (service === 'vk' && vkPhase === 'ready') ||
+    (service === 'sc' && scPhase === 'signed-in') ||
+    (service === 'spotify' && (spPhase === 'signed-in' || Boolean(spBrowserUser))) ||
+    (service === 'youtube' && ytPhase === 'signed-in')
   const signedOut =
     (service === 'vk' && vkPhase === 'none') ||
     (service === 'sc' && scPhase === 'signed-out') ||
-    (service === 'spotify' && spPhase === 'signed-out')
+    (service === 'spotify' && spPhase === 'signed-out' && !spBrowserUser) ||
+    (service === 'youtube' && ytPhase === 'signed-out')
+  const footerTitle = mine ? 'Alcyrel' : signedIn && user?.name ? user.name : svcName
+  const footerSub = mine ? 'Недавние и альбомы' : signedIn ? svcName : signedOut ? 'Войти в аккаунт' : 'Проверка входа…'
   return (
     <nav className={s.sidebar} aria-label="Разделы">
       <div className={s.brand} data-tauri-drag-region>
         {mine ? <img src={appIcon} alt="" /> : <ServiceLogo id={service} size={22} tone="dark" />}
-        {mine ? 'Моё' : serviceInfo(service).name}
+        {mine ? 'Alcyrel' : svcName}
       </div>
       <SearchField />
-      <div className={s.scroll}>{mine ? <MineNav /> : service === 'spotify' ? <SpotifyNav /> : service === 'sc' ? <ScNav /> : <VkNav />}</div>
+      <div className={s.scroll}>
+        {mine ? (
+          <MineNav />
+        ) : service === 'youtube' ? (
+          <YtNav />
+        ) : service === 'spotify' ? (
+          <SpotifyNav />
+        ) : service === 'sc' ? (
+          <ScNav />
+        ) : (
+          <VkNav />
+        )}
+      </div>
       <UpdateCard />
       <div className={s.footer}>
-        <button type="button" className={s.user} onClick={() => push({ name: 'settings' })}>
-          {user?.photo ? <img className={s.avatar} src={user.photo} alt="" referrerPolicy="no-referrer" /> : <span className={s.avatar} />}
-          <span style={{ minWidth: 0 }}>
-            <div className={`${s.userName} truncate`}>{user?.name ?? (signedOut ? 'Не выполнен вход' : 'Загрузка…')}</div>
-            <div className={s.userSub}>Настройки</div>
+        <button type="button" className={s.user} data-active={onSettings || undefined} onClick={() => push({ name: 'settings' })}>
+          {mine ? (
+            <img className={s.avatarApp} src={appIcon} alt="" />
+          ) : signedIn && user?.photo ? (
+            <img className={s.avatar} src={user.photo} alt="" referrerPolicy="no-referrer" />
+          ) : signedIn ? (
+            <span className={s.avatarFallback} aria-hidden="true">
+              <UserRound size={15} strokeWidth={2} />
+            </span>
+          ) : (
+            <span className={s.avatarLogo} aria-hidden="true">
+              <ServiceLogo id={service} size={30} tone="dark" shape="circle" />
+            </span>
+          )}
+          <span className={s.userMeta}>
+            <div className={`${s.userName} truncate`}>{footerTitle}</div>
+            <div className={`${s.userSub} truncate`} data-action={(!mine && signedOut) || undefined}>{footerSub}</div>
           </span>
         </button>
         <div className={s.footerActions}>
@@ -318,7 +382,7 @@ export function Sidebar() {
           >
             <Bug size={16} strokeWidth={2} />
           </IconButton>
-          <IconButton size={28} label="Настройки" onClick={() => push({ name: 'settings' })}>
+          <IconButton size={28} active={onSettings} label="Настройки" onClick={() => push({ name: 'settings' })}>
             <Settings size={16} strokeWidth={2} />
           </IconButton>
         </div>
@@ -405,6 +469,97 @@ function SpotifyNav() {
       <div className={s.group}>
         <div className={s.groupHead}>Мои плейлисты</div>
         <SpotifyPlaylistLinks />
+      </div>
+    </>
+  )
+}
+
+function YtPlaylistLinks() {
+  const route = useRouter((r) => r.route)
+  const push = useRouter((r) => r.push)
+  const phase = useYtSession((x) => x.phase)
+  const user = useYtSession((x) => x.user)
+  const q = useQuery({
+    queryKey: ['yt-section', 'playlists', true, user?.channelId ?? ''],
+    queryFn: () => yt.getSection('playlists'),
+    enabled: phase === 'signed-in',
+    staleTime: 2 * 60_000,
+  })
+  if (phase !== 'signed-in') return null
+  if (q.isLoading) return <div className={s.hint}>Загружаем…</div>
+  if (q.isError) return <div className={s.hint}>Плейлисты не загрузились</div>
+  const items = q.data?.playlists ?? []
+  if (!items.length) return <div className={s.hint}>Плейлистов пока нет</div>
+  return (
+    <>
+      {items.map((p) => {
+        const active = route.name === 'yt-playlist' && route.id === p.youtubeId
+        return (
+          <button
+            key={p.youtubeId ?? p.id}
+            type="button"
+            className={`${s.item} ${s.playlistItem}`}
+            aria-current={active ? 'page' : undefined}
+            onClick={() => p.youtubeId && push({ name: 'yt-playlist', id: p.youtubeId, title: p.title })}
+          >
+            <Artwork src={p.cover} size={24} radius={5} seed={p.title} />
+            <span className={`${s.itemLabel} truncate`}>{p.title}</span>
+          </button>
+        )
+      })}
+    </>
+  )
+}
+
+function YtNav() {
+  const route = useRouter((r) => r.route)
+  const push = useRouter((r) => r.push)
+  const youActive = (tab: 'channel' | 'history' | 'playlists' | 'watch-later' | 'liked' | 'your-videos') =>
+    route.name === 'yt-you' && route.tab === tab ? 'page' : undefined
+
+  return (
+    <>
+      <div className={s.group}>
+        <button
+          type="button"
+          className={s.item}
+          aria-current={route.name === 'yt-home' ? 'page' : undefined}
+          onClick={() => push({ name: 'yt-home' })}
+        >
+          <span className={s.itemIcon}><Home {...ic} /></span>
+          <span className={`${s.itemLabel} truncate`}>Главная</span>
+        </button>
+      </div>
+      <div className={s.group}>
+        <div className={s.groupHead}>Вы</div>
+        <button type="button" className={s.item} aria-current={youActive('channel')} onClick={() => push({ name: 'yt-you', tab: 'channel' })}>
+          <span className={s.itemIcon}><UserRound {...ic} /></span>
+          <span className={`${s.itemLabel} truncate`}>Мой канал</span>
+        </button>
+        <button type="button" className={s.item} aria-current={youActive('history')} onClick={() => push({ name: 'yt-you', tab: 'history' })}>
+          <span className={s.itemIcon}><History {...ic} /></span>
+          <span className={`${s.itemLabel} truncate`}>История</span>
+        </button>
+        <button type="button" className={s.item} aria-current={youActive('playlists')} onClick={() => push({ name: 'yt-you', tab: 'playlists' })}>
+          <span className={s.itemIcon}><ListMusic {...ic} /></span>
+          <span className={`${s.itemLabel} truncate`}>Плейлисты</span>
+        </button>
+        <button type="button" className={s.item} aria-current={youActive('watch-later')} onClick={() => push({ name: 'yt-you', tab: 'watch-later' })}>
+          <span className={s.itemIcon}><Clock3 {...ic} /></span>
+          <span className={`${s.itemLabel} truncate`}>Смотреть позже</span>
+        </button>
+        <button type="button" className={s.item} aria-current={youActive('liked')} onClick={() => push({ name: 'yt-you', tab: 'liked' })}>
+          <span className={s.itemIcon}><ThumbsUp {...ic} /></span>
+          <span className={`${s.itemLabel} truncate`}>Понравившиеся</span>
+        </button>
+        <button type="button" className={s.item} aria-current={youActive('your-videos')} onClick={() => push({ name: 'yt-you', tab: 'your-videos' })}>
+          <span className={s.itemIcon}><Film {...ic} /></span>
+          <span className={`${s.itemLabel} truncate`}>Ваши видео</span>
+        </button>
+      </div>
+      <div className={s.group}>
+        <div className={s.groupHead}>Мои плейлисты</div>
+        <YtPlaylistLinks />
       </div>
     </>
   )

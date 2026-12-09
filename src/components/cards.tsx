@@ -7,7 +7,6 @@ import { openTrackMenu, playlistMenuItems } from '../app/trackActions'
 import { useUi } from '../app/ui'
 import { isAlgorithmicVkPlaylist, needsDerivedPlaylistCovers, pickRealTrackCovers } from '../lib/covers'
 import { formatPlays, formatPlaysShort, formatTime, pluralRu } from '../lib/format'
-import { useSettings, type WallpaperConfig } from '../lib/settings'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { upcoming } from '../player/queue'
 import { usePlayer } from '../player/store'
@@ -24,7 +23,7 @@ import { EqualizerBars, Spinner } from './controls'
 import { EdgeArrows, useHorizontalScroll } from './HScroll'
 import { IconForward, IconMore, IconPause, IconPlay } from './Icons'
 import s from './cards.module.css'
-import { PRESETS } from './Wallpaper'
+import { useWallpaperMeshColors } from './Wallpaper'
 
 /** `onOpen` turns the title into a link to the full list, marked with a chevron. */
 export function Section({
@@ -428,32 +427,21 @@ export function CardsSkeleton({ count = 6 }: { count?: number }) {
   )
 }
 
-/** The mix card glows in the wallpaper's colours: the playing cover under a dynamic wallpaper,
- *  a preset's own colours, or plain glass over a picture or video of your own. */
-function mixAura(w: WallpaperConfig, cover: string | undefined): { kind: 'cover'; src: string } | { kind: 'colors'; colors: [string, string, string] } | { kind: 'glass' } {
-  if (w.kind === 'dynamic') return cover ? { kind: 'cover', src: cover } : { kind: 'colors', colors: PRESETS.dusk.colors }
-  if (w.kind === 'preset') return { kind: 'colors', colors: PRESETS[w.preset].colors }
-  return { kind: 'glass' }
-}
-
 export function MixHero({
   title,
   covers = [],
-  service = 'vk',
 }: {
   title: string
   covers?: string[]
-  service?: 'vk' | 'spotify'
 }) {
   const source = usePlayer((p) => p.source)
   const isPlaying = usePlayer((p) => p.isPlaying)
   const current = usePlayer((p) => p.current)
   const queue = usePlayer((p) => p.queue)
   const [busy, setBusy] = useState(false)
-  const wallpaper = useSettings((x) => x.wallpaper)
   const visible = useWindowVisibility((x) => x.visible)
   const nowPlaying = useUi((u) => u.nowPlaying)
-  const playingMix = source?.kind === 'mix' && (source.service ?? 'vk') === service
+  const playingMix = source?.kind === 'mix' && (source.service ?? 'vk') === 'vk'
   const live = playingMix && current ? current : null
   // Front card first: only real track covers from what plays now / comes next, topped up from the catalog.
   const stack: string[] = []
@@ -465,27 +453,29 @@ export function MixHero({
     if (stack.length >= 3) break
     if (typeof c === 'string' && c.length > 0 && !stack.includes(c)) stack.push(c)
   }
-  const aura = mixAura(wallpaper, stack[0] ?? current?.cover?.m)
+  const aura = useWallpaperMeshColors(stack[0])
   return (
     <section
       className={s.mix}
       aria-label={title.replace(/^Слушать\s+/i, '')}
-      data-service={service}
       data-live={(playingMix && isPlaying) || undefined}
       data-paused={!visible || nowPlaying || undefined}
       data-aura={aura.kind}
-      style={aura.kind === 'colors' ? ({ ['--aura-1' as string]: aura.colors[0], ['--aura-2' as string]: aura.colors[1], ['--aura-3' as string]: aura.colors[2] } as CSSProperties) : undefined}
+      style={
+        aura.kind === 'colors'
+          ? ({
+              ['--aura-1' as string]: aura.colors[0],
+              ['--aura-2' as string]: aura.colors[1],
+              ['--aura-3' as string]: aura.colors[2],
+              ['--aura-4' as string]: aura.colors[3],
+            } as CSSProperties)
+          : undefined
+      }
     >
       <div className={s.mixAura} aria-hidden="true">
-        {aura.kind === 'cover' ? (
-          <img className={s.mixAuraCover} src={aura.src} alt="" referrerPolicy="no-referrer" />
-        ) : (
-          <>
-            <i />
-            <i />
-            <i />
-          </>
-        )}
+        <i />
+        <i />
+        <i />
       </div>
       <div className={s.mixBody}>
         <h2 className={s.mixTitle}>{title.replace(/^Слушать\s+/i, '')}</h2>
@@ -501,7 +491,7 @@ export function MixHero({
               if (busy) return
               setBusy(true)
               try {
-                await usePlayer.getState().playMix(service)
+                await usePlayer.getState().playMix()
               } finally {
                 setBusy(false)
               }

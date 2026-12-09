@@ -126,7 +126,7 @@ pub fn init(app: &AppHandle) {
     let webview = tauri::webview_version().unwrap_or_else(|_| "?".into());
     write(
         "app",
-        &format!("Nocturne {} started ({} {}, WebView2 {webview})", app.package_info().version, std::env::consts::OS, std::env::consts::ARCH),
+        &format!("Alcyrel {} started ({} {}, WebView2 {webview})", app.package_info().version, std::env::consts::OS, std::env::consts::ARCH),
     );
 }
 

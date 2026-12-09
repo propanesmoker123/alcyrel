@@ -1,7 +1,7 @@
 import type { ServiceId, Track } from '../vk/models'
 
 /**
- * A Nocturne album as a replicated document: entries with fractional positions and removal
+ * A Alcyrel album as a replicated document: entries with fractional positions and removal
  * markers, each field last-writer-wins. Any two copies merge to the same result in any order, so
  * edits made at the same time on different devices (or by different people) are all kept.
  */

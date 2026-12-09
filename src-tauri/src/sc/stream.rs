@@ -102,6 +102,10 @@ fn source_from_reply(answer: &Value, protected: bool, app_id: &str, waveform: Op
 /// Never journaled.
 #[tauri::command]
 pub async fn sc_stream(app: AppHandle, track_id: u64) -> Result<PlaybackSource, ScError> {
+    if let Some((_, generation)) = app.state::<ScState>().browser_grant() {
+        let url = super::public_api::stream(&app, track_id, generation).await?;
+        return Ok(PlaybackSource { url, drm: None, waveform_url: None });
+    }
     let list = request(&app, "GET", &format!("/tracks?ids={track_id}")).await?;
     let track = list.as_array().and_then(|a| a.first()).ok_or_else(|| invalid("no such track"))?;
     let pick = pick_transcoding(track).ok_or_else(|| invalid("no stream"))?;

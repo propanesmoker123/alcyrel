@@ -6,6 +6,7 @@ import type { Cover, Lyrics, Playlist, Track } from '../vk/models'
 import { writeSpotifyQuerySnapshot } from './cache'
 import { parseSpotifyLink } from './links'
 import { spKeys } from './queries'
+import { isSpotifySignedOut } from './status'
 
 export interface SpotifyUser {
   id: string
@@ -330,12 +331,12 @@ export function normalizeSpotifyUser(raw: unknown): SpotifyUser | null {
 }
 
 async function callSpotify<T>(request: Record<string, unknown>): Promise<T> {
-  if (!isTauri()) throw new Error('Spotify доступен в настольном приложении Nocturne')
+  if (!isTauri()) throw new Error('Spotify доступен в настольном приложении Alcyrel')
   return invoke<T>('spotify_status', { request })
 }
 
-export async function getMe(): Promise<SpotifyUser | null> {
-  const data = await callSpotify< unknown>({ kind: 'api', method: 'GET', path: '/me' })
+export async function getMe(fresh = false): Promise<SpotifyUser | null> {
+  const data = await callSpotify<unknown>({ kind: 'api', method: 'GET', path: fresh ? '/me?fresh=1' : '/me' })
   return normalizeSpotifyUser(data)
 }
 
@@ -345,9 +346,11 @@ export async function getLikes(offset = 0, limit = 50): Promise<{ items: Track[]
     method: 'GET',
     path: `/me/tracks?limit=${limit}&offset=${offset}&market=from_token`,
   })
-  const items = (data?.items ?? []).map((entry) => normalizeSpotifyTrack(entry?.track, true)).filter((t): t is Track => t !== null)
-  const total = Number(data?.total) || items.length
-  const nextOffset = offset + items.length < total && items.length > 0 ? offset + items.length : undefined
+  const rawItems = Array.isArray(data?.items) ? data.items : []
+  const items = rawItems.map((entry) => normalizeSpotifyTrack(entry?.track, true)).filter((t): t is Track => t !== null)
+  const total = Number(data?.total) || rawItems.length
+  const end = offset + rawItems.length
+  const nextOffset = rawItems.length && end < total ? end : undefined
   const out = { items, total, nextOffset }
   if (offset === 0 && items.length > 0) {
     writeSpotifyQuerySnapshot(spKeys.likes(), out, { infinite: true })
@@ -410,9 +413,7 @@ export interface SpotifyHomeData {
   greeting?: string
   sections?: SpotifyHomeSection[]
   spotlights?: SpotifySpotlightItem[]
-  topTracks: Track[]
   recentTracks: Track[]
-  topArtists: SpotifyUser[]
   playlists: Playlist[]
 }
 
@@ -441,7 +442,7 @@ export function normalizeHomeSectionHeading(rawTitle: string, rawSubtitle?: stri
 
 function isPersonalizedShelf(title: string, subtitle?: string): boolean {
   const combined = subtitle ? `${subtitle} ${title}` : title
-  return /[а-яё]/i.test(combined) || /made for|recommended|top mixes|best of|favorite/i.test(combined)
+  return /made for|recommended|top mixes|для (?:тебя|вас)|ваши миксы/i.test(combined)
 }
 
 function mergeIntoSectionMap(byTitle: Map<string, SpotifyHomeSection>, sec: SpotifyHomeSection, title: string, subtitle?: string) {
@@ -615,7 +616,7 @@ export function organizeHomeSections(raw: SpotifyHomeSection[]): SpotifyHomeSect
 }
 
 export async function getHome(): Promise<SpotifyHomeData> {
-  const [homeRes, topT, rec, topA, pls] = await Promise.allSettled([
+  const [homeRes, rec, pls] = await Promise.allSettled([
     callSpotify<{
       greeting?: string
       sections?: Array<{
@@ -626,22 +627,18 @@ export async function getHome(): Promise<SpotifyHomeData> {
         items?: Array<{ typename?: string; data?: unknown }>
       }>
     }>({ kind: 'api', method: 'GET', path: '/home' }),
-    callSpotify<{ items?: unknown[] }>({ kind: 'api', method: 'GET', path: '/me/top/tracks?limit=20&time_range=medium_term' }),
     callSpotify<{ items?: { track?: unknown }[] }>({ kind: 'api', method: 'GET', path: '/me/player/recently-played?limit=24' }),
-    callSpotify<{ items?: unknown[] }>({ kind: 'api', method: 'GET', path: '/me/top/artists?limit=15&time_range=medium_term' }),
     getMyPlaylists(),
   ])
 
-  const results = [homeRes, topT, rec, topA, pls]
+  const results = [homeRes, rec, pls]
+  for (const result of results) {
+    if (result.status === 'rejected' && isSpotifySignedOut(result.reason)) throw result.reason
+  }
   const firstRejection = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
   if (results.every((r) => r.status === 'rejected') && firstRejection) {
     throw firstRejection.reason
   }
-
-  let topTracks =
-    topT.status === 'fulfilled'
-      ? (topT.value?.items ?? []).map((t) => normalizeSpotifyTrack(t)).filter((t): t is Track => t !== null)
-      : []
 
   const seenRecent = new Set<string>()
   const recentTracks = (rec.status === 'fulfilled' ? rec.value?.items ?? [] : [])
@@ -651,11 +648,6 @@ export async function getHome(): Promise<SpotifyHomeData> {
       seenRecent.add(t.key)
       return true
     })
-
-  const topArtists =
-    topA.status === 'fulfilled'
-      ? (topA.value?.items ?? []).map(normalizeSpotifyUser).filter((u): u is SpotifyUser => u !== null)
-      : []
 
   const finalPlaylists = pls.status === 'fulfilled' ? pls.value : []
 
@@ -702,26 +694,18 @@ export async function getHome(): Promise<SpotifyHomeData> {
     }
   }
 
-  if (!topTracks.length) {
-    const likes = await getLikes(0, 20).catch(() => ({ items: [] as Track[] }))
-    if (likes.items.length) topTracks = likes.items
-  }
-
   const organized = organizeHomeFeed(rawSections)
 
   const homeData: SpotifyHomeData = {
     greeting: homeRes.status === 'fulfilled' ? homeRes.value?.greeting : undefined,
     sections: organized.sections,
     spotlights: organized.spotlights,
-    topTracks,
     recentTracks,
-    topArtists,
     playlists: finalPlaylists,
   }
   if (
     homeData.sections?.length ||
     homeData.spotlights?.length ||
-    homeData.topTracks.length ||
     homeData.recentTracks.length ||
     homeData.playlists.length
   ) {
@@ -1074,28 +1058,6 @@ export async function getTrackRadio(seedUri: string): Promise<Track[]> {
       seen.add(t.key)
       return true
     })
-}
-
-export async function getSpotifyMix(): Promise<Track[]> {
-  const likes = await getLikes(0, 12).catch(() => ({ items: [] as Track[] }))
-  const pool = likes.items.filter((t) => !!t.spotifyId)
-  const seed = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null
-  let radio: Track[] = []
-  if (seed?.spotifyId) {
-    radio = await getTrackRadio(`spotify:track:${seed.spotifyId}`).catch(() => [])
-  } else {
-    const res = await callSpotify<{ tracks?: unknown[] }>({ kind: 'api', method: 'GET', path: '/radio' }).catch(() => ({ tracks: [] }))
-    radio = (res?.tracks ?? []).map((t) => normalizeSpotifyTrack(t)).filter((t): t is Track => t !== null)
-  }
-  const seen = new Set<string>()
-  const merged: Track[] = []
-  for (const t of [...radio, ...pool]) {
-    if (!seen.has(t.key)) {
-      seen.add(t.key)
-      merged.push(t)
-    }
-  }
-  return merged
 }
 
 export async function getSpotifyLyrics(trackId: string, coverUrl?: string): Promise<Lyrics | null> {

@@ -5,6 +5,8 @@ pub mod auth;
 pub mod client_id;
 mod idle;
 pub mod login;
+pub(crate) mod oauth;
+mod public_api;
 pub mod store;
 pub mod stream;
 pub mod web;
@@ -25,6 +27,10 @@ use client_id::{fallback, load_saved, save_saved, Ids, Saved, SAVED_FILE};
 pub const EV_STATUS: &str = "sc:status";
 /// A sign-in that did not end with a key: `{ message, cancelled }`.
 pub const EV_LOGIN_FAILED: &str = "sc:login-failed";
+/// The system browser returned a code or cookie batch for the active sign-in attempt.
+pub(super) const EV_BROWSER_RETURNED: &str = "sc:browser-returned";
+/// Guidance shown while the in-app SoundCloud sign-in window stays open (`{ message }`).
+pub(super) const EV_LOGIN_GUIDANCE: &str = "sc:login-guidance";
 
 /// Journal entry for SoundCloud. Never pass keys, codes, `state`, queries or stream links.
 macro_rules! trace {
@@ -81,18 +87,28 @@ pub struct ScUser {
 pub struct ScStatus {
     pub state: ScPhase,
     pub user: Option<ScUser>,
+    pub browser: bool,
+    pub browser_available: bool,
 }
+
+const IDS_VERIFY_TTL: Duration = Duration::from_secs(1800);
 
 struct ScInner {
     token: Option<String>,
+    browser_grant: Option<oauth::Grant>,
+    browser_restoring: bool,
     user: Option<ScUser>,
     phase: ScPhase,
     generation: u64,
+    /// Incremented on sign-out and interactive sign-in (account switch), NOT on silent token refresh.
+    session_generation: u64,
 }
 
 pub struct ScState {
     inner: Mutex<ScInner>,
+    browser: oauth::BrowserSession,
     ids: RwLock<Ids>,
+    ids_verified_at: Mutex<Option<Instant>>,
     device_id: RwLock<String>,
     saved_path: Mutex<Option<PathBuf>>,
     /// The sign-in attempt under way, if any.
@@ -106,11 +122,16 @@ impl ScState {
         Self {
             inner: Mutex::new(ScInner {
                 token: None,
+                browser_grant: None,
+                browser_restoring: false,
                 user: None,
                 phase: ScPhase::SignedOut,
                 generation: 0,
+                session_generation: 0,
             }),
+            browser: oauth::BrowserSession::new(),
             ids: RwLock::new(fallback()),
+            ids_verified_at: Mutex::new(None),
             device_id: RwLock::new(String::new()),
             saved_path: Mutex::new(None),
             pending: Mutex::new(None),
@@ -135,9 +156,15 @@ impl ScState {
         (g.token.clone(), g.generation)
     }
 
+    pub(crate) fn session_generation(&self) -> u64 {
+        self.lock_inner().session_generation
+    }
+
     pub fn set_token(&self, t: Option<String>) {
         let mut g = self.lock_inner();
         g.generation = g.generation.wrapping_add(1);
+        g.browser_grant = None;
+        g.browser_restoring = false;
         g.user = None;
         if t.is_some() {
             g.token = t;
@@ -145,6 +172,7 @@ impl ScState {
         } else {
             g.token = None;
             g.phase = ScPhase::SignedOut;
+            g.session_generation = g.session_generation.wrapping_add(1);
         }
     }
 
@@ -159,14 +187,20 @@ impl ScState {
     }
 
     /// Commits a freshly exchanged token + profile atomically only if `generation` is unchanged.
-    /// Returns the new generation on success.
-    pub(crate) fn commit_signed_in_if_gen(&self, expected_gen: u64, token: String, user: Option<ScUser>) -> Option<u64> {
+    /// `new_session` is `true` for interactive logins (which may switch accounts) and `false` for
+    /// silent token refreshes of the same session. Returns the new generation on success.
+    pub(crate) fn commit_signed_in_if_gen(&self, expected_gen: u64, token: String, user: Option<ScUser>, new_session: bool) -> Option<u64> {
         let mut g = self.lock_inner();
         if g.generation != expected_gen {
             return None;
         }
         g.generation = g.generation.wrapping_add(1);
+        if new_session {
+            g.session_generation = g.session_generation.wrapping_add(1);
+        }
         g.token = Some(token);
+        g.browser_grant = None;
+        g.browser_restoring = false;
         g.user = user;
         g.phase = ScPhase::SignedIn;
         Some(g.generation)
@@ -183,13 +217,31 @@ impl ScState {
         true
     }
 
+    /// Commits a profile read after a 401 recovery (which may have renewed the token and bumped
+    /// `generation`), as long as no sign-out or interactive account switch happened since `expected_session_gen`.
+    pub(crate) fn set_signed_in_if_same_session(&self, expected_session_gen: u64, user: Option<ScUser>) -> bool {
+        let mut g = self.lock_inner();
+        if g.session_generation != expected_session_gen || g.token.is_none() {
+            return false;
+        }
+        if user.is_some() {
+            g.user = user;
+        }
+        g.phase = ScPhase::SignedIn;
+        true
+    }
+
     pub fn set_signed_out(&self) {
         let mut g = self.lock_inner();
         g.token = None;
+        g.browser_grant = None;
+        g.browser_restoring = false;
         g.user = None;
         g.phase = ScPhase::SignedOut;
         g.generation = g.generation.wrapping_add(1);
+        g.session_generation = g.session_generation.wrapping_add(1);
         drop(g);
+        self.invalidate_ids_verified();
         REPAIR_WAKE.notify_one();
     }
 
@@ -201,7 +253,9 @@ impl ScState {
             g.user = None;
             g.phase = ScPhase::SignedOut;
             g.generation = g.generation.wrapping_add(1);
+            g.session_generation = g.session_generation.wrapping_add(1);
             drop(g);
+            self.invalidate_ids_verified();
             REPAIR_WAKE.notify_one();
             true
         } else {
@@ -220,7 +274,44 @@ impl ScState {
 
     pub fn status(&self) -> ScStatus {
         let g = self.lock_inner();
-        ScStatus { state: g.phase, user: g.user.clone() }
+        ScStatus {
+            state: g.phase,
+            user: g.user.clone(),
+            browser: g.browser_grant.is_some(),
+            browser_available: self.browser.is_available(),
+        }
+    }
+
+    fn begin_browser_restore(&self) -> u64 {
+        let mut g = self.lock_inner();
+        g.generation = g.generation.wrapping_add(1);
+        g.browser_restoring = true;
+        g.phase = ScPhase::Checking;
+        g.generation
+    }
+
+    fn browser_restoring(&self) -> bool {
+        self.lock_inner().browser_restoring
+    }
+
+    fn browser_grant(&self) -> Option<(oauth::Grant, u64)> {
+        let g = self.lock_inner();
+        Some((g.browser_grant.clone()?, g.session_generation))
+    }
+
+    fn commit_browser(&self, grant: oauth::Grant, user: ScUser) {
+        let mut g = self.lock_inner();
+        g.generation = g.generation.wrapping_add(1);
+        g.session_generation = g.session_generation.wrapping_add(1);
+        g.token = None;
+        g.browser_grant = Some(grant);
+        g.browser_restoring = false;
+        g.user = Some(user);
+        g.phase = ScPhase::SignedIn;
+    }
+
+    fn renew_browser(&self, grant: oauth::Grant) {
+        self.lock_inner().browser_grant = Some(grant);
     }
 
     pub fn ids(&self) -> Ids {
@@ -232,7 +323,32 @@ impl ScState {
         if let Ok(mut g) = self.ids.write() {
             *g = ids;
         }
+        self.mark_ids_verified();
         self.save();
+    }
+
+    pub(crate) fn ids_verified(&self) -> bool {
+        self.ids_verified_at(Instant::now())
+    }
+
+    fn ids_verified_at(&self, now: Instant) -> bool {
+        self.ids_verified_at
+            .lock()
+            .ok()
+            .and_then(|g| *g)
+            .is_some_and(|at| now.saturating_duration_since(at) < IDS_VERIFY_TTL)
+    }
+
+    pub(crate) fn mark_ids_verified(&self) {
+        if let Ok(mut g) = self.ids_verified_at.lock() {
+            *g = Some(Instant::now());
+        }
+    }
+
+    pub(crate) fn invalidate_ids_verified(&self) {
+        if let Ok(mut g) = self.ids_verified_at.lock() {
+            *g = None;
+        }
     }
 
     pub fn device_id(&self) -> String {
@@ -275,6 +391,9 @@ pub fn init(app: &AppHandle) {
     }
     if fresh_device {
         st.save();
+    }
+    if oauth::restore(app) {
+        return;
     }
     match store::load_token() {
         Some(t) => {
@@ -396,13 +515,17 @@ pub(crate) fn repair_profile(app: &AppHandle) {
 async fn check_key(app: &AppHandle) {
     let st = app.state::<ScState>();
     let (Some(token), gen0) = st.token_and_generation() else { return };
+    let session_gen = st.session_generation();
     let first = api::me_with(&app.state::<crate::http::Http>(), &st.ids(), &token).await;
     let committed = match first {
-        Ok(user) => st.set_signed_in_if_gen(gen0, Some(user)),
+        Ok(user) => {
+            st.mark_ids_verified();
+            st.set_signed_in_if_gen(gen0, Some(user))
+        }
         Err(api::ScError::Http { status: 401 }) => match api::request(app, "GET", "/me").await {
-            Ok(v) => st.set_signed_in_if_gen(gen0, api::user_from_me(&v)),
+            Ok(v) => st.set_signed_in_if_same_session(session_gen, api::user_from_me(&v)),
             Err(api::ScError::SignedOut) => false,
-            Err(_) => st.set_signed_in_if_gen(gen0, None),
+            Err(_) => st.set_signed_in_if_same_session(session_gen, None),
         },
         Err(_) => st.set_signed_in_if_gen(gen0, None),
     };
@@ -482,7 +605,10 @@ mod tests {
         st.set_token(Some("k".to_string()));
         st.set_signed_in(Some(user()));
         let v = serde_json::to_value(st.status()).unwrap();
-        assert_eq!(v, serde_json::json!({ "state": "signed-in", "user": { "id": 1, "name": "a", "avatar": null, "permalink": null } }));
+        assert_eq!(v, serde_json::json!({
+            "state": "signed-in", "user": { "id": 1, "name": "a", "avatar": null, "permalink": null },
+            "browser": false, "browserAvailable": st.browser.is_available(),
+        }));
     }
 
     #[test]
@@ -497,13 +623,13 @@ mod tests {
         let gen0 = st.generation();
         st.set_signed_out();
         assert_ne!(st.generation(), gen0);
-        assert_eq!(st.commit_signed_in_if_gen(gen0, "k1".to_string(), Some(user())), None);
+        assert_eq!(st.commit_signed_in_if_gen(gen0, "k1".to_string(), Some(user()), true), None);
         assert_eq!(st.status().state, ScPhase::SignedOut);
         assert_eq!(st.token(), None);
 
         // With current generation, commit succeeds atomically and advances generation.
         let gen1 = st.generation();
-        let gen2 = st.commit_signed_in_if_gen(gen1, "k2".to_string(), None).unwrap();
+        let gen2 = st.commit_signed_in_if_gen(gen1, "k2".to_string(), None, true).unwrap();
         assert_ne!(gen2, gen1);
         assert_eq!(st.status().state, ScPhase::SignedIn);
         assert_eq!(st.token().as_deref(), Some("k2"));
@@ -555,5 +681,51 @@ mod tests {
         let res = tokio::time::timeout(Duration::from_secs(2), handle).await;
         assert!(res.is_ok(), "repair loop must wake immediately instead of sleeping 60s");
         assert_eq!(res.unwrap().unwrap(), None);
+    }
+
+    #[test]
+    fn same_session_profile_commit_survives_silent_refresh_but_blocks_signout_and_account_switch() {
+        let st = ScState::new();
+        st.set_token(Some("old_tok".to_string()));
+        let gen0 = st.generation();
+        let sess0 = st.session_generation();
+
+        // Silent refresh replaces token without profile and advances generation, NOT session_generation.
+        let gen1 = st.commit_signed_in_if_gen(gen0, "new_tok".to_string(), None, false).unwrap();
+        assert_ne!(gen1, gen0);
+        assert_eq!(st.session_generation(), sess0);
+
+        // Stale set_signed_in_if_gen(gen0, ...) would fail, but same-session commit succeeds.
+        assert!(!st.set_signed_in_if_gen(gen0, Some(user())));
+        assert!(st.set_signed_in_if_same_session(sess0, Some(user())));
+        assert_eq!(st.status().state, ScPhase::SignedIn);
+        assert_eq!(st.status().user, Some(user()));
+
+        // Interactive login (account switch without explicit sign-out) bumps session_generation
+        // so an in-flight check_key from sess0 cannot overwrite the newly signed-in account.
+        let other = ScUser { id: 99, name: "other".to_string(), avatar: None, permalink: None };
+        let gen2 = st.commit_signed_in_if_gen(gen1, "other_tok".to_string(), Some(other.clone()), true).unwrap();
+        assert_ne!(st.session_generation(), sess0);
+        assert!(!st.set_signed_in_if_same_session(sess0, Some(user())));
+        assert_eq!(st.status().user, Some(other));
+
+        // Signing out also bumps session_generation and invalidates ids_verified.
+        st.mark_ids_verified();
+        assert!(st.ids_verified());
+        st.set_signed_out();
+        assert_ne!(st.generation(), gen2);
+        assert!(!st.ids_verified());
+    }
+
+    #[test]
+    fn ids_verified_expires_after_ttl_and_can_be_invalidated() {
+        let st = ScState::new();
+        assert!(!st.ids_verified());
+        st.mark_ids_verified();
+        let now = Instant::now();
+        assert!(st.ids_verified_at(now));
+        assert!(!st.ids_verified_at(now + IDS_VERIFY_TTL + Duration::from_secs(1)));
+        st.invalidate_ids_verified();
+        assert!(!st.ids_verified());
     }
 }

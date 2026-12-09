@@ -28,12 +28,12 @@ export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
     <div className={s.link}>
       <div className={s.qr} aria-label="QR-код для связи устройств" dangerouslySetInnerHTML={{ __html: qr }} />
       <div className={s.code}>{code}</div>
-      <p className={s.hint}>Отсканируйте камерой телефона или введите этот код в Nocturne на другом устройстве.</p>
+      <p className={s.hint}>Отсканируйте камерой телефона или введите этот код в Alcyrel на другом устройстве.</p>
       <form
         className={s.join}
         onSubmit={(e) => {
           e.preventDefault()
-          if (!joinGroup(typed)) return setError('Это не код Nocturne — 16 букв и цифр')
+          if (!joinGroup(typed)) return setError('Это не код Alcyrel — 16 букв и цифр')
           setError('')
           setTyped('')
           onLinked?.()
@@ -77,7 +77,7 @@ export function DevicesList() {
           </span>
         </button>
       ))}
-      {others.length === 0 && <p className={s.hint}>Других устройств сейчас нет в сети. Откройте Nocturne на телефоне или компьютере, связанном с этим.</p>}
+      {others.length === 0 && <p className={s.hint}>Других устройств сейчас нет в сети. Откройте Alcyrel на телефоне или компьютере, связанном с этим.</p>}
     </div>
   )
 }

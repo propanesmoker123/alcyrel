@@ -221,8 +221,25 @@ fn load_or_create_identity_at(path: &Path) -> Result<ClientIdentity, String> {
         Ok(raw) => match serde_json::from_str::<ClientIdentity>(&raw) {
             Ok(parsed) if valid_id(&parsed.client_id) && valid_token(&parsed.client_token) => Ok(parsed),
             _ => {
-                let backup = path.with_extension(format!("corrupt-{}.json", now_ms()));
-                let _ = fs::copy(path, &backup);
+                let prefix = format!(
+                    "{}.corrupt-",
+                    path.file_stem().and_then(|s| s.to_str()).unwrap_or("feedback-client")
+                );
+                let has_backup = path
+                    .parent()
+                    .and_then(|dir| fs::read_dir(dir).ok())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .any(|e| {
+                        let name = e.file_name();
+                        let s = name.to_string_lossy();
+                        s.starts_with(&prefix) && s.ends_with(".json")
+                    });
+                if !has_backup {
+                    let backup = path.with_extension(format!("corrupt-{}.json", now_ms()));
+                    let _ = fs::copy(path, &backup);
+                }
                 Err("Файл профиля обратной связи повреждён".to_string())
             }
         },
@@ -293,7 +310,7 @@ pub fn parse_github_releases(raw_json: &str) -> Result<Vec<ReleaseNote>, String>
                 return None;
             }
             let title = if r.name.trim().is_empty() {
-                format!("Nocturne {ver}")
+                format!("Alcyrel {ver}")
             } else {
                 r.name.trim().to_string()
             };
@@ -533,9 +550,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nocturne_fb_corrupt_{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&dir).unwrap();
 
-        // Corrupt JSON: returns Err, preserves original file, creates backup.
+        // Corrupt JSON: returns Err, preserves original file, creates a single backup even across repeated polls.
         let corrupt = dir.join("feedback-client.json");
         fs::write(&corrupt, "{not valid json").unwrap();
+        assert!(load_or_create_identity_at(&corrupt).is_err());
+        assert!(load_or_create_identity_at(&corrupt).is_err());
         assert!(load_or_create_identity_at(&corrupt).is_err());
         assert_eq!(fs::read_to_string(&corrupt).unwrap(), "{not valid json");
         let backups: Vec<_> = fs::read_dir(&dir)

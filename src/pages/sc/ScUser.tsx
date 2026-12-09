@@ -71,10 +71,11 @@ function More({ q }: { q: { hasNextPage: boolean; isFetchingNextPage: boolean; f
 
 function UserBody({ id, title }: { id: number; title?: string }) {
   const me = useScSession((x) => x.user?.id ?? 0)
+  const browser = useScSession((x) => x.browser)
   const user = useQuery({ queryKey: scKeys.user(id), queryFn: () => sc.getUser(id) })
   const hasTracks = user.data?.trackCount === undefined || user.data.trackCount > 0
   const [picked, setPicked] = useState<ProfileTab | null>(null)
-  const availableTabs: ProfileTab[] = hasTracks ? TAB_ORDER : ['reposts', 'likes', 'playlists']
+  const availableTabs: ProfileTab[] = TAB_ORDER.filter((tab) => (tab !== 'popular' || !browser) && (hasTracks || (tab !== 'popular' && tab !== 'tracks')))
   const activeTab: ProfileTab = picked && availableTabs.includes(picked) ? picked : availableTabs[0]!
 
   // Load only the profile + active tab on demand instead of firing all 6 endpoints on every profile view.
@@ -110,7 +111,7 @@ function UserBody({ id, title }: { id: number; title?: string }) {
   const source = { kind: 'list' as const, service: 'sc' as const, label: `${name} · ${TAB_LABEL[tab]}` }
   const own = me > 0 && id === me
 
-  if (user.isError && top.isError) return <EmptyState title="Профиль недоступен" text={describeScError(user.error)} action={<Button onClick={() => void user.refetch()}>Повторить</Button>} />
+  if (user.isError && (browser || top.isError)) return <EmptyState title="Профиль недоступен" text={describeScError(user.error)} action={<Button onClick={() => void user.refetch()}>Повторить</Button>} />
 
   const menu = () => [
     { label: 'Открыть в SoundCloud', icon: <ExternalLink size={16} strokeWidth={1.9} />, disabled: !permalink, onSelect: () => void openInSoundCloud(permalink) },

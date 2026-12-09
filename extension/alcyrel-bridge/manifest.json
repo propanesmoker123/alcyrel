@@ -1,0 +1,50 @@
+{
+  "manifest_version": 3,
+  "name": "Alcyrel Мост",
+  "version": "1.1.0",
+  "description": "Локальный мост входа и поддержания сессии YouTube, VK, Spotify и SoundCloud для Alcyrel (только 127.0.0.1, без паролей).",
+  "permissions": [
+    "cookies",
+    "storage",
+    "alarms"
+  ],
+  "host_permissions": [
+    "https://*.youtube.com/*",
+    "https://youtube.com/*",
+    "https://*.vk.ru/*",
+    "https://vk.ru/*",
+    "https://*.vk.com/*",
+    "https://vk.com/*",
+    "https://*.spotify.com/*",
+    "https://spotify.com/*",
+    "https://*.soundcloud.com/*",
+    "https://soundcloud.com/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Alcyrel Мост",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icon-32.png",
+      "128": "icon-128.png"
+    }
+  },
+  "icons": {
+    "32": "icon-32.png",
+    "128": "icon-128.png"
+  }
+}

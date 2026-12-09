@@ -122,7 +122,7 @@ function playlist(i: number, owner: number, title: string, count: number, extra:
     id: 100 + i,
     owner_id: owner,
     title,
-    description: i % 2 ? 'Демо-плейлист Nocturne' : '',
+    description: i % 2 ? 'Демо-плейлист Alcyrel' : '',
     count,
     photo: i % 3 === 2 ? undefined : thumb(40 + i),
     thumbs: [thumb(50 + i), thumb(51 + i), thumb(52 + i), thumb(53 + i)],

@@ -12,7 +12,7 @@ export interface FeedbackSubmission {
 
 export async function sendFeedback(input: FeedbackSubmission): Promise<void> {
   if (!isTauri()) {
-    throw new Error('Отправка доступна только в настольной версии Nocturne')
+    throw new Error('Отправка доступна только в настольной версии Alcyrel')
   }
   await invoke('send_feedback', {
     kind: input.kind,

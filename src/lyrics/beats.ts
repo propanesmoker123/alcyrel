@@ -179,14 +179,16 @@ function binFlux(env: Float32Array, idx: number): number {
 export interface BeatEnvelopeState {
   kick: number
   energy: number
+  vocal?: number
 }
 
-/** Smoothly integrates target kick (fast attack, punchy decay) and ambient vocal/beat energy across frames. */
+/** Smoothly integrates target kick (fast attack, punchy decay), broadband energy, and vocal formant intensity. */
 export function stepBeatEnvelope(
   state: BeatEnvelopeState,
   targetKick: number,
   targetEnergy: number,
   dtMs: number,
+  targetVocal = 0,
 ): BeatEnvelopeState {
   const safeDt = Math.max(1, Math.min(64, dtMs))
   const attackRate = 1 - Math.exp(-safeDt / 18)
@@ -196,9 +198,23 @@ export function stepBeatEnvelope(
       : state.kick * Math.exp(-safeDt / 135)
   const energyRate = 1 - Math.exp(-safeDt / 95)
   const nextEnergy = state.energy + (targetEnergy - state.energy) * energyRate
+  const prevVocal = state.vocal ?? 0
+  const vocalRate = targetVocal > prevVocal ? 1 - Math.exp(-safeDt / 36) : 1 - Math.exp(-safeDt / 115)
+  const nextVocal = prevVocal + (targetVocal - prevVocal) * vocalRate
   state.kick = nextKick < 0.005 ? 0 : nextKick
   state.energy = nextEnergy < 0.005 ? 0 : nextEnergy
+  state.vocal = nextVocal < 0.005 ? 0 : nextVocal
   return state
+}
+
+export function sampleVocalEnvelopeAt(vocal: Float32Array | null | undefined, posMs: number): number {
+  if (!vocal || vocal.length === 0 || !Number.isFinite(posMs) || posMs < 0) return 0
+  if (vocal.length === 1) return clamp01(vocal[0]!)
+  const fIdx = Math.max(0, Math.min(vocal.length - 1, (posMs / 1000) * BEAT_HZ))
+  const i0 = Math.floor(fIdx)
+  const i1 = Math.min(vocal.length - 1, i0 + 1)
+  const frac = fIdx - i0
+  return clamp01(vocal[i0]! * (1 - frac) + vocal[i1]! * frac)
 }
 
 export function sampleBeatAt(

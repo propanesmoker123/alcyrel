@@ -1,14 +1,13 @@
 import { motion, useReducedMotion } from 'motion/react'
-import appIcon from '../assets/app-icon.png'
 import { useSession } from '../app/session'
 import { WindowControls } from '../app/Titlebar'
 import { Button, Spinner } from '../components/controls'
+import { ServiceSignIn } from '../components/ServiceSignIn'
 import { Wallpaper } from '../components/Wallpaper'
 import { useState } from 'react'
 import { copyJournal } from '../lib/journal'
 import { useUpdates } from '../lib/updates'
 import s from './Login.module.css'
-import { useService } from '../app/service'
 import { useSheet } from '../app/sheetStore'
 
 /** Lets someone stuck on login send what happened to whoever helps them. */
@@ -53,15 +52,40 @@ function UpdateNotice() {
           <Spinner size={14} /> Загружаем обновление… {Math.round(progress * 100)}%
         </>
       ) : (
-        `Вышла Nocturne ${version} — обновить`
+        `Обновить Alcyrel до ${version}`
       )}
     </button>
+  )
+}
+
+export function VkLoginButtons({ compact = false }: { compact?: boolean }) {
+  const login = useSession((x) => x.login)
+  const browserPending = useSession((x) => x.browserPending)
+  const loginGuidance = useSession((x) => x.loginGuidance)
+  const cancelBrowserLogin = useSession((x) => x.cancelBrowserLogin)
+  if (browserPending) {
+    return (
+      <>
+        {!compact && (
+          <p role="status">
+            <Spinner size={15} /> {loginGuidance ?? 'Завершите вход в браузере. Alcyrel откроется автоматически.'}
+          </p>
+        )}
+        <Button onClick={() => void cancelBrowserLogin()}>Отменить</Button>
+      </>
+    )
+  }
+  return (
+    <Button variant="primary" size={compact ? undefined : 'lg'} onClick={() => void login()}>
+      {compact ? 'Войти' : 'Войти в приложении'}
+    </Button>
   )
 }
 
 export function Login({ embedded = false }: { embedded?: boolean }) {
   const loggingIn = useSession((x) => x.loggingIn)
   const busy = useSession((x) => x.busy)
+  const error = useSession((x) => x.error)
   const login = useSession((x) => x.login)
   const resetLogin = useSession((x) => x.resetLogin)
   const reduced = useReducedMotion()
@@ -82,10 +106,7 @@ export function Login({ embedded = false }: { embedded?: boolean }) {
         animate={{ opacity: 1, y: 0 }}
         transition={reduced ? { duration: 0.01 } : { duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
       >
-        <img className={s.icon} src={appIcon} alt="" />
-        <h1 className={s.title}>Nocturne</h1>
-        <p className={s.lead}>Ваша VK Музыка на компьютере: рекомендации, плейлисты, остров сверху экрана и горячие клавиши.</p>
-        <div className={s.actions}>
+        <ServiceSignIn service="vk">
           {loggingIn ? (
             <>
               <div className={s.waiting}>
@@ -93,7 +114,7 @@ export function Login({ embedded = false }: { embedded?: boolean }) {
                 {busy ? 'Вход есть, но VK пока не выдаёт доступ — пробуем ещё раз…' : 'Войдите в открывшемся окне VK'}
               </div>
               <button type="button" className={s.link} onClick={() => void login()}>
-                Открыть окно входа ещё раз
+                Вернуться к окну входа
               </button>
               <button type="button" className={s.link} onClick={() => void resetLogin()}>
                 Не получается? Начать вход с чистого листа
@@ -101,18 +122,11 @@ export function Login({ embedded = false }: { embedded?: boolean }) {
               <CopyJournalLink />
             </>
           ) : (
-            <Button variant="primary" size="lg" onClick={() => void login()}>
-              Войти через VK
-            </Button>
+            <VkLoginButtons />
           )}
-          <p className={s.note}>Вход идёт на странице VK в отдельном окне — пароль Nocturne не видит. Доступ хранится только в памяти, пока приложение открыто.</p>
-          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-            <Button onClick={() => useService.getState().select('sc')}>Открыть SoundCloud</Button>
-            <Button onClick={() => useService.getState().select('spotify')}>Открыть Spotify</Button>
-          </div>
-        </div>
+          {error && <p className={s.waiting} role="alert">{error}</p>}
+        </ServiceSignIn>
       </motion.div>
-      <div className={s.disclaimer}>Неофициальный клиент. Nocturne не связан с VK.</div>
     </div>
   )
 }

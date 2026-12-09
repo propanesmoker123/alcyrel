@@ -165,19 +165,39 @@ impl Limiter {
 }
 
 pub(crate) async fn send(http: &Http, method: &str, form: &[(String, String)], token: &str) -> Result<Value, VkError> {
-    let url = format!("{API_BASE}{method}?v={API_VERSION}&client_id={CLIENT_ID}");
+    send_auth(http, method, form, token, false).await
+}
+
+pub(crate) async fn send_auth(
+    http: &Http,
+    method: &str,
+    form: &[(String, String)],
+    token: &str,
+    is_browser: bool,
+) -> Result<Value, VkError> {
+    let url = if is_browser {
+        format!("{API_BASE}{method}?v={API_VERSION}")
+    } else {
+        format!("{API_BASE}{method}?v={API_VERSION}&client_id={CLIENT_ID}")
+    };
     let mut body: Vec<(&str, &str)> = form
         .iter()
         .filter(|(k, _)| !is_reserved_param(k))
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
-    body.push(("access_token", token));
-    let resp = http
+    let mut req = http
         .client
         .post(url)
-        .header(reqwest::header::USER_AGENT, http.user_agent())
-        .header(reqwest::header::ORIGIN, "https://vk.ru")
-        .header(reqwest::header::REFERER, "https://vk.ru/")
+        .header(reqwest::header::USER_AGENT, http.user_agent());
+    if is_browser {
+        req = req.bearer_auth(token);
+    } else {
+        body.push(("access_token", token));
+        req = req
+            .header(reqwest::header::ORIGIN, "https://vk.ru")
+            .header(reqwest::header::REFERER, "https://vk.ru/");
+    }
+    let resp = req
         .form(&body)
         .send()
         .await
@@ -196,23 +216,25 @@ pub async fn vk_api(app: AppHandle, http: State<'_, Http>, limiter: State<'_, Li
     let form = params_to_form(&params);
     let mut policy = RetryPolicy::default();
     loop {
-        let token = session::get_token(&app).await.map_err(|message| VkError::Auth { message })?;
+        let auth = session::get_auth_token(&app).await.map_err(|message| VkError::Auth { message })?;
         limiter.turn().await;
-        let raw = send(&http, &method, &form, &token).await.inspect_err(|e| crate::journal::write("vk", &format!("{method}: {e:?}")))?;
+        let raw = send_auth(&http, &method, &form, &auth.access_token, auth.is_browser)
+            .await
+            .inspect_err(|e| crate::journal::write("vk", &format!("{method}: {e:?}")))?;
         match parse_api_response(raw) {
             ApiOutcome::Ok(v) => return Ok(v),
             ApiOutcome::Err { code, message, captcha_sid, captcha_img, redirect_uri } => match policy.on_error(code) {
                 Decision::Retry { refresh, delay } => {
                     crate::journal::write("vk", &format!("{method}: error {code}, retrying"));
                     if refresh {
-                        app.state::<session::SessionState>().invalidate_if_matches(&token);
+                        app.state::<session::SessionState>().invalidate_if_matches(&auth.access_token);
                     }
                     tokio::time::sleep(delay).await;
                 }
                 Decision::GiveUp => {
                     crate::journal::write("vk", &format!("{method}: error {code}: {message}"));
                     if classify(code) == ErrorAction::RefreshAndRetry {
-                        app.state::<session::SessionState>().invalidate_if_matches(&token);
+                        app.state::<session::SessionState>().invalidate_if_matches(&auth.access_token);
                         return Err(VkError::Auth { message });
                     }
                     return Err(VkError::Vk { code, message, captcha_sid, captcha_img, redirect_uri });

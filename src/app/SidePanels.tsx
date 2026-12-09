@@ -16,8 +16,10 @@ import { allInOrder, current as currentInQueue, move as moveQueue } from '../pla
 import { usePlayer } from '../player/store'
 import { serviceOf, type Track } from '../vk/models'
 import { describeError } from '../vk/errors'
+import { getYouTubeCaptions } from '../youtube/api'
 import s from './SidePanels.module.css'
 import { openTrackMenu } from './trackActions'
+import { useUi } from './ui'
 
 function minutesText(m: number): string {
   if (m < 60) return `${m} ${pluralRu(m, 'минута', 'минуты', 'минут')}`
@@ -65,7 +67,10 @@ export function QueuePanel() {
   const [drag, setDrag] = useState<QueueDragState | null>(null)
   const listRef = useRef<HTMLOListElement>(null)
   const nowLabel = useRef<HTMLLIElement>(null)
+  const prevRowRef = useRef<HTMLLIElement>(null)
   const scrolledOnce = useRef(false)
+  const nowPlaying = useUi((u) => u.nowPlaying)
+  const videoTheater = useUi((u) => u.videoTheater)
   const suppressClickRef = useRef(false)
   const cleanupDragRef = useRef<(() => void) | null>(null)
   const prevRectsRef = useRef<Map<string, number>>(new Map())
@@ -87,12 +92,13 @@ export function QueuePanel() {
     cleanupDragRef.current?.()
   }, [queue])
 
-  // Open on the current track (what played is above it); follow it when the playing track changes
+  // Keep at least 1 previous track + current + next visible simultaneously when opening or advancing
   useEffect(() => {
-    if (drag) return
-    scrollWithin(nowLabel.current, 'start', scrolledOnce.current)
+    if (!nowPlaying || drag) return
+    const targetEl = pos >= 1 && prevRowRef.current ? prevRowRef.current : nowLabel.current
+    scrollWithin(targetEl, 'start', scrolledOnce.current)
     scrolledOnce.current = true
-  }, [currentKey])
+  }, [currentKey, pos, nowPlaying, videoTheater])
 
   // FLIP animation whenever `drag.to` swaps rows/headers or when settling on release
   useLayoutEffect(() => {
@@ -349,7 +355,9 @@ export function QueuePanel() {
                 </li>
               )}
               <li
+                ref={orderPos === pos - 1 ? prevRowRef : undefined}
                 className={s.row}
+                style={orderPos === pos - 1 ? { scrollMarginTop: 42 } : undefined}
                 tabIndex={0}
                 title={part === 'current' ? 'Перетащите, чтобы переместить в очереди' : 'Играть или перетащить'}
                 data-flip-id={rowKey}
@@ -421,9 +429,15 @@ export function QueuePanel() {
 
 export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
   const track = usePlayer((p) => p.current)
+  const isYt = !!track && serviceOf(track) === 'youtube'
   const fromVk = !!track && serviceOf(track) !== 'vk'
   const [refreshingKey, setRefreshingKey] = useState<string | null>(null)
+  const [ytMode, setYtMode] = useState<'song' | 'captions'>('song')
   const refreshing = refreshingKey === track?.key
+
+  useEffect(() => {
+    setYtMode('song')
+  }, [track?.key])
 
   const q = useQuery({
     queryKey: ['lyrics', track?.key],
@@ -431,7 +445,19 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
     enabled: !!track,
     staleTime: Infinity,
   })
-  const lyrics = q.data
+  const captionsQ = useQuery({
+    queryKey: ['yt-captions', track?.key],
+    queryFn: () => getYouTubeCaptions(track!),
+    enabled: isYt && !!track,
+    staleTime: Infinity,
+  })
+
+  const songLyrics = q.data
+  const hasSongLyrics = Boolean(songLyrics?.lines.length)
+  const captionLyrics = isYt ? captionsQ.data : null
+  const hasCaptions = Boolean(captionLyrics?.lines.length)
+  const showingCaptions = isYt && hasCaptions && (ytMode === 'captions' || !hasSongLyrics)
+  const lyrics = showingCaptions ? captionLyrics : songLyrics
 
   const forceRefresh = async () => {
     if (!track || refreshing) return
@@ -440,6 +466,10 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
     try {
       const fresh = await findLyrics(target, { force: true })
       queryClient.setQueryData(['lyrics', target.key], fresh)
+      if (serviceOf(target) === 'youtube') {
+        const freshCaps = await getYouTubeCaptions(target)
+        queryClient.setQueryData(['yt-captions', target.key], freshCaps)
+      }
     } catch {
       /* keep previous lyrics or empty state on transient refresh error */
     } finally {
@@ -448,14 +478,14 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
   }
 
   if (!track) return null
-  if (q.isLoading) {
+  if (q.isLoading || (isYt && !hasSongLyrics && captionsQ.isLoading)) {
     return (
       <div className={s.empty}>
         <Spinner />
       </div>
     )
   }
-  if (lyrics?.instrumental) {
+  if (!showingCaptions && lyrics?.instrumental) {
     return (
       <div className={s.empty}>
         <div className={s.emptyBadge}>
@@ -468,14 +498,20 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
     )
   }
 
-  if (q.isError || !lyrics?.lines.length) {
+  if ((q.isError && !showingCaptions) || !lyrics?.lines.length) {
     return (
       <div className={s.empty}>
         <div className={s.emptyBadge}>
           <IconLyrics size={24} />
         </div>
-        <span className={s.emptyTitle}>{q.isError ? describeError(q.error) : 'Текст для этого трека не найден'}</span>
-        {!q.isError && <span className={s.emptySub}>Слова к этой композиции пока не добавлены</span>}
+        <span className={s.emptyTitle}>
+          {q.isError ? describeError(q.error) : isYt ? 'Текст и субтитры не найдены' : 'Текст для этого трека не найден'}
+        </span>
+        {!q.isError && (
+          <span className={s.emptySub}>
+            {isYt ? 'К этому видео пока нет ни слов песни, ни субтитров YouTube' : 'Слова к этой композиции пока не добавлены'}
+          </span>
+        )}
         <div className={lyCss.actionRow}>
           <button
             type="button"
@@ -493,6 +529,26 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
 
   const footer = (
     <div className={lyCss.metaBarActions}>
+      {isYt && hasSongLyrics && hasCaptions && (
+        <>
+          <button
+            type="button"
+            className={lyCss.actionPill}
+            aria-pressed={!showingCaptions}
+            onClick={() => setYtMode('song')}
+          >
+            Текст песни
+          </button>
+          <button
+            type="button"
+            className={lyCss.actionPill}
+            aria-pressed={showingCaptions}
+            onClick={() => setYtMode('captions')}
+          >
+            Субтитры
+          </button>
+        </>
+      )}
       <button
         type="button"
         className={lyCss.actionPill}
@@ -505,5 +561,5 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
     </div>
   )
 
-  return <AnimatedLyrics key={track.key} track={track} lyrics={lyrics} fromVk={fromVk} theater={theater} footer={footer} />
+  return <AnimatedLyrics key={`${track.key}:${showingCaptions ? 'cc' : 'song'}`} track={track} lyrics={lyrics} fromVk={fromVk} theater={theater} footer={footer} />
 }

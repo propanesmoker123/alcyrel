@@ -1,6 +1,13 @@
 import Hls, { type ErrorData } from 'hls.js'
 import { journal } from '../lib/journal'
 import { invoke, isTauri } from '../lib/tauri'
+import {
+  attachAudioToEqualizer,
+  isAudioCapturedByEq,
+  resumeEqualizerContext,
+  useEqualizer,
+  type EqMode,
+} from './equalizer'
 import { volumeToGain } from './logic'
 import { takePreloadedBlobUrl } from './preload'
 import { TauriLoader } from './tauriLoader'
@@ -8,6 +15,7 @@ import { clearWaveformCapture } from './waveform'
 import { drmConfig, type ScPlaybackSource } from '../sc/playback'
 
 export interface StreamOptions extends Pick<ScPlaybackSource, 'drm' | 'waveformUrl'> {
+  rawUrl?: string
   spotifyContextUri?: string
   spotifyAlbumId?: string
   spotifyUid?: string
@@ -26,6 +34,7 @@ export type EngineEvent = 'time' | 'state' | 'ended' | 'error' | 'loading' | 'bu
 type Listener = () => void
 type AudioLoad = { autoplay: boolean; ready: boolean; pendingSeek?: number | null }
 const SPOTIFY_START_TIMEOUT_MS = 25_000
+const CORS_STREAM_RE = /^(?:http:\/\/ytstream\.localhost\/|ytstream:\/\/)/i
 
 /** Owns the single <audio> element and the hls.js instance for the current stream. */
 class Engine {
@@ -38,6 +47,7 @@ class Engine {
   private objectUrl: string | null = null
   private baseVolume = 0.8
   private isMuted = false
+  private rate = 1
   private preFadeFactor = 1
   private fadingOut: { audio: HTMLAudioElement; hls: Hls | null; objectUrl: string | null; startVolume: number } | null = null
   private fadeTimer: ReturnType<typeof setInterval> | null = null
@@ -95,8 +105,9 @@ class Engine {
   private spotifySeekTimer: ReturnType<typeof setTimeout> | null = null
   private spotifyLastSeekSentAt = 0
   private spotifyPolling: number | null = null
+  private currentEqMode: EqMode = 'ready'
   lastError = ''
-  lastErrorKind: 'media' | 'blocked' = 'media'
+  lastErrorKind: 'media' | 'blocked' | 'fatal' = 'media'
   /** Told about every new source, so the waveform can tap the same stream. */
   onSource: ((src: EngineSource) => void) | null = null
   /** Called when Spotify started playing a different track than requested (e.g. Free shuffle/pick cap). */
@@ -106,9 +117,20 @@ class Engine {
     this.audio = this.createAudio()
   }
 
+  private applyPlaybackRate(a: HTMLAudioElement) {
+    a.defaultPlaybackRate = this.rate
+    a.playbackRate = this.rate
+    try {
+      ;(a as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true
+    } catch {
+      /* ignore */
+    }
+  }
+
   private createAudio(): HTMLAudioElement {
     const a = new Audio()
     a.preload = 'auto'
+    this.applyPlaybackRate(a)
     const active = () => this.audio === a && this.audioLoad !== null
     a.addEventListener('timeupdate', () => active() && this.emit('time'))
     a.addEventListener('durationchange', () => active() && this.emit('time'))
@@ -150,7 +172,7 @@ class Engine {
     this.listeners.get(ev)?.forEach((fn) => fn())
   }
 
-  private fail(message: string, kind: 'media' | 'blocked' = 'media') {
+  private fail(message: string, kind: 'media' | 'blocked' | 'fatal' = 'media') {
     if (this.lastError) return
     this.lastError = message
     this.lastErrorKind = kind
@@ -159,6 +181,7 @@ class Engine {
 
   private playAudio(load: AudioLoad) {
     if (!load.autoplay || !load.ready) return
+    resumeEqualizerContext()
     const a = this.audio
     void a.play().catch((error: unknown) => {
       if (this.audioLoad !== load || !load.autoplay) return
@@ -292,34 +315,28 @@ class Engine {
   }
 
   private scheduleCrossfadeWhenPlaying(fadeSec: number) {
-    if (this.fadeWaitCleanup) {
-      this.fadeWaitCleanup()
-      this.fadeWaitCleanup = null
-    }
+    this.fadeWaitCleanup?.()
     const a = this.audio
-    if (!a.paused) {
+    const outgoing = this.fadingOut
+    if (!outgoing) return
+    if (this.audioLoad?.ready && !a.paused && a.readyState >= 3) {
       this.startCrossfadeRamp(fadeSec)
       return
     }
-    let started = false
     const begin = () => {
-      if (started) return
-      started = true
-      cleanup()
-      if (this.audio === a && this.fadingOut) {
-        this.startCrossfadeRamp(fadeSec)
-      }
+      if (this.audio === a && this.fadingOut === outgoing) this.startCrossfadeRamp(fadeSec)
     }
-    const timer = setTimeout(begin, 450)
+    const finish = () => {
+      if (this.fadingOut === outgoing) this.stopCrossfade(true)
+    }
     const cleanup = () => {
-      clearTimeout(timer)
-      a.removeEventListener?.('play', begin)
       a.removeEventListener?.('playing', begin)
+      outgoing.audio.removeEventListener?.('ended', finish)
       if (this.fadeWaitCleanup === cleanup) this.fadeWaitCleanup = null
     }
     this.fadeWaitCleanup = cleanup
-    a.addEventListener('play', begin, { once: true })
     a.addEventListener('playing', begin, { once: true })
+    outgoing.audio.addEventListener('ended', finish, { once: true })
   }
 
   private teardown(keepSpotify = false, crossfadeSec = 0) {
@@ -473,7 +490,9 @@ class Engine {
       this.emit('state')
     } catch (e) {
       if (this.spotifyTrackId !== id || this.spotifyPlayGen !== gen) return
-      this.failSpotify(typeof e === 'string' ? e : 'Не удалось запустить трек в Spotify')
+      const msg = typeof e === 'string' ? e : e instanceof Error ? e.message : 'Не удалось запустить трек в Spotify'
+      const fatal = /SIGNED_OUT|недоступен в этом регионе/i.test(msg)
+      this.failSpotify(msg, fatal ? 'fatal' : 'media')
     }
   }
 
@@ -488,9 +507,9 @@ class Engine {
     this.emit('loading')
   }
 
-  private failSpotify(message: string) {
+  private failSpotify(message: string, kind: 'media' | 'fatal' = 'media') {
     this.finishSpotifyPlayback()
-    this.fail(message)
+    this.fail(message, kind)
   }
 
   private reportSpotifyMismatch(id: string, actualId: string) {
@@ -505,7 +524,7 @@ class Engine {
     const adTimedOut = this.spotifyTrackId && !this.spotifyUserPaused && this.spotifySawAd &&
       this.spotifyAdStartedAt > 0 && Date.now() - this.spotifyAdStartedAt >= 45_000
     if (adTimedOut) {
-      this.failSpotify('Рекламный блок Spotify завис — нажмите «Воспроизвести», чтобы повторить')
+      this.failSpotify('Рекламный блок Spotify завис — нажмите «Воспроизвести», чтобы повторить', 'fatal')
       return
     }
     const startTimedOut = this.spotifyTrackId && !this.spotifyUserPaused && this.spotifyWaiting &&
@@ -595,8 +614,17 @@ class Engine {
     try {
       const raw = await invoke<Record<string, unknown>>('spotify_status')
       if (this.spotifyPlayGen !== gen) return
-      const np = raw?.nowPlaying && typeof raw.nowPlaying === 'object' ? (raw.nowPlaying as Record<string, unknown>) : null
       const startPending = raw?.startPending === true
+      if ((this.spotifyConfirmedPlaying || (this.spotifyStarted && !startPending)) &&
+          (raw?.account === 'out' || raw?.phase === 'login')) {
+        this.failSpotify('SIGNED_OUT', 'fatal')
+        return
+      }
+      if (this.spotifyConfirmedPlaying && raw?.open === false) {
+        this.failSpotify('Веб-плеер Spotify закрылся. Нажмите «Воспроизвести», чтобы открыть его снова.', 'fatal')
+        return
+      }
+      const np = raw?.nowPlaying && typeof raw.nowPlaying === 'object' ? (raw.nowPlaying as Record<string, unknown>) : null
       const startAge = Date.now() - this.spotifyPlayStartedAt
       const isAd = np?.isAd === true
       const prevPlaying = this.spotifyPlaying
@@ -626,7 +654,7 @@ class Engine {
           : unattributedNearEnd)
 
       if (isAd) {
-        // Post-roll ad right after our track finished: advance Nocturne's queue immediately instead of stalling on the ad.
+        // Post-roll ad right after our track finished: advance Alcyrel's queue immediately instead of stalling on the ad.
         if (this.spotifyConfirmedPlaying && this.spotifyStarted && !startPending && endedMatchesCurrent) {
           this.finishSpotifyPlayback()
           this.emit('ended')
@@ -744,7 +772,7 @@ class Engine {
       }
       if (!startPending && playbackErr && /MEDIA_NOT_SUPPORTED|MEDIA_ELEMENT_ERROR|DECODE|FORMAT|NO_LICENSE/i.test(playbackErr)) {
         if (raw?.drm === false) {
-          this.failSpotify('Widevine DRM недоступен в WebView2 — воспроизведение Spotify невозможно')
+          this.failSpotify('Widevine DRM недоступен в WebView2 — воспроизведение Spotify невозможно', 'fatal')
           return
         }
         if (!rawPlaying && !this.spotifyMediaErrRecovered) {
@@ -863,16 +891,18 @@ class Engine {
       const effectiveDur = dur > 0 ? dur : this.spotifyExpectedDuration
       const sameTrack = matchesRequested || (npTrackId !== null && npTrackId === this.spotifyActualId)
       const rawPos = np && Number.isFinite(Number(np.position)) ? Number(np.position) : this.spotifyPos
+      const bufferedToEnd = this.spotifyBuffered >= effectiveDur - 0.5
       const nearEndStopped =
         !rawPlaying &&
         !this.spotifyUserPaused &&
         sameTrack &&
+        bufferedToEnd &&
         effectiveDur > 15 &&
         rawPos >= effectiveDur - 1.5 &&
         prevPos >= effectiveDur - 3
       const nearEndStalled = this.checkSpotifyEndStall(
         rawPlaying,
-        sameTrack || (np === null && npTrackId === null && effectiveDur > 15 && prevPos >= effectiveDur - 1.5),
+        bufferedToEnd && (sameTrack || (np === null && npTrackId === null && effectiveDur > 15 && prevPos >= effectiveDur - 1.5)),
         startPending,
         effectiveDur,
         rawPos,
@@ -937,6 +967,11 @@ class Engine {
     }
   }
 
+  private setEqMode(mode: EqMode) {
+    this.currentEqMode = mode
+    useEqualizer.getState().setEqMode(mode)
+  }
+
   /** Loads a stream URL (HLS through the Rust proxy, Spotify via hidden webview, anything else directly). */
   load(url: string, startAt = 0, autoplay = true, options?: StreamOptions) {
     const isSpotify = url.startsWith('spotify:track:')
@@ -949,6 +984,7 @@ class Engine {
     this.lastError = ''
     this.lastErrorKind = 'media'
     if (isSpotify) {
+      this.setEqMode('spotify')
       const id = url.slice('spotify:track:'.length).trim()
       this.spotifyTrackId = id
       this.spotifyStartAt = startAt
@@ -972,11 +1008,31 @@ class Engine {
       }
       return
     }
-    const a = this.audio
+    const replaceAudioElement = () => {
+      const prev = this.audio
+      prev.pause()
+      prev.removeAttribute?.('src')
+      prev.load?.()
+      const fresh = this.createAudio()
+      fresh.muted = this.isMuted
+      fresh.volume = fadeSec > 0 && this.fadingOut ? 0 : volumeToGain(this.baseVolume)
+      this.audio = fresh
+    }
     const load: AudioLoad = { autoplay, ready: true, pendingSeek: null }
     this.audioLoad = load
-    if (url.includes('.m3u8') && Hls.isSupported()) {
+    if (url.toLowerCase().includes('.m3u8') && Hls.isSupported()) {
       load.ready = false
+      if (options?.drm) {
+        this.setEqMode('drm')
+        // EME protected audio must never attach to MediaElementAudioSourceNode
+        if (isAudioCapturedByEq(this.audio)) replaceAudioElement()
+      } else {
+        this.setEqMode('ready')
+        this.audio.removeAttribute?.('crossorigin')
+        attachAudioToEqualizer(this.audio)
+      }
+      const a = this.audio
+      this.applyPlaybackRate(a)
       const hls = new Hls({
         ...(options?.drm ? drmConfig(options.drm) : {}),
         loader: isTauri() ? TauriLoader : Hls.DefaultConfig.loader,
@@ -990,7 +1046,14 @@ class Engine {
         maxBufferHole: 0.25,
       })
       this.hls = hls
-      this.onSource?.({ url, hls, getDuration: () => this.duration, ...options })
+      this.onSource?.({ url, rawUrl: options?.rawUrl, hls, getDuration: () => this.duration, ...options })
+      if (!options?.drm) {
+        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+          if (this.hls === hls && this.audioLoad === load) {
+            attachAudioToEqualizer(a)
+          }
+        })
+      }
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (this.hls !== hls || this.audioLoad !== load) return
         load.ready = true
@@ -1022,10 +1085,31 @@ class Engine {
       hls.loadSource(url)
       hls.attachMedia(a)
     } else {
-      const blobUrl = isTauri() ? takePreloadedBlobUrl(url) : null
+      const raw = options?.rawUrl
+      const blobUrl = isTauri()
+        ? ((raw && raw !== url ? takePreloadedBlobUrl(raw) : null) ?? takePreloadedBlobUrl(url))
+        : null
       if (blobUrl) this.objectUrl = blobUrl
       const playUrl = blobUrl ?? url
-      this.onSource?.({ url: playUrl, rawUrl: url, hls: null, ...options })
+      const corsSafe =
+        playUrl.startsWith('blob:') || playUrl.startsWith('data:') || CORS_STREAM_RE.test(playUrl)
+      this.setEqMode('ready')
+      if (!corsSafe && isAudioCapturedByEq(this.audio)) {
+        replaceAudioElement()
+      }
+      const a = this.audio
+      this.applyPlaybackRate(a)
+      if (CORS_STREAM_RE.test(playUrl)) {
+        (a as HTMLAudioElement & { crossOrigin?: string | null }).crossOrigin = 'anonymous'
+      } else {
+        a.removeAttribute?.('crossorigin')
+      }
+      if (corsSafe) {
+        attachAudioToEqualizer(a)
+      } else if (isTauri()) {
+        journal('player', 'equalizer: bypassed non-CORS direct audio stream')
+      }
+      this.onSource?.({ url: playUrl, rawUrl: options?.rawUrl ?? url, hls: null, ...options })
       a.src = playUrl
       if (startAt > 0) a.currentTime = startAt
       this.playAudio(load)
@@ -1054,6 +1138,7 @@ class Engine {
       this.spotifyEndStallPos = -1
       this.spotifyLastPlaybackErr = ''
       this.lastError = ''
+      this.lastErrorKind = 'media'
       if (!this.spotifyStarted || !this.spotifyConfirmedPlaying || pendingSeek !== null) {
         // A seek while paused may only have changed the web player's UI. Pair the position with the track ID on resume.
         void this.startSpotifyTrack(id, pendingSeek ?? this.spotifyPos)
@@ -1183,8 +1268,24 @@ class Engine {
     }
   }
 
+  get playbackRate(): number {
+    return this.rate
+  }
+
+  setPlaybackRate(nextRate: number) {
+    const clamped = Math.min(2, Math.max(0.25, Number.isFinite(nextRate) ? nextRate : 1))
+    const rounded = Math.round(clamped * 100) / 100
+    this.rate = rounded
+    this.applyPlaybackRate(this.audio)
+    this.emit('state')
+  }
+
   get isRemoteClock(): boolean {
     return Boolean(this.spotifyTrackId)
+  }
+
+  get eqMode(): EqMode {
+    return this.currentEqMode
   }
 
   private effectiveAudioPosition(): number {

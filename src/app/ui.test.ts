@@ -46,4 +46,62 @@ describe('useUi nowPlaying tab memory', () => {
     expect(useUi.getState().tab).toBe('lyrics')
     expect(useUi.getState().sideOpen).toBe(true)
   })
+
+  test('toggles and persists YouTube videoTheater mode', () => {
+    const store = new Map<string, string>()
+    const prevStorage = globalThis.localStorage
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v)
+        },
+        removeItem: (k: string) => {
+          store.delete(k)
+        },
+      },
+    })
+    try {
+      useUi.setState({ videoTheater: false })
+
+      useUi.getState().toggleVideoTheater()
+      expect(useUi.getState().videoTheater).toBe(true)
+      expect(store.get('nocturne:yt-theater')).toBe('1')
+
+      useUi.getState().setVideoTheater(false)
+      expect(useUi.getState().videoTheater).toBe(false)
+      expect(store.get('nocturne:yt-theater')).toBe('0')
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage })
+    }
+  })
+
+  test('toggles and persists the expanded theater side panel', () => {
+    const store = new Map<string, string>()
+    const prevStorage = globalThis.localStorage
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v)
+        },
+        removeItem: (k: string) => {
+          store.delete(k)
+        },
+      },
+    })
+    try {
+      useUi.setState({ videoSideExpanded: false })
+      useUi.getState().toggleVideoSideExpanded()
+      expect(useUi.getState().videoSideExpanded).toBe(true)
+      expect(store.get('nocturne:yt-side-expanded')).toBe('1')
+      useUi.getState().toggleVideoSideExpanded()
+      expect(useUi.getState().videoSideExpanded).toBe(false)
+      expect(store.get('nocturne:yt-side-expanded')).toBe('0')
+    } finally {
+      Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage })
+    }
+  })
 })

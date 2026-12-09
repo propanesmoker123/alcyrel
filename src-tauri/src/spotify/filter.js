@@ -1,5 +1,5 @@
-// Nocturne's Spotify web-session bridge and bounded ad filter.
-// Runs only on https://open.spotify.com inside Nocturne's hidden WebView2.
+// Alcyrel's Spotify web-session bridge and bounded ad filter.
+// Runs only on https://open.spotify.com inside Alcyrel's hidden WebView2.
 (() => {
   'use strict';
   if (window.location.origin !== 'https://open.spotify.com' || window.__nocturneSpotifyLab) return;
@@ -124,7 +124,9 @@
     appPlatform: 'WebPlayer',
     acceptLanguage: 'ru',
     homeVars: null,
+    lastTokenWasAnonymous: false,
   };
+  const anonymousTokens = new Set();
   const hashes = {
     profileAttributes: '08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0',
     fetchLibraryTracks: '087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240',
@@ -327,7 +329,7 @@
           desiredTrackId &&
           ((prevMatched && desiredNearEnd) || nearPriorEnd)
         ) {
-          // Track finished and Spotify Free entered a post-roll ad break: signal ended immediately so Nocturne advances cleanly.
+          // Track finished and Spotify Free entered a post-roll ad break: signal ended immediately so Alcyrel advances cleanly.
           wasHarmonyAd = true;
           bleedTrackId = desiredTrackId;
           counters.trackEnded = true;
@@ -380,7 +382,7 @@
           ((prevMatched && desiredNearEnd) || nearPriorEnd)
         ) {
           if (preloadedNextTrackId && (curId === preloadedNextTrackId || linkedId === preloadedNextTrackId)) {
-            // Harmony already advanced gaplessly into Nocturne's exact next track: keep it playing without muting or pausing!
+            // Harmony already advanced gaplessly into Alcyrel's exact next track: keep it playing without muting or pausing!
             seamlessAdoptedTrackId = curId;
             counters.trackEnded = true;
             counters.endedTrackId = desiredTrackId;
@@ -914,10 +916,12 @@
     if (typeof name !== 'string' || typeof value !== 'string') return;
     const lower = name.toLowerCase();
     if (lower === 'authorization' && value.startsWith('Bearer ') && value.length > 30) {
+      if (anonymousTokens.has(value) || testid('login-button') || testid('signup-button')) return;
       if (auth.token !== value || !auth.tokenExpiresAt) {
         auth.tokenExpiresAt = Date.now() + 30 * 60_000;
       }
       auth.token = value;
+      auth.lastTokenWasAnonymous = false;
     } else if (lower === 'client-token' && value.length > 20) {
       if (auth.clientToken !== value || !auth.clientTokenExpiresAt) {
         auth.clientTokenExpiresAt = Date.now() + 6 * 3600_000;
@@ -931,9 +935,23 @@
     if (typeof txt !== 'string' || !txt) return;
     try {
       const isAnon = /"isAnonymous"\s*:\s*true\b/i.test(txt);
-      const m = !isAnon ? txt.match(/"accessToken"\s*:\s*"([A-Za-z0-9_-]{30,})"/) : null;
+      const tokenMatch = txt.match(/"accessToken"\s*:\s*"([A-Za-z0-9_-]{30,})"/);
+      if (isAnon && tokenMatch) {
+        const bearer = 'Bearer ' + tokenMatch[1];
+        anonymousTokens.add(bearer);
+        if (anonymousTokens.size > 16) anonymousTokens.delete(anonymousTokens.values().next().value);
+        auth.lastTokenWasAnonymous = true;
+        if (auth.token === bearer) {
+          auth.token = '';
+          auth.tokenExpiresAt = 0;
+        }
+      }
+      const m = !isAnon ? tokenMatch : null;
       if (m) {
-        auth.token = 'Bearer ' + m[1];
+        const bearer = 'Bearer ' + m[1];
+        anonymousTokens.delete(bearer);
+        auth.lastTokenWasAnonymous = false;
+        auth.token = bearer;
         const expMatch = txt.match(/"accessTokenExpirationTimestampMs"\s*:\s*(\d{10,15})/);
         if (expMatch) auth.tokenExpiresAt = Number(expMatch[1]);
         const cidMatch = txt.match(/"clientId"\s*:\s*"([A-Za-z0-9]{20,64})"/);
@@ -1905,6 +1923,9 @@
       await ensureClientToken(false);
       return auth.token;
     }
+    if (testid('login-button') || testid('signup-button') || (auth.lastTokenWasAnonymous && !tokenValid())) {
+      return '';
+    }
     if (!tokenWaitPromise) {
       tokenWaitPromise = (async () => {
         const deadline = Date.now() + timeoutMs;
@@ -1914,6 +1935,9 @@
             await ensureClientToken(false);
             return auth.token;
           }
+          if (testid('login-button') || testid('signup-button') || (auth.lastTokenWasAnonymous && !tokenValid())) {
+            return '';
+          }
           if (!triedFallback && (document.readyState !== 'loading' || deadline - Date.now() < Math.max(0, timeoutMs - 200))) {
             triedFallback = true;
             await tryFetchSessionTokenOnce();
@@ -1921,6 +1945,7 @@
               await ensureClientToken(false);
               return auth.token;
             }
+            if (auth.lastTokenWasAnonymous) return '';
           }
           await new Promise(resolve => setTimeout(resolve, 40));
         }
@@ -1930,7 +1955,8 @@
     return tokenWaitPromise;
   }
   function domMe() {
-    const widget = testid('user-widget-link');
+    const widget = testid('user-widget-link') || testid('user-widget-avatar');
+    if (!widget) return null;
     const name = clip(widget?.getAttribute?.('aria-label')) || clip(widget?.textContent) || 'Spotify';
     const avatar = cdn(widget?.querySelector?.('img')?.src);
     return {
@@ -1973,9 +1999,13 @@
     }
     if (!prefix) {
       for (const k of Object.keys(pfCache)) delete pfCache[k];
+      pfCacheOrder.length = 0;
     } else {
       for (const k of Object.keys(pfCache)) {
         if (k.startsWith(prefix)) delete pfCache[k];
+      }
+      for (let i = pfCacheOrder.length - 1; i >= 0; i--) {
+        if (pfCacheOrder[i]?.startsWith(prefix)) pfCacheOrder.splice(i, 1);
       }
     }
   }
@@ -2247,7 +2277,7 @@
   function cacheArtistVisualMeta(id, src) {
     if (!id) return null;
     const meta = extractArtistVisualMeta(src);
-    if (meta) pfCache['artist_img_' + id] = meta;
+    if (meta) setPfCache('artist_img_' + id, meta);
     return meta;
   }
   function getCachedArtistVisualMeta(id) {
@@ -2454,8 +2484,9 @@
     const method = (spec.method || 'GET').toUpperCase();
 
     if (route === '/me') {
+      let lastErr = null;
       try {
-        const data = pfCache.profileAttributes || await queryPathfinder('profileAttributes', {});
+        const data = await queryPathfinder('profileAttributes', {}, { fresh: params.get('fresh') === '1' });
         const p = data?.me?.profile;
         if (p) {
           return {
@@ -2465,8 +2496,11 @@
             images: p.avatar?.sources || [],
           };
         }
-      } catch {}
-      return domMe();
+      } catch (e) { lastErr = e; }
+      if (lastErr?.message === 'HTTP_401') throw lastErr;
+      const fallbackMe = domMe();
+      if (fallbackMe) return fallbackMe;
+      throw lastErr || new Error('SIGNED_OUT');
     }
 
     if (route === '/home') {
@@ -2986,20 +3020,6 @@
           }
         }
       } catch {}
-      if (!items.length) {
-        try {
-          const homeObj = await getHomeData();
-          for (const tr of extractHomeItems(homeObj, 'TrackResponseWrapper')) items.push({ track: tr });
-        } catch {}
-      }
-      if (!items.length) {
-        try {
-          const data = pfCache.fetchLibraryTracks || await queryPathfinder('fetchLibraryTracks', { offset: 0, limit: 20 });
-          for (const entry of data?.me?.library?.tracks?.items ?? []) {
-            if (entry?.track) items.push({ track: entry.track });
-          }
-        } catch {}
-      }
       return { items };
     }
 
@@ -3554,7 +3574,7 @@
   }
 
   async function startTrackPlayback(trackId, startAt, context) {
-    // Fast path: Harmony already transitioned gaplessly into Nocturne's preloaded next track — adopt it with 0ms interruption!
+    // Fast path: Harmony already transitioned gaplessly into Alcyrel's preloaded next track — adopt it with 0ms interruption!
     if (startAt === 0 && seamlessAdoptedTrackId && seamlessAdoptedTrackId === trackId) {
       const hs = harmonyState();
       const curTrack = hs?.track_window?.current_track;
@@ -3758,7 +3778,14 @@
     takeDiagnostics: () => diagnostics.splice(0, diagnostics.length),
     playing,
     nowPlaying: () => { try { return nowPlaying(); } catch { return null; } },
-    account: () => testid('login-button') || testid('signup-button') ? 'out' : testid('user-widget-link') || auth.token ? 'in' : null,
+    account: () =>
+      testid('login-button') || testid('signup-button')
+        ? 'out'
+        : testid('user-widget-link') || testid('user-widget-avatar')
+          ? 'in'
+          : auth.lastTokenWasAnonymous
+            ? 'out'
+            : null,
     warmNextTrack: trackId => warmNextTrack(trackId),
     playTrack: (trackId, startAt, vol, muted, context) => {
       if (typeof trackId !== 'string' || !/^[A-Za-z0-9]{22}$/.test(trackId)) return false;

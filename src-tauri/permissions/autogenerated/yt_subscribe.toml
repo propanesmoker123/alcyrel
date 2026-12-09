@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-yt-subscribe"
+description = "Enables the yt_subscribe command without any pre-configured scope."
+commands.allow = ["yt_subscribe"]
+
+[[permission]]
+identifier = "deny-yt-subscribe"
+description = "Denies the yt_subscribe command without any pre-configured scope."
+commands.deny = ["yt_subscribe"]

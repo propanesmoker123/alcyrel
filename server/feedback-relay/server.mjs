@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { createSoundCloudExchange } from './soundcloud-oauth.mjs'
 
 export const MAX_BODY_BYTES = 220 * 1024
 export const MAX_MESSAGE_CHARS = 4000
@@ -92,8 +93,8 @@ export function formatTelegramHtml(data) {
         ? '💬 Обратная связь'
         : '🐛 Ошибка (баг)'
   const env = [data.platform, data.arch].filter(Boolean).join(' ')
-  const headerPlain = `${badge} · Nocturne ${data.version} (${env})`
-  const headerHtml = `<b>${badge}</b> · Nocturne <code>${escapeHtml(data.version)}</code> (${escapeHtml(env)})`
+  const headerPlain = `${badge} · Alcyrel ${data.version} (${env})`
+  const headerHtml = `<b>${badge}</b> · Alcyrel <code>${escapeHtml(data.version)}</code> (${escapeHtml(env)})`
   const metaHtml = []
   const metaPlain = []
   if (data.contact) {
@@ -105,8 +106,8 @@ export function formatTelegramHtml(data) {
     metaPlain.push(`IP: ${data.ip}`)
   }
   if (data.clientId) {
-    metaHtml.push(`<b>Устройство:</b> <code>${escapeHtml(data.clientId.slice(0, 8))}</code> · <i>Ответьте (Reply) сюда для ответа в Nocturne</i>`)
-    metaPlain.push(`Устройство: ${data.clientId.slice(0, 8)} · Ответьте (Reply) сюда для ответа в Nocturne`)
+    metaHtml.push(`<b>Устройство:</b> <code>${escapeHtml(data.clientId.slice(0, 8))}</code> · <i>Ответьте (Reply) сюда для ответа в Alcyrel</i>`)
+    metaPlain.push(`Устройство: ${data.clientId.slice(0, 8)} · Ответьте (Reply) сюда для ответа в Alcyrel`)
   }
   const overheadPlain =
     headerPlain.length + 2 + (metaPlain.length ? 2 + metaPlain.join('\n').length : 0)
@@ -316,7 +317,7 @@ export function createRelayStore(stateFile = '') {
     addOrUpdateAnnouncement({ tgMessageId, title, message }) {
       const existing = tgMessageId ? state.announcements.find((a) => a.tgMessageId === String(tgMessageId)) : null
       if (existing) {
-        existing.title = cleanShort(title, 120) || 'Новость Nocturne'
+        existing.title = cleanShort(title, 120) || 'Новость Alcyrel'
         existing.message = String(message).slice(0, MAX_REPLY_CHARS)
         existing.updatedAt = Date.now()
         flush()
@@ -325,7 +326,7 @@ export function createRelayStore(stateFile = '') {
       const item = {
         id: `ann_${crypto.randomUUID()}`,
         tgMessageId: tgMessageId ? String(tgMessageId) : '',
-        title: cleanShort(title, 120) || 'Новость Nocturne',
+        title: cleanShort(title, 120) || 'Новость Alcyrel',
         message: String(message).slice(0, MAX_REPLY_CHARS),
         createdAt: Date.now(),
       }
@@ -487,7 +488,7 @@ export async function processTelegramUpdate(update, { store, token, chatId, fetc
       return { handled: true, action: 'announce_empty' }
     }
     store.addOrUpdateAnnouncement({ tgMessageId: String(msg.message_id), title, message: content })
-    await confirm(isEdit ? '✅ Объявление обновлено.' : '✅ Объявление опубликовано — появится в колокольчике Nocturne.')
+    await confirm(isEdit ? '✅ Объявление обновлено.' : '✅ Объявление опубликовано — появится в колокольчике Alcyrel.')
     return { handled: true, action: 'announce' }
   }
 
@@ -501,7 +502,7 @@ export async function processTelegramUpdate(update, { store, token, chatId, fetc
       return { handled: false }
     }
     if (!report.clientId) {
-      await confirm('⚠️ Этот репорт отправлен со старой версии Nocturne без ID устройства — ответить прямо в приложение нельзя.')
+      await confirm('⚠️ Этот репорт отправлен со старой версии приложения без ID устройства — ответить прямо в приложение нельзя.')
       return { handled: true, action: 'legacy_report' }
     }
     if (text.length > MAX_REPLY_CHARS) {
@@ -516,7 +517,7 @@ export async function processTelegramUpdate(update, { store, token, chatId, fetc
       tgMessageId: String(msg.message_id),
       message: text,
     })
-    await confirm('✅ Ответ сохранён — пользователь увидит его в колокольчике Nocturne.')
+    await confirm('✅ Ответ сохранён — пользователь увидит его в колокольчике Alcyrel.')
     return { handled: true, action: isEdit ? 'reply_updated' : 'reply_saved', clientId: report.clientId }
   }
 
@@ -627,6 +628,8 @@ export function createRelayHandler({
   fetchImpl = fetch,
   allowIp = createRateLimiter(),
   allowInboxIp = createRateLimiter({ max: 60, windowMs: 10 * 60 * 1000 }),
+  soundCloudExchange,
+  allowSoundCloudIp = createRateLimiter({ max: 30, windowMs: 5 * 60 * 1000 }),
   store = createRelayStore(),
   readBody = (req) => readJsonBody(req, MAX_BODY_BYTES),
 }) {
@@ -637,6 +640,21 @@ export function createRelayHandler({
     }
 
     const ip = clientIp(req)
+    if (req.method === 'POST' && route === '/nocturne-feedback/soundcloud/token' && soundCloudExchange) {
+      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        return jsonReply(res, 415, { error: 'invalid' })
+      }
+      if (!allowSoundCloudIp(ip)) return jsonReply(res, 429, { error: 'busy' })
+      let input
+      try {
+        input = await readJsonBody(req, 4096)
+      } catch (err) {
+        return jsonReply(res, err?.status || 400, { error: 'invalid' })
+      }
+      const { status, body } = await soundCloudExchange(input)
+      return jsonReply(res, status, body)
+    }
+
     if (req.method === 'GET' && route === '/inbox') {
       if (!allowInboxIp(ip)) {
         return jsonReply(res, 429, { ok: false, error: 'Too many requests' })
@@ -752,11 +770,15 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     console.warn(`[relay-store] WARNING: using ephemeral path ${stateFile}; set DATA_DIR or STATE_FILE for persistence across restarts`)
   }
   const store = createRelayStore(stateFile)
+  const clientId = process.env.SOUNDCLOUD_CLIENT_ID?.trim()
+  const clientSecret = process.env.SOUNDCLOUD_CLIENT_SECRET?.trim()
+  const redirectUri = process.env.SOUNDCLOUD_REDIRECT_URI?.trim() || undefined
   const handler = createRelayHandler({
     token,
     chatId,
     store,
     allowIp: createRateLimiter({ max, windowMs }),
+    soundCloudExchange: clientId && clientSecret ? createSoundCloudExchange({ clientId, clientSecret, redirectUri }) : undefined,
   })
   const server = http.createServer((req, res) => {
     void handler(req, res).catch((err) => {
@@ -770,7 +792,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
     })
   })
   server.listen(port, host, () => {
-    console.log(`Nocturne feedback relay listening on http://${host}:${port} (state=${stateFile})`)
+    console.log(`Alcyrel feedback relay listening on http://${host}:${port} (state=${stateFile})`)
   })
   if (process.env.POLL_TELEGRAM !== '0') {
     void runTelegramPolling({ token, chatId, store })

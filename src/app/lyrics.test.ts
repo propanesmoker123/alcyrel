@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
+import { setSpotifyPhase, setVkPhase } from '../lib/sessionPhases'
 import type { Track } from '../vk/models'
 
 const h = vi.hoisted(() => ({
@@ -94,6 +95,8 @@ beforeEach(() => {
   h.fetchedUrls.length = 0
   h.fetchReply = () => ''
   h.failAll = false
+  setVkPhase('pending')
+  setSpotifyPhase('checking')
   ;(globalThis as Record<string, unknown>).localStorage = undefined
 })
 
@@ -398,5 +401,33 @@ describe('lyrics for a SoundCloud track come from the same song in VK', () => {
     const recovered = await findLyrics(t)
     expect(recovered?.lines[0].text).toBe('Back online')
     expect(h.fetchedUrls.length).toBeGreaterThan(0)
+  })
+
+  test('in Tauri, skips Spotify fallback on VK/SC tracks when Spotify is not signed in (avoids spawning hidden WebView)', async () => {
+    h.tauri = true
+    setSpotifyPhase('signed-out')
+    h.spFound = [track({ service: 'spotify', spotifyId: 'sp999', key: 'sp_sp999', artist: 'A', title: 'T', duration: 148 })]
+    h.spLyrics = { synced: true, source: 'spotify', lines: [{ text: 'Spotify line', begin: 1000 }] }
+
+    const res = await findLyrics(track({ key: 'vk_no_sp_stall', hasLyrics: false }))
+    expect(h.spSearched).toEqual([])
+    expect(res).toBeNull()
+
+    // Once Spotify IS signed in, cross-service Spotify fallback runs normally.
+    setSpotifyPhase('signed-in')
+    const upgraded = await findLyrics(track({ key: 'vk_with_sp', hasLyrics: false }))
+    expect(h.spSearched).toEqual(['A T'])
+    expect(upgraded?.source).toBe('spotify')
+  })
+
+  test('in Tauri, skips VK native and fallback lyrics when VK session is signed out', async () => {
+    h.tauri = true
+    setVkPhase('none')
+    h.found = [track({ key: 'vk_hit', artist: 'A', title: 'T', duration: 148, hasLyrics: true })]
+
+    const res = await findLyrics(track({ key: 'vk_signed_out_track', hasLyrics: true }))
+    expect(h.lyricsOf).toEqual([])
+    expect(h.searched).toEqual([])
+    expect(res).toBeNull()
   })
 })

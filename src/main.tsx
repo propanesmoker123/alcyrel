@@ -29,12 +29,16 @@ import { initSettings, useSettings } from './lib/settings'
 import { invoke, isTauri } from './lib/tauri'
 import { startBridges } from './player/bridges'
 import { runCommand } from './player/commands'
+import { initEqualizer } from './player/equalizer'
 import { openQuickSearch, startQuickSearch } from './quicksearch/bridge'
 import { initPlayer, usePlayer } from './player/store'
 import { setDrmAvailable } from './sc/normalize'
 import { probeDrm } from './sc/playback'
 import { hydrateScWarmState, initScSession, useScSession } from './sc/session'
-import { hydrateSpotifyWarmState, initSpotifySession } from './spotify/session'
+import { initSpotifySession } from './spotify/session'
+import { initYtLocal } from './youtube/localStore'
+import { initYtSession } from './youtube/session'
+import { initExtensionBridge } from './onboarding/store'
 import { setCaptchaHandler } from './vk/api'
 import { startSpotifyBridge } from './spotify/runtime'
 
@@ -82,7 +86,6 @@ async function boot() {
   if (window.location.hash === '#spotify') useService.getState().select('spotify')
   hydrateVkWarmState()
   hydrateScWarmState()
-  hydrateSpotifyWarmState()
   installWarmCacheObserver(queryClient)
   if (isTauri()) void invoke('set_user_agent', { ua: navigator.userAgent }).catch(() => {})
 
@@ -98,7 +101,11 @@ async function boot() {
 
   void initSpotifySession()
   void initScSession()
+  void initYtLocal()
+  void initYtSession()
   void initSession()
+  void initExtensionBridge()
+  void initEqualizer()
   // protected SoundCloud tracks play only where the browser has Widevine or PlayReady; else they stay grey
   void probeDrm().then(setDrmAvailable)
   void showWhatsNew().catch(() => {})
@@ -136,6 +143,11 @@ async function boot() {
       const svc = useService.getState().current
       if (svc === 'spotify') {
         useRouter.getState().push({ name: 'spotify-search', q: '' })
+        void showMainWindow()
+        return
+      }
+      if (svc === 'youtube') {
+        useRouter.getState().push({ name: 'yt-search', q: '' })
         void showMainWindow()
         return
       }

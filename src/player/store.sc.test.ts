@@ -189,19 +189,27 @@ describe('SoundCloud tracks in the player', () => {
     expect(usePlayer.getState().current?.key).toBe('sc_2')
   })
 
-  test('signed out of SoundCloud: the track says so and the player moves on', async () => {
+  test('signed out of SoundCloud: keep the selected track and let the user retry it after sign-in', async () => {
     h.sc.fail = ScApiError.from({ kind: 'signedOut' })
     usePlayer.getState().playList([sc(1), sc(2)], 0)
     await flush()
-    expect(h.toasts[0]).toBe('Войдите в SoundCloud, чтобы слушать этот трек')
-    expect(h.calls.stream).toContain(2)
+    expect(h.toasts).toEqual(['Войдите в SoundCloud, чтобы слушать этот трек'])
+    expect(h.calls.stream).toEqual([1])
+    expect(usePlayer.getState().current?.key).toBe('sc_1')
+    expect(usePlayer.getState().isLoading).toBe(false)
+
+    h.sc.fail = null
+    usePlayer.getState().play()
+    await flush()
+    expect(h.calls.stream).toEqual([1, 1])
+    expect(h.calls.load).toEqual([LINK])
   })
 
   test('five SoundCloud failures in a row stop the player with the SoundCloud message', async () => {
     h.sc.fail = ScApiError.from({ kind: 'network', message: 'x' })
     usePlayer.getState().playList([sc(1), sc(2), sc(3), sc(4), sc(5), sc(6)], 0)
     for (let i = 0; i < 8; i++) await flush()
-    expect(h.toasts.at(-1)).toBe('SoundCloud не отдаёт звук — без VPN он в России не играет')
+    expect(h.toasts.at(-1)).toBe('SoundCloud не отдаёт звук — проверьте подключение к интернету')
     expect(usePlayer.getState().isPlaying).toBe(false)
   })
 

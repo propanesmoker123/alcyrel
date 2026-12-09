@@ -26,7 +26,7 @@ export function normalizeCode(input: string): string | null {
   return group(raw)
 }
 
-export const inviteText = (code: string) => `Слушаем вместе в Nocturne. Код: ${code}`
+export const inviteText = (code: string) => `Слушаем вместе в Alcyrel. Код: ${code}`
 
 /** What the relays see instead of the code: the first 16 hex digits of its SHA-256. */
 export async function roomIdFor(code: string): Promise<string> {

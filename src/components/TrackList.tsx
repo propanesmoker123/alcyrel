@@ -229,9 +229,9 @@ export function TrackList({ tracks, queueSource, queueMeta, playlist, showAlbum 
   }, [])
 
   const onMenu = useCallback((e: MouseEvent, track: Track, index: number) => {
-    const { tracks: curTracks, source: curSource, playlist: curPlaylist, menuExtra: curMenuExtra } = ctxRef.current
+    const { tracks: curTracks, source: curSource, resolvedMeta: curMeta, playlist: curPlaylist, menuExtra: curMenuExtra } = ctxRef.current
     const at = curSource === curTracks ? index : curSource.findIndex((x) => x.key === track.key)
-    openTrackMenu(e, track, { list: curSource, index: at >= 0 ? at : index, playlist: curPlaylist, extra: curMenuExtra?.(track, index) })
+    openTrackMenu(e, track, { list: curSource, index: at >= 0 ? at : index, playlist: curPlaylist, source: curMeta, extra: curMenuExtra?.(track, index) })
   }, [])
   const third = showAlbum || !!note
   const cols = third ? '28px minmax(0, 1.6fr) minmax(0, 1fr) 62px 52px 30px' : '28px minmax(0, 1fr) 62px 52px 30px'

@@ -1,15 +1,45 @@
-.layer {
+@property --c1 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0077ff;
+}
+@property --c2 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #7c3aed;
+}
+@property --c3 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #06b6d4;
+}
+@property --c4 {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: #0b1838;
+}
+
+.layer,
+.npLayer {
   position: absolute;
   inset: 0;
-  z-index: -1;
   overflow: hidden;
-  background: #000;
+  background: #040407;
   pointer-events: none;
+}
+
+.layer {
+  z-index: -1;
+}
+
+.npLayer {
+  z-index: 0;
 }
 
 /* Remove animated/filter surfaces from rendering while the native window is hidden. */
 .layer[data-paused],
-.preset[data-paused] {
+.npLayer[data-paused],
+.pulseWrap[data-paused] {
   display: none;
 }
 
@@ -22,35 +52,149 @@
   filter: blur(var(--wp-blur, 0px)) saturate(var(--wp-sat, 1));
 }
 
-/* Dynamic: the playing artwork, heavily blurred and slowly drifting */
-.dynamic {
+/* Beat-reactive composited container: only transform & child opacity change per frame */
+.pulseWrap {
+  --wp-kick: 0;
+  --wp-energy: 0;
   position: absolute;
-  inset: -25%;
-  filter: blur(110px) saturate(1.5);
-  opacity: 0.85;
+  inset: 0;
+  transform: translateZ(0) scale(calc(1 + var(--wp-energy) * 0.045 + var(--wp-kick) * 0.065));
+  will-change: transform;
+  transition:
+    --c1 1.3s cubic-bezier(0.22, 1, 0.36, 1),
+    --c2 1.3s cubic-bezier(0.22, 1, 0.36, 1),
+    --c3 1.3s cubic-bezier(0.22, 1, 0.36, 1),
+    --c4 1.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
-.dynamic img {
+
+/* Sculpted multi-orb mesh: compact focal clouds (40-48%) separated by deep dark contrast space */
+.mesh {
   position: absolute;
-  width: 60%;
-  height: 60%;
+  inset: -8%;
+  background: radial-gradient(85% 80% at 50% 50%, color-mix(in oklab, var(--c4) 48%, #040407) 0%, #040407 82%);
+  filter: blur(calc(32px + var(--wp-blur, 0px) * 0.55)) saturate(1.26);
+  transform: translateZ(0);
+}
+
+.mesh i {
+  position: absolute;
+  border-radius: 50%;
+  mix-blend-mode: screen;
+  will-change: transform;
+}
+
+/* Primary vivid spot — sweeps from upper-left across center-stage */
+.orb1 {
+  left: 2%;
+  top: -2%;
+  width: 46%;
+  height: 50%;
+  opacity: 0.92;
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--c1) 0%,
+    color-mix(in oklab, var(--c1) 52%, transparent) 36%,
+    transparent 66%
+  );
+  animation: wp-orbit-1 19s var(--ease-in-out) infinite alternate;
+}
+
+/* Secondary contrasting spot — glides across upper-right to lower-center */
+.orb2 {
+  right: 2%;
+  top: 10%;
+  width: 44%;
+  height: 48%;
+  opacity: 0.88;
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--c2) 0%,
+    color-mix(in oklab, var(--c2) 48%, transparent) 36%,
+    transparent 66%
+  );
+  animation: wp-orbit-2 24s var(--ease-in-out) infinite alternate;
+}
+
+/* Highlight accent spot — weaves from bottom-left toward upper-center */
+.orb3 {
+  left: 24%;
+  bottom: -4%;
+  width: 42%;
+  height: 46%;
+  opacity: 0.84;
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--c3) 0%,
+    color-mix(in oklab, var(--c3) 46%, transparent) 35%,
+    transparent 65%
+  );
+  animation: wp-orbit-3 29s var(--ease-in-out) infinite alternate;
+}
+
+/* Deep underglow spot — subtle slow anchor that never floods the dark contrast valleys */
+.orb4 {
+  right: 22%;
+  bottom: 14%;
+  width: 48%;
+  height: 48%;
+  opacity: 0.68;
+  background: radial-gradient(
+    circle at 50% 50%,
+    var(--c4) 0%,
+    color-mix(in oklab, var(--c1) 28%, transparent) 42%,
+    transparent 70%
+  );
+  animation: wp-orbit-4 34s linear infinite;
+}
+
+/* Localized artwork glow spot — never covers the whole screen in a flat beige/grey wash */
+.coverWash {
+  position: absolute;
+  inset: 0;
+  opacity: 0.2;
+  mix-blend-mode: soft-light;
+  filter: blur(68px) saturate(1.4);
+  transform: translateZ(0);
+  transition: opacity 0.9s var(--ease-out);
+}
+
+.coverWash[data-muted] {
+  opacity: 0.08;
+  filter: blur(76px) saturate(1.05);
+}
+
+.coverWash img {
+  position: absolute;
+  left: 18%;
+  top: 16%;
+  width: 46%;
+  height: 46%;
   object-fit: cover;
   border-radius: 50%;
-  transition: opacity 1.2s var(--ease-out);
+  animation: wp-orbit-1 32s var(--ease-in-out) infinite alternate-reverse;
 }
-.dynamic img:nth-child(1) {
-  left: 0;
-  top: 0;
-  animation: wp-drift 70s linear infinite;
+
+/* Beat bloom: GPU-only opacity + scale lift on kicks and choruses */
+.kickBloom {
+  position: absolute;
+  inset: 0;
+  background:
+    radial-gradient(44% 42% at 34% 38%, color-mix(in oklab, var(--c1) 56%, transparent) 0%, transparent 68%),
+    radial-gradient(40% 38% at 68% 58%, color-mix(in oklab, var(--c3) 46%, transparent) 0%, transparent 66%);
+  mix-blend-mode: screen;
+  opacity: calc(var(--wp-energy) * 0.16 + var(--wp-kick) * 0.32);
+  transform: translateZ(0) scale(calc(0.95 + var(--wp-kick) * 0.14));
+  will-change: opacity, transform;
 }
-.dynamic img:nth-child(2) {
-  right: 0;
-  bottom: 0;
-  animation: wp-drift 90s linear infinite reverse;
-}
-@keyframes wp-drift {
-  to {
-    transform: rotate(360deg);
-  }
+
+/* Subtle tactile matte grain prevents 8-bit color banding on dark monitors */
+.grain {
+  position: absolute;
+  inset: 0;
+  opacity: 0.032;
+  mix-blend-mode: overlay;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  background-size: 160px 160px;
 }
 
 .dim {
@@ -58,56 +202,72 @@
   inset: 0;
   background: rgba(0, 0, 0, var(--wp-dim, 0.55));
 }
+
 .vignette {
   position: absolute;
   inset: 0;
-  background: radial-gradient(120% 80% at 70% 0%, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.45) 100%);
+  background:
+    radial-gradient(115% 88% at 58% 28%, rgba(0, 0, 0, 0) 0%, rgba(0, 0, 0, 0.46) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.08) 0%, rgba(0, 0, 0, 0.4) 100%);
 }
 
-/* Presets: slow mesh gradients */
-.preset {
-  position: absolute;
-  inset: -30%;
-  filter: blur(80px);
-  animation: wp-spin 60s linear infinite;
-}
-.preset i {
-  position: absolute;
-  width: 55%;
-  height: 55%;
-  border-radius: 50%;
-  mix-blend-mode: screen;
-}
-.preset i:nth-child(1) {
-  left: 5%;
-  top: 10%;
-  animation: wp-float 24s var(--ease-in-out) infinite alternate;
-}
-.preset i:nth-child(2) {
-  right: 5%;
-  top: 20%;
-  animation: wp-float 30s var(--ease-in-out) infinite alternate-reverse;
-}
-.preset i:nth-child(3) {
-  left: 25%;
-  bottom: 5%;
-  animation: wp-float 36s var(--ease-in-out) infinite alternate;
-}
-@keyframes wp-spin {
-  to {
-    transform: rotate(360deg);
+@keyframes wp-orbit-1 {
+  0% {
+    transform: translate3d(-6%, -4%, 0) scale(0.96);
+  }
+  50% {
+    transform: translate3d(42%, 22%, 0) scale(1.14);
+  }
+  100% {
+    transform: translate3d(18%, 44%, 0) scale(0.92);
   }
 }
-@keyframes wp-float {
-  to {
-    transform: translate(12%, -10%) scale(1.15);
+
+@keyframes wp-orbit-2 {
+  0% {
+    transform: translate3d(6%, -6%, 0) scale(1.08);
+  }
+  50% {
+    transform: translate3d(-44%, 28%, 0) scale(0.9);
+  }
+  100% {
+    transform: translate3d(-20%, -14%, 0) scale(1.16);
+  }
+}
+
+@keyframes wp-orbit-3 {
+  0% {
+    transform: translate3d(-18%, 6%, 0) scale(0.92);
+  }
+  50% {
+    transform: translate3d(28%, -38%, 0) scale(1.16);
+  }
+  100% {
+    transform: translate3d(-8%, -22%, 0) scale(1.04);
+  }
+}
+
+@keyframes wp-orbit-4 {
+  0% {
+    transform: rotate(0deg) translate3d(8%, 0, 0) scale(1);
+  }
+  50% {
+    transform: rotate(180deg) translate3d(8%, 0, 0) scale(1.14);
+  }
+  100% {
+    transform: rotate(360deg) translate3d(8%, 0, 0) scale(1);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .dynamic img,
-  .preset,
-  .preset i {
+  .pulseWrap {
+    transform: none;
+  }
+  .mesh i,
+  .coverWash img {
     animation: none;
+  }
+  .kickBloom {
+    display: none;
   }
 }

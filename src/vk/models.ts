@@ -5,7 +5,7 @@ export interface Cover {
 }
 
 /** Where a track or a playlist comes from. */
-export type ServiceId = 'vk' | 'sc' | 'spotify'
+export type ServiceId = 'vk' | 'sc' | 'spotify' | 'youtube'
 export type AudioServiceId = ServiceId
 
 /** Older saved queues and history have no `service`: they are VK's. */
@@ -18,7 +18,15 @@ export interface Track {
   spotifyId?: string
   /** Spotify: unique playlist item uid used when removing a track from a playlist. */
   spotifyUid?: string
-  /** SoundCloud / Spotify: the track's page — what «Скопировать ссылку» copies. */
+  /** YouTube: the 11-character video id. */
+  youtubeId?: string
+  /** YouTube: channel browse id (`UC...`) and optional avatar/metadata for 16:9 cards. */
+  channelId?: string
+  channelAvatar?: string
+  viewsText?: string
+  publishedText?: string
+  isLive?: boolean
+  /** SoundCloud / Spotify / YouTube: the track's page — what «Скопировать ссылку» copies. */
   permalink?: string
   id: number
   ownerId: number
@@ -47,6 +55,8 @@ export interface Playlist {
   service?: ServiceId
   /** Spotify: the 22-character base62 id of the playlist or album. */
   spotifyId?: string
+  /** YouTube: playlist id (`PL...`, `OLAK...`, `RD...`). */
+  youtubeId?: string
   /** SoundCloud system playlists («Mixed for you»…) are known by urn, not by id. */
   urn?: string
   permalink?: string
@@ -134,7 +144,7 @@ export interface LyricsLine {
   words?: LyricsWord[]
 }
 
-export type LyricsSource = 'vk' | 'spotify' | 'lrclib' | 'netease' | 'kugou' | 'qq' | 'genius' | 'ovh' | 'ai'
+export type LyricsSource = 'vk' | 'spotify' | 'youtube' | 'lrclib' | 'netease' | 'kugou' | 'qq' | 'genius' | 'ovh' | 'ai'
 
 export interface Lyrics {
   synced: boolean

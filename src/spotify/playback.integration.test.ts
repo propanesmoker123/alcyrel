@@ -247,6 +247,7 @@ function createSpotifyVm() {
     },
   }
 
+  let drmEnabled = true
   const emit = (ev: string, payload: unknown) => {
     for (const fn of listeners.get(ev) ?? []) fn(payload)
   }
@@ -261,6 +262,7 @@ function createSpotifyVm() {
     playCalls,
     get pauseCalls() { return pauseCalls },
     get nextCalls() { return nextCalls },
+    setDrm(enabled: boolean) { drmEnabled = enabled },
     setActiveEls(list: LiveMockAudio[]) { activeEls = list },
     setDomMeta(opts: { label?: string; title?: string; pos?: string; dur?: string; sliderMs?: number }) {
       if (opts.label !== undefined) widgetLabel = opts.label
@@ -285,7 +287,7 @@ function createSpotifyVm() {
       return {
         open: true,
         phase: 'ready',
-        drm: true,
+        drm: drmEnabled,
         account: 'in',
         playing: lab.playing(),
         nowPlaying: lab.nowPlaying(),
@@ -335,6 +337,7 @@ vi.mock('hls.js', () => ({ default: { isSupported: () => false, Events: {}, Erro
 vi.mock('../player/preload', () => ({
   clearPreload() {},
   clearPreloadExcept() {},
+  hasPreloadedBlob: () => false,
   syncNextPreload() {},
   takePreloadedSource: () => null,
   takePreloadedBlobUrl: () => null,
@@ -347,6 +350,7 @@ vi.mock('../vk/api', () => ({ getByIds: async (ts: Track[]) => ts, getStreamMix:
 
 ;(globalThis as Record<string, unknown>).Audio = MainWindowAudio
 
+const { toast } = await import('../app/toast')
 const { engine } = await import('../player/engine')
 const { usePlayer, livePlaybackPositionMs } = await import('../player/store')
 const { releaseSpotifyPlayback, spotifyOwnsPlayback, spotifyStatus, startSpotifyBridge, useSpotify } = await import('./runtime')
@@ -516,7 +520,7 @@ describe('Live E2E Spotify playback integration (filter.js + engine + runtime + 
     expect(usePlayer.getState().isPlaying).toBe(true)
   })
 
-  test('post-roll ad advances Nocturne queue cleanly, pre-roll ad fast-forwards safely, and Track B unmutes in 0ms despite lagging DOM ad label', async () => {
+  test('post-roll ad advances Alcyrel queue cleanly, pre-roll ad fast-forwards safely, and Track B unmutes in 0ms despite lagging DOM ad label', async () => {
     const vm = harness.vm!
     const idA = '1111111111111111111111'
     const idB = '2222222222222222222222'
@@ -573,7 +577,7 @@ describe('Live E2E Spotify playback integration (filter.js + engine + runtime + 
     await vi.advanceTimersByTimeAsync(950)
     expect(usePlayer.getState().current?.key).toBe(trackA.key)
 
-    // Track A ends and Spotify enters post-roll ad -> Nocturne advances immediately to Track B
+    // Track A ends and Spotify enters post-roll ad -> Alcyrel advances immediately to Track B
     vm.hState.track_window = {
       current_track: { uri: 'spotify:ad:postroll', name: 'Реклама' },
       previous_tracks: [{ uri: `spotify:track:${idA}` }],
@@ -823,7 +827,7 @@ describe('Live E2E Spotify playback integration (filter.js + engine + runtime + 
     vm.hState.position = 29_900
     vm.emitState()
 
-    // Nocturne advances to Track 31 (undøne)
+    // Alcyrel advances to Track 31 (undøne)
     await vi.advanceTimersByTimeAsync(500)
     expect(usePlayer.getState().current?.key).toBe(t31.key)
     expect(usePlayer.getState().isPlaying).toBe(true)
@@ -838,5 +842,33 @@ describe('Live E2E Spotify playback integration (filter.js + engine + runtime + 
     // MUST stay on Track 31 (undøne) — NEVER cascade-skip to Track 32!
     expect(usePlayer.getState().current?.key).toBe(t31.key)
     expect(playCalls.filter((u) => u.endsWith(t31.spotifyId!))).toHaveLength(1)
+  })
+
+  test('fatal Widevine DRM failure surfaces the exact DRM toast immediately without retrying', async () => {
+    const vm = harness.vm!
+    vm.setDrm(false)
+    vi.mocked(toast).mockClear()
+    const tr = spTrack('5cOdK2wGLETKBW3PvgPWqT', 'DRM Track', 180)
+    let attempts = 0
+
+    vm.setOnPlayUri((uri) => {
+      attempts++
+      vm.hState.track_window = { current_track: { uri, name: tr.title }, previous_tracks: [] }
+      vm.hState.paused = true
+      vm.audioEl.paused = true
+      vm.emitError('MEDIA_NOT_SUPPORTED', 'NO_LICENSE')
+      vm.emitState()
+    })
+
+    usePlayer.getState().playList([tr], 0)
+    await vi.advanceTimersByTimeAsync(1200)
+
+    expect(attempts).toBe(1)
+    expect(usePlayer.getState().isPlaying).toBe(false)
+    expect(usePlayer.getState().isLoading).toBe(false)
+    expect(vi.mocked(toast)).toHaveBeenCalledWith(
+      'Widevine DRM недоступен в WebView2 — воспроизведение Spotify невозможно',
+      'error',
+    )
   })
 })

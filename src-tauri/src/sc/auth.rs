@@ -128,10 +128,52 @@ pub fn token_from(body: &serde_json::Value) -> Option<String> {
     body.get("access_token").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// Runs in the login window. Top-level (not in soundcloud.com's iframe), the sign-in page posts its
-/// result with `window.parent.postMessage` — to itself: this turns `{action: 'code'}` into a visit
-/// to the callback address (which `on_navigation` catches and cancels) and `{action: 'close'}` into
-/// a cancelled one.
+pub fn refresh_token_from(body: &serde_json::Value) -> Option<String> {
+    body.get("refresh_token")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty() && s.len() <= 2048 && s.bytes().all(|b| b.is_ascii_graphic()))
+        .map(str::to_string)
+}
+
+pub fn refresh_form(refresh_token: &str, client_id: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("grant_type", "refresh_token".to_string()),
+        ("refresh_token", refresh_token.to_string()),
+        ("client_id", client_id.to_string()),
+    ]
+}
+
+/// Extracts the `client_id` claim from a SoundCloud OAuth 2.1 JWT access token, if present.
+/// Used when refreshing an expired browser `oauth_token` via `oauth_refresh_token`, because
+/// SoundCloud binds the refresh token to the `client_id` that originally issued it.
+pub fn jwt_client_id(token: &str) -> Option<String> {
+    let mut parts = token.split('.');
+    let _header = parts.next()?;
+    let payload_b64 = parts.next()?;
+    let _sig = parts.next()?;
+    if parts.next().is_some() || payload_b64.is_empty() || payload_b64.len() > 8192 {
+        return None;
+    }
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload_b64.trim_end_matches('=').as_bytes())
+        .ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&decoded).ok()?;
+    json.get("client_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| {
+            !s.is_empty()
+                && s.len() <= 128
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+        .map(str::to_owned)
+}
+
+/// Runs in the main login window. Top-level (not in soundcloud.com's iframe), the sign-in page
+/// posts its result with `window.parent.postMessage` — to itself: this turns `{action: 'code'}`
+/// into a visit to the callback address (which `on_navigation` catches and cancels) and
+/// `{action: 'close'}` into a cancelled one.
 pub const INIT_SCRIPT: &str = r#"(() => {
   if (window.top !== window || location.hostname !== 'secure.soundcloud.com') return
   const CALLBACK = 'https://soundcloud.com/signin/callback'
@@ -141,6 +183,23 @@ pub const INIT_SCRIPT: &str = r#"(() => {
       const d = typeof data === 'string' ? JSON.parse(data) : data
       if (d && d.action === 'code' && typeof d.query === 'string') { location.href = CALLBACK + '?' + (d.query[0] === '?' ? d.query.slice(1) : d.query); return }
       if (d && d.action === 'close') { location.href = CALLBACK + '?error=cancelled'; return }
+    } catch {}
+    return orig.apply(this, [data, ...rest])
+  }
+})()"#;
+
+/// Runs in OAuth popups (Google, Apple, Facebook). Forwards `{action: 'code'}` to the callback
+/// even when COOP clears `window.opener`, but handles `{action: 'close'}` by closing only the
+/// popup instead of cancelling the parent sign-in window.
+pub const POPUP_INIT_SCRIPT: &str = r#"(() => {
+  if (window.top !== window || location.hostname !== 'secure.soundcloud.com') return
+  const CALLBACK = 'https://soundcloud.com/signin/callback'
+  const orig = window.postMessage
+  window.postMessage = function (data, ...rest) {
+    try {
+      const d = typeof data === 'string' ? JSON.parse(data) : data
+      if (d && d.action === 'code' && typeof d.query === 'string') { location.href = CALLBACK + '?' + (d.query[0] === '?' ? d.query.slice(1) : d.query); return }
+      if (d && d.action === 'close') { window.close(); return }
     } catch {}
     return orig.apply(this, [data, ...rest])
   }
@@ -291,5 +350,28 @@ mod tests {
         assert_eq!(keys, ["grant_type", "code", "code_verifier", "redirect_uri", "client_id"]);
         assert_eq!(form[0].1, "authorization_code");
         assert_eq!(form[3].1, REDIRECT_URI);
+    }
+
+    #[test]
+    fn jwt_client_id_extracts_valid_claim_and_rejects_malformed_tokens() {
+        let header = URL_SAFE_NO_PAD.encode(r#"{"alg":"RS256"}"#);
+        let payload = URL_SAFE_NO_PAD.encode(r#"{"sub":"123","client_id":"ZQwbK1JR6Svs9xsJzQ0oDqiegz0A2U8d"}"#);
+        let jwt = format!("{header}.{payload}.sig");
+        assert_eq!(
+            jwt_client_id(&jwt).as_deref(),
+            Some("ZQwbK1JR6Svs9xsJzQ0oDqiegz0A2U8d")
+        );
+        assert_eq!(jwt_client_id("2-298427-123456-abc"), None);
+        assert_eq!(jwt_client_id("a.b.c.d"), None);
+    }
+
+    #[test]
+    fn init_scripts_scope_to_secure_host_and_popup_never_cancels_parent() {
+        assert!(INIT_SCRIPT.contains("location.hostname !== 'secure.soundcloud.com'"));
+        assert!(INIT_SCRIPT.contains("?error=cancelled"));
+        assert!(POPUP_INIT_SCRIPT.contains("location.hostname !== 'secure.soundcloud.com'"));
+        assert!(POPUP_INIT_SCRIPT.contains("d.action === 'code'"));
+        assert!(POPUP_INIT_SCRIPT.contains("window.close()"));
+        assert!(!POPUP_INIT_SCRIPT.contains("error=cancelled"));
     }
 }

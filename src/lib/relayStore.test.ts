@@ -113,6 +113,14 @@ describe('stored records on relays', () => {
     expect(Array.from(second.publicKey)).toEqual(Array.from(first.publicKey))
     expect(h.saved.has('album-keys')).toBe(true)
   })
+
+  test('an invalid stored signing key does not prevent album sync from starting', async () => {
+    const invalid = '0'.repeat(64)
+    h.saved.set('album-keys', { secret: invalid })
+    const recovered = await loadDeviceKeys()
+    expect(h.saved.get('album-keys')).not.toEqual({ secret: invalid })
+    expect((await loadDeviceKeys()).publicKey).toEqual(recovered.publicKey)
+  })
 })
 
 describe('asking the relays', () => {

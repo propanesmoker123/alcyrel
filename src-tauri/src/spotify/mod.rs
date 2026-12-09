@@ -1,28 +1,31 @@
 mod rules;
-mod browser_login;
-mod session_cookies;
+mod player_login;
+pub(crate) mod oauth;
 
-use std::sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Mutex};
-use std::time::Duration;
+use std::sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc, Mutex};
+use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, State, Webview, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, State, Webview, WebviewUrl};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
 use tokio::sync::oneshot;
 
 pub const LABEL: &str = "spotify-player";
-const POPUP: &str = "spotify-login-";
-static POPUPS: AtomicU32 = AtomicU32::new(0);
+const HOME_RELOAD_COOLDOWN: Duration = Duration::from_secs(3);
 pub struct SpotifyState {
     enabled: AtomicBool,
     ready: AtomicBool,
     harmony_ready: AtomicBool,
     cookie_checked: AtomicBool,
     has_cookie: AtomicBool,
+    applying_extension: AtomicBool,
+    page_started: AtomicU32,
+    page_finished_seq: AtomicU32,
+    last_home_reload: Mutex<Option<Instant>>,
+    login_window: Mutex<Option<String>>,
     gate: tokio::sync::Mutex<()>,
     playback_revision: AtomicU32,
     playback_dispatch: tokio::sync::Mutex<()>,
-    login: tokio::sync::Mutex<Option<browser_login::BrowserLogin>>,
 }
 impl SpotifyState {
     pub fn new() -> Self {
@@ -32,11 +35,39 @@ impl SpotifyState {
             harmony_ready: AtomicBool::new(false),
             cookie_checked: AtomicBool::new(false),
             has_cookie: AtomicBool::new(false),
+            applying_extension: AtomicBool::new(false),
+            page_started: AtomicU32::new(0),
+            page_finished_seq: AtomicU32::new(0),
+            last_home_reload: Mutex::new(None),
+            login_window: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
             playback_revision: AtomicU32::new(0),
             playback_dispatch: tokio::sync::Mutex::new(()),
-            login: tokio::sync::Mutex::new(None),
         }
+    }
+
+    pub fn is_signed_in(&self) -> bool {
+        self.has_cookie.load(Ordering::Relaxed)
+    }
+
+    fn record_page_load_started(&self) -> u32 {
+        self.page_started.fetch_add(1, Ordering::AcqRel).wrapping_add(1)
+    }
+
+    fn record_page_load_finished(&self) -> u32 {
+        let seq = self.page_started.load(Ordering::Acquire);
+        self.page_finished_seq.store(seq, Ordering::Release);
+        seq
+    }
+
+    fn page_started_seq(&self) -> u32 {
+        self.page_started.load(Ordering::Acquire)
+    }
+
+    fn has_navigation_finished_after(&self, started_before: u32) -> bool {
+        let finished = self.page_finished_seq.load(Ordering::Acquire);
+        let started = self.page_started.load(Ordering::Acquire);
+        finished > started_before && started == finished
     }
 
     fn next_playback_revision(&self) -> u32 {
@@ -46,13 +77,17 @@ impl SpotifyState {
     fn is_current_playback(&self, revision: u32) -> bool {
         self.playback_revision.load(Ordering::Relaxed) == revision
     }
-}
-pub fn shutdown(app: &AppHandle) {
-    if let Ok(mut login) = app.state::<SpotifyState>().login.try_lock() { login.take(); }
-}
-pub fn cleanup_login_profiles(app: &AppHandle) {
-    // Called at startup before any login, after the single-instance guard has run.
-    if let Ok(root) = app.path().app_local_data_dir() { browser_login::cleanup_orphans(&root.join("spotify-chrome-login")); }
+
+    fn allow_home_reload(&self, now: Instant) -> bool {
+        let Ok(mut last) = self.last_home_reload.lock() else { return false };
+        if let Some(prev) = *last {
+            if now.saturating_duration_since(prev) < HOME_RELOAD_COOLDOWN {
+                return false;
+            }
+        }
+        *last = Some(now);
+        true
+    }
 }
 pub fn prewarm_if_active(app: AppHandle) {
     let Ok(dir) = app.path().app_data_dir() else { return };
@@ -62,12 +97,7 @@ pub fn prewarm_if_active(app: AppHandle) {
         .and_then(|v| v["data"].as_str().map(|s| s == "spotify"))
         .unwrap_or(false);
     if !is_spotify { return; }
-    let filter_enabled = std::fs::read_to_string(dir.join("spotify-filter.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v["data"].as_bool())
-        .unwrap_or(true);
-    app.state::<SpotifyState>().enabled.store(filter_enabled, Ordering::Relaxed);
+    app.state::<SpotifyState>().enabled.store(true, Ordering::Relaxed);
     tauri::async_runtime::spawn(async move {
         let Ok(url) = rules::target_url("home", None) else { return };
         let st = app.state::<SpotifyState>();
@@ -79,7 +109,8 @@ fn main_only(window: &Webview) -> Result<(), String> {
     if window.label() != "main" { return Err("Команда доступна только в главном окне".into()); }
     Ok(())
 }
-fn script_error(_: impl std::fmt::Display) -> String { "Страница Spotify не ответила. Попробуйте обновить её.".into() }
+const SCRIPT_ERROR: &str = "Страница Spotify не ответила. Попробуйте обновить её.";
+fn script_error(_: impl std::fmt::Display) -> String { SCRIPT_ERROR.into() }
 fn flush_diag(items: Option<&Value>) {
     let Some(list) = items.and_then(|v| v.as_array()) else { return };
     for item in list.iter().filter_map(|v| v.as_str()).take(10) {
@@ -104,6 +135,9 @@ fn has_sp_dc(view: &Webview) -> bool {
         .map(|list| list.iter().any(|c| c.name() == "sp_dc" && !c.value().is_empty()))
         .unwrap_or(false)
 }
+fn spotify_webview_profile(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().app_local_data_dir().map_err(script_error)?.join("spotify-webview"))
+}
 fn checked_bounds(app: &AppHandle, b: &Bounds) -> Result<Rect, String> {
     let window = app.get_window("main").ok_or("Главное окно закрыто")?;
     let size = window.inner_size().map_err(script_error)?.to_logical::<f64>(window.scale_factor().map_err(script_error)?);
@@ -120,57 +154,38 @@ fn ensure_webview(app: &AppHandle, st: &SpotifyState, rect: Rect, url: url::Url,
         }
         return Ok((view, false));
     }
-    let profile = app.path().app_local_data_dir().map_err(script_error)?.join("spotify-webview");
-    let popup_profile = profile.clone();
-    let popup_app = app.clone();
-    let popup_navigation_app = app.clone();
+    let profile = spotify_webview_profile(app)?;
     let page_app = app.clone();
-    let navigation_app = app.clone();
     let init = format!("{}\nwindow.__nocturneSpotifyLab?.configure({});\n{}", include_str!("filter.js"), st.enabled.load(Ordering::Relaxed),
         "if(location.origin==='https://open.spotify.com') { window.__nocturneSpotifyDrm=null; navigator.requestMediaKeySystemAccess?.('com.widevine.alpha',[{initDataTypes:['cenc'],audioCapabilities:[{contentType:'audio/mp4; codecs=\"mp4a.40.2\"'}]}]).then(()=>{window.__nocturneSpotifyDrm=true}).catch(()=>{window.__nocturneSpotifyDrm=false}); }");
     let builder = WebviewBuilder::new(LABEL, WebviewUrl::External(url))
         .data_directory(profile)
         .initialization_script(init)
-        .on_navigation(move |url| {
-            if matches!(url.host_str(), Some("accounts.google.com" | "appleid.apple.com" | "idmsa.apple.com" | "www.facebook.com")) && rules::allowed_navigation(url) {
-                let _ = navigation_app.emit_to("main", "spotify:external-login", ());
-                return false;
-            }
-            rules::allowed_navigation(url)
-        })
+        .on_navigation(rules::allowed_navigation)
         .on_download(|_,_| false)
-        .on_new_window(move |url, features| {
-            if !rules::allowed_navigation(&url) { return NewWindowResponse::Deny; }
-            if !matches!(url.host_str(), Some("open.spotify.com" | "accounts.spotify.com" | "www.spotify.com")) {
-                let _ = popup_app.emit_to("main", "spotify:external-login", ());
-                return NewWindowResponse::Deny;
-            }
-            if popup_app.webview_windows().keys().filter(|label| label.starts_with(POPUP)).count() >= 2 { return NewWindowResponse::Deny; }
-            let label = format!("{POPUP}{}", POPUPS.fetch_add(1,Ordering::Relaxed));
-            let navigation_app = popup_navigation_app.clone();
-            match WebviewWindowBuilder::new(&popup_app,label,WebviewUrl::External("about:blank".parse().unwrap()))
-                .window_features(features).data_directory(popup_profile.clone()).title("Вход в Spotify — Nocturne")
-                .on_navigation(move |url| {
-                    if rules::allowed_navigation(url) && !matches!(url.host_str(), Some("open.spotify.com" | "accounts.spotify.com" | "www.spotify.com")) {
-                        let _ = navigation_app.emit_to("main", "spotify:external-login", ()); return false;
-                    }
-                    url.as_str() == "about:blank" || rules::allowed_navigation(url)
-                })
-                .on_new_window(|_,_| NewWindowResponse::Deny).build() {
-                Ok(window) => NewWindowResponse::Create { window }, Err(_) => NewWindowResponse::Deny,
-            }
-        })
+        .on_new_window(|_, _| NewWindowResponse::Deny)
         .on_page_load(move |view, payload| {
             match payload.event() {
                 PageLoadEvent::Started => {
                     let st = page_app.state::<SpotifyState>();
                     st.ready.store(false, Ordering::Relaxed);
                     st.harmony_ready.store(false, Ordering::Relaxed);
+                    st.record_page_load_started();
                 }
                 PageLoadEvent::Finished => {
-                    let enabled = page_app.state::<SpotifyState>().enabled.load(Ordering::Relaxed);
+                    let st = page_app.state::<SpotifyState>();
+                    st.record_page_load_finished();
+                    let enabled = st.enabled.load(Ordering::Relaxed);
                     let _ = view.eval(format!("window.__nocturneSpotifyLab?.configure({enabled})"));
-                    let _ = page_app.emit_to("main","spotify:page",());
+                    // Avoid firing premature frontend refreshes while browser_login or extension
+                    // handoff is still verifying or rolling back cookies; they emit spotify:page once confirmed.
+                    if !page_app
+                        .state::<crate::browser_login::BrowserLoginState>()
+                        .is_active(crate::deep_link::AuthService::Spotify)
+                        && !st.applying_extension.load(Ordering::Acquire)
+                    {
+                        let _ = page_app.emit_to("main", "spotify:page", ());
+                    }
                 }
             }
         });
@@ -180,10 +195,86 @@ fn ensure_webview(app: &AppHandle, st: &SpotifyState, rect: Rect, url: url::Url,
     Ok((child, true))
 }
 
-async fn hidden_ready_view(app: &AppHandle, st: &SpotifyState) -> Result<Webview, String> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HiddenPageProbe {
+    Ready,
+    Region,
+    Login,
+    Loading,
+}
+
+fn parse_hidden_probe(raw: &str) -> HiddenPageProbe {
+    match raw.trim().trim_matches('"') {
+        "ready" => HiddenPageProbe::Ready,
+        "region" => HiddenPageProbe::Region,
+        "login" => HiddenPageProbe::Login,
+        _ => HiddenPageProbe::Loading,
+    }
+}
+
+fn should_reload_hidden_home(url: &url::Url) -> bool {
+    url.scheme() != "https" || url.host_str() != Some("open.spotify.com")
+}
+
+/// Whether `spotify_status` may promote `has_sp_dc` to `account = "in"` when `filter.js` has not
+/// confirmed the DOM/token yet. Only safe on the actual `open.spotify.com` player (`phase == "ready"`).
+fn can_use_cookie_account_fallback(phase: Option<&str>) -> bool {
+    phase == Some("ready")
+}
+
+fn is_verified_spotify_me(profile: &Value, page_account: Option<&str>) -> bool {
+    let Some(id) = profile.get("id").and_then(Value::as_str).map(str::trim) else {
+        return false;
+    };
+    if id.is_empty() {
+        return false;
+    }
+    id != "spotify_user" || page_account == Some("in")
+}
+
+fn is_spotify_teardown_error(err: &str) -> bool {
+    matches!(
+        err,
+        "Плеер Spotify не готов" | "Ошибка запроса Spotify (MISSING)" | "MISSING"
+    )
+}
+
+fn should_retry_spotify_me_error(err: &str, reloaded_during_me: bool) -> bool {
+    is_spotify_teardown_error(err)
+        || (reloaded_during_me && matches!(err, "SIGNED_OUT" | SCRIPT_ERROR))
+}
+
+const HIDDEN_PROBE_SCRIPT: &str = r#"(() => {
+  if (location.origin === 'https://open.spotify.com' && window.__nocturneSpotifyLab) return 'ready';
+  if (location.origin === 'https://www.spotify.com' && location.pathname.includes('why-not-available')) return 'region';
+  if (['https://accounts.spotify.com','https://accounts.google.com','https://appleid.apple.com','https://idmsa.apple.com','https://www.facebook.com'].includes(location.origin)) return 'login';
+  return 'loading';
+})()"#;
+
+async fn hidden_ready_view(app: &AppHandle, st: &SpotifyState, allow_non_ready: bool) -> Result<Webview, String> {
+    let mut did_reload = false;
+    let mut started_before = st.page_started_seq();
     let view = if let Some(v) = app.get_webview(LABEL) {
-        if st.ready.load(Ordering::Relaxed) {
+        let off_home = v.url().map(|u| should_reload_hidden_home(&u)).unwrap_or(false);
+        if st.ready.load(Ordering::Relaxed) && !off_home {
             return Ok(v);
+        }
+        if off_home {
+            let _gate = st.gate.lock().await;
+            // Re-check inside gate and throttle so concurrent callers never cancel each other's navigation.
+            if v.url().map(|u| should_reload_hidden_home(&u)).unwrap_or(false) && st.allow_home_reload(Instant::now()) {
+                st.ready.store(false, Ordering::Relaxed);
+                st.harmony_ready.store(false, Ordering::Relaxed);
+                let app_seq = app.clone();
+                if let Ok(seq) = crate::navigate_after_seq(&v, rules::target_url("home", None)?, move || {
+                    app_seq.state::<SpotifyState>().page_started_seq()
+                })
+                .await
+                {
+                    started_before = seq;
+                    did_reload = true;
+                }
+            }
         }
         v
     } else {
@@ -191,21 +282,47 @@ async fn hidden_ready_view(app: &AppHandle, st: &SpotifyState) -> Result<Webview
         let _gate = st.gate.lock().await;
         ensure_webview(app, st, hidden_rect(), rules::target_url("home", None)?, false, false)?.0
     };
-    let ready = tokio::time::timeout(Duration::from_secs(12), async {
+    let probe = tokio::time::timeout(Duration::from_secs(12), async {
         for step in 0..70 {
-            if eval(&view, "Boolean(location.origin === 'https://open.spotify.com' && window.__nocturneSpotifyLab)").await.as_deref() == Ok("true") {
-                st.ready.store(true, Ordering::Relaxed);
-                return true;
+            if let Ok(raw) = eval(&view, HIDDEN_PROBE_SCRIPT).await {
+                match parse_hidden_probe(&raw) {
+                    HiddenPageProbe::Ready => {
+                        st.ready.store(true, Ordering::Relaxed);
+                        return HiddenPageProbe::Ready;
+                    }
+                    other @ (HiddenPageProbe::Region | HiddenPageProbe::Login)
+                        if !did_reload || st.has_navigation_finished_after(started_before) =>
+                    {
+                        return other;
+                    }
+                    _ => {}
+                }
             }
             let delay_ms = if step < 8 { 30 } else if step < 20 { 55 } else { 100 };
             tokio::time::sleep(Duration::from_millis(delay_ms)).await;
         }
-        false
+        HiddenPageProbe::Loading
     }).await;
-    if matches!(ready, Ok(true)) {
-        return Ok(view);
+    match probe {
+        Ok(HiddenPageProbe::Ready) => Ok(view),
+        Ok(HiddenPageProbe::Region) => {
+            if allow_non_ready {
+                Ok(view)
+            } else {
+                Err("Spotify недоступен в этом регионе — включите VPN".into())
+            }
+        }
+        Ok(HiddenPageProbe::Login) => {
+            if allow_non_ready {
+                Ok(view)
+            } else {
+                st.has_cookie.store(false, Ordering::Relaxed);
+                st.cookie_checked.store(true, Ordering::Relaxed);
+                Err("SIGNED_OUT".into())
+            }
+        }
+        _ => Err("Страница Spotify ещё загружается. Повторите через пару секунд.".into()),
     }
-    Err("Страница Spotify ещё загружается. Повторите через пару секунд.".into())
 }
 
 async fn run_lab_job(view: &Webview, spec: Value) -> Result<Value, String> {
@@ -284,14 +401,15 @@ pub async fn spotify_filter(app: AppHandle, window: Webview, enabled: bool, st: 
 #[tauri::command]
 pub async fn spotify_close(app: AppHandle, window: Webview, st: State<'_, SpotifyState>) -> Result<(), String> {
     main_only(&window)?;
+    app.state::<crate::browser_login::BrowserLoginState>()
+        .cancel_and_wait(crate::deep_link::AuthService::Spotify)
+        .await;
     st.next_playback_revision();
     st.ready.store(false, Ordering::Relaxed);
     st.harmony_ready.store(false, Ordering::Relaxed);
     st.cookie_checked.store(false, Ordering::Relaxed);
-    let prev_login = st.login.lock().await.take();
-    if let Some(login) = prev_login { login.close().await; }
     let _gate = st.gate.lock().await;
-    for (label, popup) in app.webview_windows() { if label.starts_with(POPUP) { let _ = popup.destroy(); } }
+    player_login::close(&app, &st)?;
     if let Some(view) = app.get_webview(LABEL) {
         view.close().map_err(script_error)?;
         for _ in 0..40 {
@@ -336,11 +454,432 @@ fn sanitize_fallback_embed(raw: Option<&Value>) -> Value {
     json!({ "entity": entity, "id": id })
 }
 
+async fn login_via_browser(app: &AppHandle, st: &SpotifyState) -> Result<bool, String> {
+    if player_login::is_open(st)
+        || app
+            .state::<crate::browser_login::BrowserLoginState>()
+            .is_active(crate::deep_link::AuthService::Spotify)
+    {
+        return Err("Завершите текущий вход Spotify.".into());
+    }
+
+    let wrote_cookies = Arc::new(AtomicBool::new(false));
+    let wrote_cookies_inner = Arc::clone(&wrote_cookies);
+    let app_inner = app.clone();
+    let authenticated = crate::browser_login::run_service_login(
+        app,
+        crate::deep_link::AuthService::Spotify,
+        move |validated| {
+            let app = app_inner.clone();
+            let wrote_cookies = Arc::clone(&wrote_cookies_inner);
+            async move {
+                use crate::browser_login::{BrowserLoginState, HandoffOutcome};
+                if !app
+                    .state::<BrowserLoginState>()
+                    .is_active(crate::deep_link::AuthService::Spotify)
+                {
+                    return HandoffOutcome::Failed("Вход Spotify отменён.".into());
+                }
+                let _ = app.emit_to("main", "spotify:browser-returned", true);
+                let st = app.state::<SpotifyState>();
+                let home_url = match rules::target_url("home", None) {
+                    Ok(u) => u,
+                    Err(err) => return HandoffOutcome::Failed(err),
+                };
+
+                let (view, started_before) = {
+                    let _gate = st.gate.lock().await;
+                    if !app
+                        .state::<BrowserLoginState>()
+                        .is_active(crate::deep_link::AuthService::Spotify)
+                    {
+                        return HandoffOutcome::Failed("Вход Spotify отменён.".into());
+                    }
+                    let (view, _) =
+                        match ensure_webview(&app, &st, hidden_rect(), home_url.clone(), false, false)
+                        {
+                            Ok(v) => v,
+                            Err(err) => return HandoffOutcome::Failed(err),
+                        };
+                    wrote_cookies.store(true, Ordering::Release);
+                    crate::stop_webview(&view).await;
+                    let _ = crate::clear_webview_profile(&view).await;
+                    if let Err(err) = crate::session_cookies::write(
+                        &view,
+                        validated.cookies,
+                        "Не удалось передать вход в плеер Spotify.",
+                    )
+                    .await
+                    {
+                        return HandoffOutcome::Failed(err);
+                    }
+                    st.ready.store(false, Ordering::Relaxed);
+                    st.harmony_ready.store(false, Ordering::Relaxed);
+                    st.cookie_checked.store(false, Ordering::Relaxed);
+                    st.has_cookie.store(false, Ordering::Relaxed);
+                    let app_seq = app.clone();
+                    let started_before = match crate::navigate_after_seq(&view, home_url, move || {
+                        app_seq.state::<SpotifyState>().page_started_seq()
+                    })
+                    .await
+                    .map_err(script_error)
+                    {
+                        Ok(seq) => seq,
+                        Err(err) => return HandoffOutcome::Failed(err),
+                    };
+                    (view, started_before)
+                };
+
+                let mut retried = false;
+                loop {
+                    if retried {
+                        st.ready.store(false, Ordering::Relaxed);
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        if !app
+                            .state::<BrowserLoginState>()
+                            .is_active(crate::deep_link::AuthService::Spotify)
+                        {
+                            return HandoffOutcome::Failed("Вход Spotify отменён.".into());
+                        }
+                    }
+
+                    let probe = tokio::time::timeout(Duration::from_secs(20), async {
+                        for step in 0..130 {
+                            if !app
+                                .state::<BrowserLoginState>()
+                                .is_active(crate::deep_link::AuthService::Spotify)
+                            {
+                                return HiddenPageProbe::Loading;
+                            }
+                            if st.has_navigation_finished_after(started_before) {
+                                if let Ok(raw) = eval(&view, HIDDEN_PROBE_SCRIPT).await {
+                                    if st.has_navigation_finished_after(started_before) {
+                                        match parse_hidden_probe(&raw) {
+                                            HiddenPageProbe::Ready => {
+                                                st.ready.store(true, Ordering::Relaxed);
+                                                return HiddenPageProbe::Ready;
+                                            }
+                                            other @ (HiddenPageProbe::Region | HiddenPageProbe::Login) => {
+                                                return other;
+                                            }
+                                            HiddenPageProbe::Loading => {}
+                                        }
+                                    }
+                                }
+                            }
+                            let delay_ms = if step < 10 { 40 } else if step < 25 { 80 } else { 150 };
+                            tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                        }
+                        HiddenPageProbe::Loading
+                    })
+                    .await;
+
+                    if !app
+                        .state::<BrowserLoginState>()
+                        .is_active(crate::deep_link::AuthService::Spotify)
+                    {
+                        return HandoffOutcome::Failed("Вход Spotify отменён.".into());
+                    }
+
+                    match probe {
+                        Ok(HiddenPageProbe::Region) => {
+                            return HandoffOutcome::Failed(
+                                "Spotify недоступен в этом регионе — включите VPN".into(),
+                            );
+                        }
+                        Ok(HiddenPageProbe::Login) => {
+                            st.has_cookie.store(false, Ordering::Relaxed);
+                            st.cookie_checked.store(true, Ordering::Relaxed);
+                            let _ = app.emit_to("main", "spotify:browser-returned", false);
+                            return HandoffOutcome::NeedLogin;
+                        }
+                        Ok(HiddenPageProbe::Ready) => {}
+                        _ => {
+                            return HandoffOutcome::Failed(
+                                "Страница Spotify не успела загрузиться. Проверьте сеть или VPN и повторите."
+                                    .into(),
+                            );
+                        }
+                    }
+
+                    let nav_before_me = st.page_started_seq();
+                    let me_res = run_lab_job(
+                        &view,
+                        json!({ "kind": "api", "method": "GET", "path": "/me?fresh=1", "fallbackEmbed": Value::Null }),
+                    )
+                    .await;
+                    let reloaded_during_me = st.page_started_seq() != nav_before_me;
+
+                    match me_res {
+                        Ok(profile) => {
+                            let page_account_raw = eval(&view, "window.__nocturneSpotifyLab?.account() ?? null")
+                                .await
+                                .unwrap_or_default();
+                            let page_account: Option<String> = serde_json::from_str(&page_account_raw).ok();
+                            if !app
+                                .state::<BrowserLoginState>()
+                                .is_active(crate::deep_link::AuthService::Spotify)
+                            {
+                                return HandoffOutcome::Failed("Вход Spotify отменён.".into());
+                            }
+                            if is_verified_spotify_me(&profile, page_account.as_deref()) {
+                                st.has_cookie.store(true, Ordering::Relaxed);
+                                st.cookie_checked.store(true, Ordering::Relaxed);
+                                return HandoffOutcome::Authenticated;
+                            } else if !retried && st.page_started_seq() != nav_before_me {
+                                crate::journal::write(
+                                    "spotify",
+                                    "browser login /me verification interrupted by page reload, retrying once",
+                                );
+                                retried = true;
+                                continue;
+                            } else {
+                                st.has_cookie.store(false, Ordering::Relaxed);
+                                st.cookie_checked.store(true, Ordering::Relaxed);
+                                let _ = app.emit_to("main", "spotify:browser-returned", false);
+                                return HandoffOutcome::NeedLogin;
+                            }
+                        }
+                        Err(e) if !retried && should_retry_spotify_me_error(&e, reloaded_during_me) => {
+                            crate::journal::write(
+                                "spotify",
+                                &format!("browser login /me interrupted by page reload ({e}), retrying once"),
+                            );
+                            retried = true;
+                            continue;
+                        }
+                        Err(e) if e == "SIGNED_OUT" => {
+                            st.has_cookie.store(false, Ordering::Relaxed);
+                            st.cookie_checked.store(true, Ordering::Relaxed);
+                            let _ = app.emit_to("main", "spotify:browser-returned", false);
+                            return HandoffOutcome::NeedLogin;
+                        }
+                        Err(other) => return HandoffOutcome::Failed(other),
+                    }
+                }
+            }
+        },
+    )
+    .await;
+
+    match authenticated {
+        Ok(true) => {
+            let _ = app.emit_to("main", "spotify:page", ());
+            Ok(true)
+        }
+        other => {
+            if wrote_cookies.load(Ordering::Acquire) {
+                let _gate = st.gate.lock().await;
+                st.ready.store(false, Ordering::Relaxed);
+                st.harmony_ready.store(false, Ordering::Relaxed);
+                st.cookie_checked.store(false, Ordering::Relaxed);
+                st.has_cookie.store(false, Ordering::Relaxed);
+                if let Some(view) = app.get_webview(LABEL) {
+                    crate::stop_webview(&view).await;
+                    let _ = crate::clear_webview_profile(&view).await;
+                    if let Ok(home_url) = rules::target_url("home", None) {
+                        let _ = view.navigate(home_url);
+                    }
+                }
+            }
+            other
+        }
+    }
+}
+
+pub(crate) async fn apply_extension_cookies(
+    app: &AppHandle,
+    cookies: Vec<crate::session_cookies::SessionCookie>,
+) -> Result<Option<String>, String> {
+    struct ApplyingGuard<'a>(&'a SpotifyState);
+    impl Drop for ApplyingGuard<'_> {
+        fn drop(&mut self) {
+            self.0.applying_extension.store(false, Ordering::Release);
+        }
+    }
+
+    let st = app.state::<SpotifyState>();
+    st.applying_extension.store(true, Ordering::Release);
+    let _applying = ApplyingGuard(&st);
+
+    let home_url = rules::target_url("home", None)?;
+    let (view, started_before) = {
+        let _gate = st.gate.lock().await;
+        let (view, _) = ensure_webview(app, &st, hidden_rect(), home_url.clone(), false, false)?;
+        crate::stop_webview(&view).await;
+        let _ = crate::clear_webview_profile(&view).await;
+        crate::session_cookies::write(
+            &view,
+            cookies,
+            "Не удалось передать вход в плеер Spotify.",
+        )
+        .await?;
+        st.ready.store(false, Ordering::Relaxed);
+        st.harmony_ready.store(false, Ordering::Relaxed);
+        st.cookie_checked.store(false, Ordering::Relaxed);
+        st.has_cookie.store(false, Ordering::Relaxed);
+        let app_seq = app.clone();
+        let started_before = crate::navigate_after_seq(&view, home_url, move || {
+            app_seq.state::<SpotifyState>().page_started_seq()
+        })
+        .await
+        .map_err(script_error)?;
+        (view, started_before)
+    };
+
+    let mut retried = false;
+    let outcome: Result<Option<String>, String> = loop {
+        if retried {
+            st.ready.store(false, Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_millis(220)).await;
+        }
+
+        let probe = tokio::time::timeout(Duration::from_secs(20), async {
+            for step in 0..130 {
+                if st.has_navigation_finished_after(started_before) {
+                    if let Ok(raw) = eval(&view, HIDDEN_PROBE_SCRIPT).await {
+                        if st.has_navigation_finished_after(started_before) {
+                            match parse_hidden_probe(&raw) {
+                                HiddenPageProbe::Ready => {
+                                    st.ready.store(true, Ordering::Relaxed);
+                                    return HiddenPageProbe::Ready;
+                                }
+                                other @ (HiddenPageProbe::Region | HiddenPageProbe::Login) => {
+                                    return other;
+                                }
+                                HiddenPageProbe::Loading => {}
+                            }
+                        }
+                    }
+                }
+                let delay_ms = if step < 10 { 40 } else if step < 25 { 80 } else { 150 };
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+            HiddenPageProbe::Loading
+        })
+        .await;
+
+        match probe {
+            Ok(HiddenPageProbe::Region) => {
+                break Err("Spotify недоступен в этом регионе — включите VPN.".into());
+            }
+            Ok(HiddenPageProbe::Login) => {
+                st.has_cookie.store(false, Ordering::Relaxed);
+                st.cookie_checked.store(true, Ordering::Relaxed);
+                break Ok(None);
+            }
+            Ok(HiddenPageProbe::Ready) => {}
+            _ => {
+                break Err(
+                    "Страница Spotify не успела загрузиться. Проверьте сеть или VPN и повторите."
+                        .into(),
+                );
+            }
+        }
+
+        let nav_before_me = st.page_started_seq();
+        let me_res = run_lab_job(
+            &view,
+            json!({ "kind": "api", "method": "GET", "path": "/me?fresh=1", "fallbackEmbed": Value::Null }),
+        )
+        .await;
+        let reloaded_during_me = st.page_started_seq() != nav_before_me;
+
+        match me_res {
+            Ok(profile) => {
+                let page_account_raw =
+                    eval(&view, "window.__nocturneSpotifyLab?.account() ?? null")
+                        .await
+                        .unwrap_or_default();
+                let page_account: Option<String> = serde_json::from_str(&page_account_raw).ok();
+                if is_verified_spotify_me(&profile, page_account.as_deref()) {
+                    st.has_cookie.store(true, Ordering::Relaxed);
+                    st.cookie_checked.store(true, Ordering::Relaxed);
+                    let name = profile["display_name"]
+                        .as_str()
+                        .or_else(|| profile["id"].as_str())
+                        .unwrap_or("Spotify")
+                        .to_owned();
+                    break Ok(Some(name));
+                } else if !retried && st.page_started_seq() != nav_before_me {
+                    crate::journal::write(
+                        "spotify",
+                        "extension bridge /me verification interrupted by page reload, retrying once",
+                    );
+                    retried = true;
+                    continue;
+                } else {
+                    st.has_cookie.store(false, Ordering::Relaxed);
+                    st.cookie_checked.store(true, Ordering::Relaxed);
+                    break Ok(None);
+                }
+            }
+            Err(e) if !retried && should_retry_spotify_me_error(&e, reloaded_during_me) => {
+                crate::journal::write(
+                    "spotify",
+                    &format!("extension bridge /me interrupted by page reload ({e}), retrying once"),
+                );
+                retried = true;
+                continue;
+            }
+            Err(e) if e == "SIGNED_OUT" => {
+                st.has_cookie.store(false, Ordering::Relaxed);
+                st.cookie_checked.store(true, Ordering::Relaxed);
+                break Ok(None);
+            }
+            Err(other) => break Err(other),
+        }
+    };
+
+    drop(_applying);
+    match outcome {
+        Ok(Some(name)) => {
+            crate::journal::write("spotify", "connected Spotify account via Alcyrel bridge");
+            let _ = app.emit_to("main", "spotify:page", ());
+            Ok(Some(name))
+        }
+        other => {
+            let _gate = st.gate.lock().await;
+            st.ready.store(false, Ordering::Relaxed);
+            st.harmony_ready.store(false, Ordering::Relaxed);
+            st.cookie_checked.store(false, Ordering::Relaxed);
+            st.has_cookie.store(false, Ordering::Relaxed);
+            crate::stop_webview(&view).await;
+            let _ = crate::clear_webview_profile(&view).await;
+            if let Ok(url) = rules::target_url("home", None) {
+                let _ = view.navigate(url);
+            }
+            other
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Value>, st: State<'_,SpotifyState>) -> Result<Value,String> {
     main_only(&window)?;
     if let Some(req) = request {
         let kind = req["kind"].as_str().unwrap_or_default();
+        if kind == "login_start" {
+            if app
+                .state::<crate::browser_login::BrowserLoginState>()
+                .is_active(crate::deep_link::AuthService::Spotify)
+            {
+                return Err("Завершите текущий вход Spotify.".into());
+            }
+            let _gate = st.gate.lock().await;
+            player_login::open(&app, &st)?;
+            return Ok(json!({ "loginOpen": player_login::is_open(&st) }));
+        }
+        if kind == "browser_login" {
+            let authenticated = login_via_browser(&app, &st).await?;
+            return Ok(json!({ "authenticated": authenticated }));
+        }
+        if kind == "browser_cancel" {
+            app.state::<crate::browser_login::BrowserLoginState>()
+                .cancel_and_wait(crate::deep_link::AuthService::Spotify)
+                .await;
+            return Ok(json!({ "ok": true }));
+        }
         // Start commands may spend seconds waiting for WebView2. A newer command or pause takes precedence.
         let play_revision = matches!(kind, "play" | "logout").then(|| st.next_playback_revision());
         if kind == "volume" {
@@ -361,37 +900,25 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
             return Ok(json!({ "ok": true }));
         }
         if kind == "logout" {
-            let active_login = st.login.lock().await.take();
-            if let Some(login) = active_login {
-                login.close().await;
-            }
+            app.state::<crate::browser_login::BrowserLoginState>()
+                .cancel_and_wait(crate::deep_link::AuthService::Spotify)
+                .await;
             let _gate = st.gate.lock().await;
             let _dispatch = st.playback_dispatch.lock().await;
+            player_login::close(&app, &st)?;
             st.ready.store(false, Ordering::Relaxed);
             st.harmony_ready.store(false, Ordering::Relaxed);
             st.cookie_checked.store(false, Ordering::Relaxed);
             st.has_cookie.store(false, Ordering::Relaxed);
-            for (label, popup) in app.webview_windows() {
-                if label.starts_with(POPUP) {
-                    let _ = popup.destroy();
-                }
-            }
             let home_url = rules::target_url("home", None)?;
-            let view = match app.get_webview(LABEL) {
-                Some(v) => Some(v),
-                None => ensure_webview(&app, &st, hidden_rect(), home_url.clone(), false, false).ok().map(|(v, _)| v),
-            };
-            if let Some(view) = view {
-                session_cookies::clear(&view).await;
-                let _ = view.clear_all_browsing_data();
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                let _ = view.navigate(home_url);
-            }
+            let (view, _) = ensure_webview(&app, &st, hidden_rect(), home_url.clone(), false, false)?;
+            crate::clear_webview_profile(&view).await.map_err(|_| "Не удалось очистить сессию Spotify. Повторите выход.")?;
+            view.navigate(home_url).map_err(script_error)?;
             return Ok(json!({ "ok": true }));
         }
-        let view = hidden_ready_view(&app, &st).await?;
+        let view = hidden_ready_view(&app, &st, kind == "init").await?;
         if kind != "init" {
-            return match kind {
+            let result = match kind {
                 "play" => {
                     let revision = play_revision.ok_or("Missing playback revision")?;
                     if !st.is_current_playback(revision) { return Ok(json!({ "ok": false })); }
@@ -464,17 +991,14 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
                 }
                 _ => Err("Неизвестный запрос к Spotify".into()),
             };
+            if matches!(&result, Err(e) if e == "SIGNED_OUT") {
+                st.has_cookie.store(false, Ordering::Relaxed);
+                st.cookie_checked.store(true, Ordering::Relaxed);
+            }
+            return result;
         }
     }
-    let (login_waiting, expired_login) = {
-        let mut login = st.login.lock().await;
-        let expired = if login.as_mut().is_some_and(|l| l.expired()) { login.take() } else { None };
-        (login.is_some(), expired)
-    };
-    if let Some(l) = expired_login {
-        l.close().await;
-    }
-    let Some(view) = app.get_webview(LABEL) else { return Ok(json!({"open":false,"enabled":st.enabled.load(Ordering::Relaxed),"loginWaiting":login_waiting})) };
+    let Some(view) = app.get_webview(LABEL) else { return Ok(json!({"open":false,"enabled":st.enabled.load(Ordering::Relaxed),"loginOpen":player_login::is_open(&st)})) };
     let raw = eval(&view, r#"(() => {
       const origin=location.origin;
       const phase=origin==='https://www.spotify.com' && location.pathname.includes('why-not-available')?'region':origin==='https://open.spotify.com'?'ready':['https://accounts.spotify.com','https://accounts.google.com','https://appleid.apple.com','https://idmsa.apple.com','https://www.facebook.com'].includes(origin)?'login':'loading';
@@ -494,14 +1018,16 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
         Some("in") => {
             st.has_cookie.store(true, Ordering::Relaxed);
             st.cookie_checked.store(true, Ordering::Relaxed);
+            status["accountSource"] = json!("page");
         }
         Some("out") => {
             // Explicit "out" from the page (login button or anonymous token): never overwrite with stale cached has_cookie.
             st.has_cookie.store(false, Ordering::Relaxed);
             st.cookie_checked.store(true, Ordering::Relaxed);
+            status["accountSource"] = json!("page");
         }
-        _ => {
-            let has_cookie = if !st.cookie_checked.swap(true, Ordering::Relaxed) || login_waiting {
+        _ if can_use_cookie_account_fallback(status["phase"].as_str()) => {
+            let has_cookie = if !st.cookie_checked.swap(true, Ordering::Relaxed) {
                 let c = has_sp_dc(&view);
                 st.has_cookie.store(c, Ordering::Relaxed);
                 c
@@ -510,122 +1036,13 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
             };
             if has_cookie {
                 status["account"] = json!("in");
+                status["accountSource"] = json!("cookie");
             }
         }
+        _ => {}
     }
-    status["loginWaiting"] = json!(login_waiting);
+    status["loginOpen"] = json!(player_login::is_open(&st));
     Ok(status)
-}
-
-async fn complete_login(app: &AppHandle, st: &SpotifyState) -> Result<(), String> {
-    let view = if let Some(v) = app.get_webview(LABEL) {
-        v
-    } else {
-        let _gate = st.gate.lock().await;
-        ensure_webview(app, st, hidden_rect(), rules::target_url("home", None)?, false, false)?.0
-    };
-    let probe = {
-        let mut login = st.login.lock().await;
-        match login.as_mut() {
-            Some(l) => Some((l.id(), l.probe_info()?)),
-            None => None,
-        }
-    };
-    let Some((login_id, (port, client))) = probe else {
-        if has_sp_dc(&view) {
-            return Ok(());
-        }
-        return Err("Сначала нажмите «Войти через Chrome»".into());
-    };
-    let cookies = browser_login::BrowserLogin::fetch_cookies(port, client).await?;
-    let expected = cookies.iter().find(|cookie| cookie.cookie.name() == "sp_dc").map(|cookie| cookie.cookie.value().to_owned()).ok_or("Spotify не подтвердил вход")?;
-    {
-        let _gate = st.gate.lock().await;
-        session_cookies::write(&view, cookies).await?;
-        let imported = view.cookies_for_url("https://open.spotify.com/".parse().unwrap()).map_err(|_| "Не удалось проверить вход в плеер Spotify")?;
-        if !imported.iter().any(|cookie| cookie.name() == "sp_dc" && cookie.value() == expected) {
-            return Err("Вход пока не передан в плеер. Оставьте окно Chrome открытым и повторите попытку.".into());
-        }
-        st.ready.store(false, Ordering::Relaxed);
-        st.harmony_ready.store(false, Ordering::Relaxed);
-        st.has_cookie.store(true, Ordering::Relaxed);
-        st.cookie_checked.store(true, Ordering::Relaxed);
-        view.navigate(rules::target_url("home",None)?).map_err(script_error)?;
-    }
-    let finished_login = {
-        let mut login = st.login.lock().await;
-        if login.as_ref().is_some_and(|l| l.id() == login_id) { login.take() } else { None }
-    };
-    if let Some(login) = finished_login { login.close().await; }
-    if let Some(main) = app.get_window("main") { let _ = main.unminimize(); let _ = main.show(); let _ = main.set_focus(); }
-    let _ = app.emit_to("main","spotify:page",());
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn spotify_login_start(app: AppHandle, window: Webview, st: State<'_, SpotifyState>) -> Result<(), String> {
-    main_only(&window)?;
-    let expired_prev = {
-        let mut login = st.login.lock().await;
-        if login.as_mut().is_some_and(|login| !login.expired()) { return Ok(()); }
-        login.take()
-    };
-    if let Some(prev) = expired_prev {
-        prev.close().await;
-    }
-    let root = app.path().app_local_data_dir().map_err(script_error)?.join("spotify-chrome-login");
-    let started = browser_login::BrowserLogin::start(root).await?;
-    let id = started.id();
-    {
-        let mut login = st.login.lock().await;
-        if login.as_mut().is_some_and(|l| !l.expired()) {
-            drop(login);
-            started.close().await;
-            return Ok(());
-        }
-        *login = Some(started);
-    }
-    tauri::async_runtime::spawn(async move {
-        let state = app.state::<SpotifyState>();
-        for _ in 0..400 {
-            tokio::time::sleep(Duration::from_millis(1500)).await;
-            let (active, expired) = {
-                let mut login = state.login.lock().await;
-                if login.as_mut().is_some_and(|l| l.id() == id && l.expired()) {
-                    (false, login.take())
-                } else {
-                    (login.as_ref().is_some_and(|l| l.id() == id), None)
-                }
-            };
-            if let Some(l) = expired {
-                l.close().await;
-                let _ = app.emit_to("main", "spotify:page", ());
-            }
-            if !active { return; }
-            if complete_login(&app, &state).await.is_ok() { return; }
-        }
-        let timed_out = {
-            let mut login = state.login.lock().await;
-            if login.as_ref().is_some_and(|l| l.id() == id) { login.take() } else { None }
-        };
-        if let Some(login) = timed_out {
-            login.close().await;
-            let _ = app.emit_to("main", "spotify:page", ());
-        }
-    });
-    Ok(())
-}
-#[tauri::command]
-pub async fn spotify_login_finish(app: AppHandle, window: Webview, st: State<'_, SpotifyState>) -> Result<(), String> {
-    main_only(&window)?;
-    complete_login(&app, &st).await
-}
-#[tauri::command]
-pub async fn spotify_login_cancel(window: Webview, st: State<'_, SpotifyState>) -> Result<(), String> {
-    main_only(&window)?;
-    let active = st.login.lock().await.take();
-    if let Some(login) = active { login.close().await; }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -646,6 +1063,117 @@ mod tests {
             json!({ "entity": "playlist", "id": "../bad" }),
         ] {
             assert_eq!(sanitize_fallback_embed(Some(&invalid)), Value::Null);
+        }
+    }
+
+    #[test]
+    fn hidden_home_reloads_when_stuck_on_region_login_or_error_pages() {
+        for off in [
+            "https://www.spotify.com/int/why-not-available/",
+            "https://accounts.spotify.com/login",
+            "chrome-error://chromewebdata/",
+            "about:blank",
+        ] {
+            assert!(should_reload_hidden_home(&url::Url::parse(off).unwrap()), "{off}");
+        }
+        for ok in [
+            "https://open.spotify.com/",
+            "https://open.spotify.com/collection/tracks",
+        ] {
+            assert!(!should_reload_hidden_home(&url::Url::parse(ok).unwrap()), "{ok}");
+        }
+    }
+
+    #[test]
+    fn hidden_probe_and_cookie_fallback_handle_region_and_login_safely() {
+        assert_eq!(parse_hidden_probe("\"ready\""), HiddenPageProbe::Ready);
+        assert_eq!(parse_hidden_probe("\"region\""), HiddenPageProbe::Region);
+        assert_eq!(parse_hidden_probe("\"login\""), HiddenPageProbe::Login);
+        assert_eq!(parse_hidden_probe("\"loading\""), HiddenPageProbe::Loading);
+        assert_eq!(parse_hidden_probe("null"), HiddenPageProbe::Loading);
+
+        assert!(can_use_cookie_account_fallback(Some("ready")));
+        assert!(!can_use_cookie_account_fallback(Some("login")));
+        assert!(!can_use_cookie_account_fallback(Some("region")));
+        assert!(!can_use_cookie_account_fallback(Some("loading")));
+        assert!(!can_use_cookie_account_fallback(None));
+    }
+
+    #[test]
+    fn home_reload_cooldown_throttles_concurrent_off_home_navigations() {
+        let st = SpotifyState::new();
+        let t0 = Instant::now();
+        assert!(st.allow_home_reload(t0));
+        assert!(!st.allow_home_reload(t0 + Duration::from_millis(500)));
+        assert!(st.allow_home_reload(t0 + HOME_RELOAD_COOLDOWN));
+    }
+
+    #[test]
+    fn verified_spotify_me_accepts_real_user_and_rejects_unconfirmed_placeholder() {
+        assert!(is_verified_spotify_me(&json!({ "id": "alex_music_99", "display_name": "Alex" }), None));
+        assert!(is_verified_spotify_me(&json!({ "id": "spotify_user" }), Some("in")));
+        assert!(!is_verified_spotify_me(&json!({ "id": "spotify_user" }), None));
+        assert!(!is_verified_spotify_me(&json!({ "id": "spotify_user" }), Some("out")));
+        assert!(!is_verified_spotify_me(&json!({ "id": "   " }), Some("in")));
+        assert!(!is_verified_spotify_me(&json!({}), Some("in")));
+    }
+
+    #[test]
+    fn page_load_sequence_ignores_stale_in_flight_finish_and_waits_for_redirect() {
+        let st = SpotifyState::new();
+        assert_eq!(st.page_started_seq(), 0);
+        assert!(!st.has_navigation_finished_after(0));
+
+        // Spurious Finished before any Started must not satisfy the wait.
+        st.record_page_load_finished();
+        assert!(!st.has_navigation_finished_after(0));
+
+        // Earlier unauthenticated navigation is already in flight when cookies are written.
+        st.record_page_load_started();
+        let started_before = st.page_started_seq();
+        assert_eq!(started_before, 1);
+
+        // Stale navigation finishes right after started_before is snapshotted.
+        st.record_page_load_finished();
+        assert!(!st.has_navigation_finished_after(started_before));
+
+        // Post-cookie navigation starts and then finishes.
+        st.record_page_load_started();
+        assert!(!st.has_navigation_finished_after(started_before));
+        st.record_page_load_finished();
+        assert!(st.has_navigation_finished_after(started_before));
+
+        // A subsequent redirect in flight pauses readiness until that redirect also finishes.
+        st.record_page_load_started();
+        assert!(!st.has_navigation_finished_after(started_before));
+        st.record_page_load_finished();
+        assert!(st.has_navigation_finished_after(started_before));
+    }
+
+    #[test]
+    fn spotify_teardown_error_matches_only_page_reload_failures() {
+        assert!(is_spotify_teardown_error("Плеер Spotify не готов"));
+        assert!(is_spotify_teardown_error("Ошибка запроса Spotify (MISSING)"));
+        assert!(is_spotify_teardown_error("MISSING"));
+        assert!(should_retry_spotify_me_error("Плеер Spotify не готов", false));
+        assert!(should_retry_spotify_me_error("Ошибка запроса Spotify (MISSING)", false));
+        assert!(should_retry_spotify_me_error("MISSING", false));
+        // When a page reload occurred mid-/me, eval teardown and stale SIGNED_OUT retry once.
+        assert!(should_retry_spotify_me_error(SCRIPT_ERROR, true));
+        assert!(should_retry_spotify_me_error("SIGNED_OUT", true));
+        // Without a reload, hung evals, SIGNED_OUT, HTTP errors, and timeouts must NOT retry.
+        assert!(!should_retry_spotify_me_error(SCRIPT_ERROR, false));
+        assert!(!should_retry_spotify_me_error("SIGNED_OUT", false));
+        for other in [
+            "",
+            "Ошибка запроса Spotify (HTTP_500)",
+            "Ошибка запроса Spotify (MISSING_TRACK_IDS)",
+            "Spotify временно ограничил запросы (HTTP_429). Подождите пару секунд и повторите.",
+            "Превышено время ожидания ответа от Spotify",
+        ] {
+            assert!(!is_spotify_teardown_error(other), "should not match: {other}");
+            assert!(!should_retry_spotify_me_error(other, false), "should not retry: {other}");
+            assert!(!should_retry_spotify_me_error(other, true), "should not retry even on reload: {other}");
         }
     }
 }

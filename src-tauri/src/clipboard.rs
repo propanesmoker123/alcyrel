@@ -102,7 +102,7 @@ mod tests {
 
     #[test]
     fn finds_the_code_inside_a_forwarded_invite() {
-        assert_eq!(find_invite("Слушаем вместе в Nocturne. Код: K7QM-2XFD-9WRA-HT4C"), Some("K7QM-2XFD-9WRA-HT4C".into()));
+        assert_eq!(find_invite("Слушаем вместе в Alcyrel. Код: K7QM-2XFD-9WRA-HT4C"), Some("K7QM-2XFD-9WRA-HT4C".into()));
         assert_eq!(find_invite("держи k7qm-2xfd-9wra-ht4c ;)"), Some("K7QM-2XFD-9WRA-HT4C".into()));
         assert_eq!(find_invite("K7QM-2XFD-9WRA-HT4C"), Some("K7QM-2XFD-9WRA-HT4C".into()));
     }

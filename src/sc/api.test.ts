@@ -22,6 +22,42 @@ afterEach(() => {
 
 const idsOf = (path: string) => new URLSearchParams(path.split('?')[1]).get('ids')!.split(',').map(Number)
 
+describe('SoundCloud account connected in the browser', () => {
+  test('loads and paginates OAuth likes, keeping blocked or preview-only tracks out of playback', async () => {
+    sc.setScMeId(7, true)
+    record((path) => path.includes('cursor=next')
+      ? { collection: [{ id: 42, title: 'Preview', access: 'preview' }] }
+      : { collection: [{ id: 41, title: 'Full track', access: 'playable' }], next_href: 'https://api.soundcloud.com/me/likes/tracks?cursor=next' })
+    const first = await sc.getLikes(7)
+    expect(first.items[0]).toMatchObject({ id: 41, playable: true, liked: true })
+    expect(first.next).toBe('/me/likes/tracks?cursor=next')
+    expect((await sc.getLikes(7, first.next)).items[0]).toMatchObject({ id: 42, playable: false, liked: true })
+  })
+
+  test('uses the documented public methods for track and station likes and follows', async () => {
+    sc.setScMeId(7, true)
+    const calls = record(() => null)
+    const station = 'soundcloud:system-playlists:track-stations:41'
+    await sc.like({ id: 41 })
+    await sc.setPlaylistLiked({ id: 0, urn: station }, false)
+    await sc.follow({ id: 8 })
+    expect(calls).toEqual([
+      { method: 'POST', path: '/likes/tracks/soundcloud:tracks:41' },
+      { method: 'DELETE', path: `/likes/playlists/${station}` },
+      { method: 'PUT', path: '/me/followings/soundcloud:users:8' },
+    ])
+  })
+
+  test('combines own playlists, likes and stations from the connected account', async () => {
+    sc.setScMeId(7, true)
+    const calls = record((path) => path.startsWith('/me/playlists?') ? [{ id: 1, title: 'My list' }]
+      : path.startsWith('/me/likes/playlists?') ? { collection: [{ id: 2, title: 'Liked list' }] }
+        : { collection: [{ urn: 'soundcloud:system-playlists:track-stations:41', title: 'Liked station' }] })
+    expect(await sc.getMyPlaylists()).toMatchObject([{ id: 1, isOwn: true }, { id: 2, isOwn: false }, { id: 0, title: 'Liked station' }])
+    expect(calls).toHaveLength(3)
+  })
+})
+
 describe('SoundCloud playlist library', () => {
   test('reads every page of regular and system playlist likes separately', async () => {
     sc.setScMeId(7)

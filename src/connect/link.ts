@@ -11,7 +11,7 @@ const hexOf = (buf: ArrayBuffer) => Array.from(new Uint8Array(buf), (b) => b.toS
 
 export const newGroupCode = generateCode
 
-/** What a QR code carries: the phone's camera opens Nocturne with it. */
+/** What a QR code carries: the phone's camera opens Alcyrel with it. */
 export const linkFor = (code: string) => `nocturne://link?code=${code}`
 
 /** The code from a `nocturne://link?code=…` address, or null for anything else. */

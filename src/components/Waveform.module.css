@@ -7,7 +7,7 @@
   border-radius: 4px;
   outline: none;
 }
-.wave:focus-visible {
+.wave:focus-visible:not([data-pointer-focus]) {
   box-shadow: 0 0 0 2px var(--accent);
 }
 .wave[data-disabled] {

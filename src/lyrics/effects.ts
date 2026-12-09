@@ -1,39 +1,53 @@
+import type { ParticleStyle } from '../lib/settings'
 import type { Lyrics, LyricsLine } from '../vk/models'
+import type { TimedWord } from './timing'
 
+/**
+ * 20 fundamentally distinct kinetic word archetypes:
+ * - 16 semantic/imagery archetypes (driven by vivid contextual meaning, idiom bigrams, and negation guards)
+ * - 4 prosodic/musical archetypes (driven by vocal sustain, stutters, ad-libs, and phonetic rhyme cadence)
+ */
 export const WORD_EFFECTS = [
-  'flash',
-  'glow',
-  'metal',
-  'neon',
-  'rush',
-  'ripple',
-  'big',
-  'fire',
-  'ice',
-  'rain',
-  'heart',
-  'shake',
+  // Semantic & physical imagery archetypes (16)
+  'impact',
+  'ballistic',
+  'tremor',
+  'fracture',
   'glitch',
-  'cash',
-  'smoke',
-  'slash',
-  'orbit',
-  'bounce',
-  'fade',
-  'poison',
+  'lightning',
+  'gleam',
+  'ember',
+  'frost',
+  'ripple',
+  'teardrop',
+  'haze',
+  'phantom',
+  'velocity',
+  'heartbeat',
+  'intox',
+  // Prosodic & structural archetypes (4)
+  'stutter',
+  'sustain',
+  'cadence',
+  'adlib',
 ] as const
 
 export type WordFx = (typeof WORD_EFFECTS)[number]
 export type FxVariant = 0 | 1 | 2 | 3
 
+export type LineMode = 'verse' | 'chorus' | 'drop' | 'rapid' | 'intimate' | 'echo'
+export type TrackMood = 'energetic' | 'intimate' | 'nocturnal' | 'luminous'
+
 export interface AnalyzedLine {
-  textFx?: WordFx
+  mode: LineMode
   wordFx: Map<number, WordFx>
   wordVariant: Map<number, FxVariant>
-  wordEmoji: Map<number, string>
+  /** Subset of word indices whose arrival warrants subtle canvas micro-particles. */
+  sparkWords: Set<number>
 }
 
 export interface LyricsAnalysis {
+  mood: TrackMood
   lineFx: Map<number, AnalyzedLine>
 }
 
@@ -43,323 +57,465 @@ export interface LyricsMethodInfo {
   fxLabel: string
 }
 
-const WORD_RULES: readonly [WordFx, RegExp][] = [
-  [
-    'glitch',
-    /glitch|glitches|error|static|noise|matrix|phantom|corrupt|distort|hallucinat|\bfake\b|\bbug\b|\bhack(?:er|ed|ing)?\b|pixel|reboot|simulac|mirage|screen|\bsignal\b|\bphone\b|\bcall\b|\bbroken\b|\bsystem\b|\u0433\u043b\u044e\u043a|\u0433\u043b\u0438\u0442\u0447|\u0441\u0431\u043e\u0439|\u043c\u0430\u0442\u0440\u0438\u0446|\u0432\u0438\u0440\u0443\u0441|\u043f\u043e\u043c\u0435\u0445|\u0444\u0435\u0439\u043a|\u0444\u0430\u043d\u0442\u043e\u043c|\u044d\u043a\u0440\u0430\u043d|\u0441\u0438\u0433\u043d\u0430\u043b|\u0442\u0440\u0435\u0449\u0438\u043d|\u0441\u043b\u043e\u043c\u0430\u043d|\u0430\u043d\u043e\u043c\u0430\u043b|\u043f\u0438\u043a\u0441\u0435\u043b|^\u0431\u0430\u0433(?:\u0438|\u043e\u0432|\u0430)?$|^\u043a\u043e\u0434(?:\u0435|\u0430|\u044b)?$|\u0445\u0430\u043a\u0435\u0440|\u043c\u0438\u0440\u0430\u0436|\u0438\u043b\u043b\u044e\u0437|\u0441\u0438\u043c\u0443\u043b\u044f|\u0442\u0435\u043b\u0435\u0444\u043e\u043d|\u0437\u0432\u043e\u043d[\u0438\u043e\u043a\u044f]|^\u0441\u0435\u0442[\u044c\u0438]$|\u043e\u043d\u043b\u0430\u0439\u043d|\u043e\u0448\u0438\u0431\u043a|\u0441\u0438\u0441\u0442\u0435\u043c|codigo|fallo|erreur|fehler/,
-  ],
-  [
-    'poison',
-    /poison|toxic|venom|addict|potion|drunk|wasted|hangover|curse|\bdrug|\bacid|\bsin(?:s|ner)?\b|tequila|whiskey|vodka|champagne|\bwine\b|\bsnake|\bbite\b|\bbitter\b|\bthirst\b|^\u044f\u0434(?:\u0430|\u0443|\u043e\u043c|\u0435|\u043e\u0432)?$|^\u044f\u0434\u043e\u0432\u0438\u0442|\u043e\u0442\u0440\u0430\u0432|\u0442\u043e\u043a\u0441\u0438\u043a|\u0442\u043e\u043a\u0441\u0438\u0447|\u0437\u0430\u0432\u0438\u0441\u0438\u043c|\u043d\u0430\u0440\u043a\u043e|\u043a\u0430\u0439\u0444|\u0434\u043e\u0437\u0430|\u0442\u0430\u0431\u043b\u0435\u0442|\u0437\u0435\u043b\u044c|\u0434\u0443\u0440\u043c\u0430\u043d|\u043f\u044c\u044f\u043d|\u0445\u043c\u0435\u043b|\u043f\u043e\u0445\u043c\u0435\u043b|\u043f\u0440\u043e\u043a\u043b\u044f\u0442|\u0432\u044b\u043f\u0438|^\u0432\u0438\u043d[\u043e\u0430\u0443]$|\u0432\u0438\u0441\u043a\u0438|\u0442\u0435\u043a\u0438\u043b|\u0432\u043e\u0434\u043a|\u0448\u0430\u043c\u043f\u0430\u043d|\u0433\u0440\u0435\u0445|\u0432\u0435\u043d\u043e\u043c|\u0437\u043c\u0435[\u044f\u0438\u044e]|\u0433\u043e\u0440\u044c\u043a|\u0436\u0430\u0436\u0434|\u043f\u043e\u0440\u043e\u043a|^\u043f\u0435\u0439$|veneno|toxico|pecado|toxique|ivre|\bgift(?:ig)?\b/,
-  ],
-  [
-    'slash',
-    /slash|slice|knife|\bscar(?:s)?\b|blood|bleed|sharp|wound|stab|razor|katana|dagger|\bsword\b|claw|\blies\b|\blie\b|\bwar\b|\bfight\b|betray|^\u043d\u043e\u0436(?:\u0438|\u0430|\u0443|\u043e\u043c|\u0435\u0439)?$|\u043f\u043e\u0440\u0435\u0437|\u0440\u0435\u0436\u0435\u0442|\u0440\u0435\u0436\u044c|\u0448\u0440\u0430\u043c|\u043a\u0440\u043e\u0432|\u0431\u0440\u0438\u0442\u0432|\u0440\u0430\u043d[\u0430\u0435\u0443\u044b]|\u043e\u0441\u0442\u0440|\u0432\u0434\u0440\u0435\u0431\u0435\u0437\u0433|\u0440\u0430\u0441\u0441\u0435\u043a|\u0440\u0432\u0430\u043d|\u0443\u0434\u0430\u0440|\u0441\u043c\u0435\u0440\u0442|\u0443\u043c\u0438\u0440|\u0443\u0431\u0438\u0442|\u043a\u0430\u0442\u0430\u043d|\u043a\u0438\u043d\u0436\u0430\u043b|\u043f\u0440\u0435\u0434\u0430|\u0432\u0440\u0430\u0433|^\u043b\u043e\u0436\u044c$|^\u0432\u0440\u0443$|^\u0432\u0440\u0435\u0448\u044c|\u0432\u043e\u0439\u043d|^\u0431\u043e[\u0439\u044e]$|sangre|cuchillo|herida|\bsang\b|couteau|\bblut\b|messer/,
-  ],
-  [
-    'cash',
-    /\bcash\b|\bmoney\b|\bbucks?\b|\brich\b|dollar|euro|\bcoin(?:s)?\b|flex|luxury|wealth|stack|yacht|billion|million|trillion|\bbands\b|\bracks\b|\bguap\b|\bgwap\b|moolah|\bdrip\b|bling|rolex|gucci|prada|versace|balenci|cartier|bentley|lambo|ferrari|porsche|maybach|\bpaid\b|paycheck|profit|crypto|bitcoin|expensive|spend|dinero|billete|riqueza|lujo|\bargent\b|monnaie|richesse|\bgeld\b|reichtum|^\u043a[\u0435\u044d]\u0448|^\u043c\u0430\u043d\u0438$|^\u0431\u0430\u0431\u043a\u0438$|\u0431\u0430\u0431\u043a\u0430\u0445|\u0431\u0430\u0431\u043a\u0430\u043c|\u0431\u0430\u0431\u043e\u043a|\u0431\u0430\u0431\u043b|\u0434\u0435\u043d\u0435\u0433|\u0434\u0435\u043d\u0435\u0436|\u0434\u0435\u043d\u044c\u0433|^\u043b\u0430\u0432[\u0435\u044d]$|\u0433\u0443\u0430\u043f|\u0433\u0432\u0430\u043f|\u0440\u044d\u043a\u0441|\u0431\u044d\u043d\u0434\u0441|\u043c\u0438\u043b\u043b\u0438\u043e\u043d|\u043c\u0438\u043b\u043b\u0438\u0430\u0440\u0434|^\u043b\u044f\u043c(?:\u0430|\u043e\u0432|\u044b)?$|\u0431\u0430\u043a\u0441|\u0434\u043e\u043b\u043b\u0430\u0440|\u0435\u0432\u0440\u043e|\u0440\u0443\u0431\u043b|\u0433\u0440\u0438\u0432\u043d|\u0442\u0435\u043d\u0433\u0435|\u0433\u0440\u043e\u0448|\u043c\u043e\u043d\u0435\u0442|\u043a\u0443\u043f\u044e\u0440|\u0431\u0430\u043d\u043a\u043d\u043e\u0442|^\u043d\u0430\u043b(?:\u0430|\u043e\u043c|\u0435)?$|\u043d\u0430\u043b\u0438\u043a|\u043d\u0430\u043b\u0438\u0447|\u043a\u0430\u043f\u0443\u0441\u0442|^\u0437\u0435\u043b\u0435\u043d(?:\u044c|\u0438|\u044e)?$|\u043b\u044e\u043a\u0441|\u043b\u0430\u043a\u0448\u0435\u0440|\u0431\u0440\u0435\u043d\u0434|\u0433\u0443\u0447\u0447\u0438|\u043f\u0440\u0430\u0434\u0430|\u043a\u0430\u0440\u0442\u044c\u0435|\u0431\u0435\u043d\u0442\u043b|\u043c\u0430\u0439\u0431\u0430\u0445|\u043b\u0430\u043c\u0431\u043e|\u0444\u0435\u0440\u0440\u0430\u0440\u0438|\u043f\u043e\u0440\u0448|\u0433\u0435\u043b\u0438\u043a|\u044f\u0445\u0442|\u043c\u0430\u0436\u043e\u0440|\u0431\u043e\u0433\u0430\u0442|\u043a\u0430\u0440\u0430\u0442|\u0440\u043e\u043b\u0435\u043a\u0441|\u0446\u0435\u043d\u043d\u0438\u043a|\u043f\u0440\u0430\u0439\u0441|\u043f\u0440\u0438\u0431\u044b\u043b|\u043f\u0435\u043d\u0442\u0445\u0430\u0443\u0441|\u0431\u0443\u043c\u0430\u0436\u043a|^\u0447\u0435\u043a(?:\u0438|\u0430|\u043e\u0432)?$|\u043a\u0440\u0438\u043f\u0442|\u0431\u0438\u0442\u043a\u043e\u0438\u043d|\u0444\u043e\u0440\u0431\u0441|\u0434\u043e\u0440\u043e\u0433(?:\u043e|\u0430\u044f|\u0438\u0435)|\u0442\u0440\u0430\u0447\u0443|\u043a\u0443\u043f\u0438\u043b|\u0441\u043a\u0443\u043f\u0430/,
-  ],
-  [
-    'smoke',
-    /smoke|smoking|\bfog\b|foggy|\bmist\b|misty|haze|cloud|vapor|puff|exhale|inhale|breathe|breath|\bdust\b|fume|smog|cigarette|cigar|vape|\bwind\b|\bair\b|humo|niebla|nube|fumee|brouillard|nuage|rauch|nebel|wolke|\u0434\u044b\u043c|\u0442\u0443\u043c\u0430\u043d|\u043e\u0431\u043b\u0430\u043a|\u0441\u0438\u0433\u0430\u0440\u0435\u0442|\u043f\u0435\u043b\u0435\u043d|\u0432\u044b\u0434\u043e\u0445|\u0432\u0434\u043e\u0445|\u0434\u044b\u0448|\u0432\u043e\u0437\u0434\u0443\u0445|\u0432\u0435\u0442\u0435\u0440|\u0432\u0435\u0442\u0440|\u043a\u0430\u043b\u044c\u044f\u043d|\u0441\u043c\u043e\u0433|\u043f\u0430\u0440\u0438\u0442|\u0443\u0433\u0430\u0440|\u0432\u0435\u0439\u043f|\u0442\u0430\u0431\u0430\u043a|\u043c\u0433\u043b\u0430|\u043f\u044b\u043b\u044c/,
-  ],
-  [
-    'orbit',
-    /space|orbit|planet|galax|univers|spin|float|dizzy|gravit|cosmic|cosmos|satellit|comet|meteor|nebula|saturn|mars|levitat|weightless|\baround\b|\bsky\b|espacio|planeta|espace|weltall|\u043a\u043e\u0441\u043c\u043e\u0441|\u043a\u043e\u0441\u043c\u0438\u0447|\u043e\u0440\u0431\u0438\u0442|\u043f\u043b\u0430\u043d\u0435\u0442|\u0432\u0441\u0435\u043b\u0435\u043d\u043d|\u043d\u0435\u0432\u0435\u0441\u043e\u043c|\u0433\u0430\u043b\u0430\u043a\u0442\u0438\u043a|\u043a\u0440\u0443\u0436|\u0432\u043e\u043a\u0440\u0443\u0433|\u0433\u0440\u0430\u0432\u0438\u0442\u0430\u0446|\u0441\u043f\u0443\u0442\u043d\u0438\u043a|\u043a\u043e\u043c\u0435\u0442|\u043c\u0435\u0442\u0435\u043e\u0440|\u0441\u0430\u0442\u0443\u0440\u043d|\u043b\u0435\u0432\u0438\u0442\u0430\u0446|\u0431\u0435\u0441\u043a\u043e\u043d\u0435\u0447/,
-  ],
-  [
-    'bounce',
-    /jump|bounce|\bbass\b|vibe|groove|drop|party|\bhop\b|dance|phonk|\btrap\b|boogie|\bflow\b|\bsong\b|\btrack\b|\bmusic\b|\bsound\b|\bstyle\b|\bmove\b|bailar|baile|danser|tanzen|\u043f\u0440\u044b\u0433|\u043a\u0430\u0447\u0430|^\u043a\u0430\u0447$|^\u0431\u0438\u0442(?:$|\u043e\u043c|\u044b|\u0430|\u0435)|\u0431\u0430\u0441\u0441|\u0444\u043b\u0435\u043a\u0441|\u0441\u043a\u0430\u0447|\u0432\u0430\u0439\u0431|\u0442\u0430\u043d\u0446|\u0442\u0443\u0441\u0430|\u0442\u0443\u0441\u043e\u0432|\u043e\u0442\u0440\u044b\u0432|\u0440\u0430\u0441\u043a\u0430\u0447|\u0444\u043e\u043d\u043a|\u0442\u0440\u044d\u043f|\u0434\u044d\u043d\u0441|\u0442\u0440\u0435\u043a|\u043f\u0435\u0441\u043d|\u043c\u0443\u0437\u044b\u043a|\u0444\u043b\u043e\u0443|\u0441\u0442\u0438\u043b\u044c|\u0437\u0432\u0443\u043a/,
-  ],
-  [
-    'fade',
-    /fade|gone|empty|alone|lonely|solitud|memory|forget|goodbye|farewell|silent|silence|quiet|vanish|lost|void|ghost|shadow|dream|sleep|\bnever\b|\bnobody\b|\bnothing\b|\bend\b|\btired\b|\bleave\b|apart|\bmind\b|vacio|\bsolo\b|sombra|vide|\bseul\b|ombre|leer|allein|schatten|stille|\u0438\u0441\u0447\u0435\u0437|^\u043f\u0443\u0441\u0442(?:\u0430|\u043e|\u044b|\u0438|\u0435)|\u043e\u0434\u0438\u043d\u043e\u043a|\u0442\u0438\u0445[\u043e\u0438]|\u0442\u0438\u0448\u0438\u043d|\u043c\u043e\u043b\u0447|\u043f\u0430\u043c\u044f\u0442|\u043f\u043e\u043c\u043d|\u0437\u0430\u0431\u044b\u0442|\u0437\u0430\u0431\u0443\u0434|\u043f\u0440\u043e\u0448\u043b|\u0443\u0448\u0435\u043b|\u0443\u0448\u043b\u0430|\u0443\u0448\u043b\u0438|\u043f\u0440\u043e\u0449\u0430|\u0442\u0435\u0440\u044f|\u043f\u0440\u0438\u0437\u0440\u0430\u043a|\u0442\u0435\u043d[\u044c\u0438]|\u043d\u0438\u043a\u0443\u0434\u0430|\u043d\u0438\u043a\u043e\u0433\u0434\u0430|\u043d\u0438\u043a\u0442\u043e|\u0442\u044c\u043c[\u0430\u0443\u044b\u0435]|\u0442\u0435\u043c\u043d[\u043e\u0430\u044b]|\u043c\u0440\u0430\u043a|^\u0441\u043e\u043d$|^\u0441\u043d\u044b$|\u0441\u043d\u0430\u0445|\u0440\u0430\u0441\u0442\u0432\u043e\u0440|\u043f\u0435\u0447\u0430\u043b|\u0433\u0440\u0443\u0441\u0442|\u0443\u0441\u0442\u0430\u043b|\u043c\u044b\u0441\u043b[\u044c\u0438\u0435]|\u0432\u0447\u0435\u0440\u0430|\u043d\u0430\u0437\u0430\u0434|\u043a\u043e\u043d\u0435\u0446|\u0444\u0438\u043d\u0430\u043b/,
-  ],
-  [
-    'ice',
-    /\bice\b|icy|cold|freez|frozen|frost|snow|winter|crystal|shiver|chill|blizzard|glacier|arctic|subzero|\bnumb\b|hielo|frio|nieve|invierno|glace|froid|neige|hiver|\beis\b|\bkalt\b|schnee|\u043b\u0435\u0434|\u043b\u044c\u0434|\u0445\u043e\u043b\u043e\u0434|\u0437\u0438\u043c[\u0430\u0435\u0443\u044b]|\u0441\u043d\u0435\u0433|\u0441\u043d\u0435\u0436|\u043c\u043e\u0440\u043e\u0437|\u0437\u0430\u043c\u0435\u0440\u0437|\u043a\u0440\u0438\u0441\u0442\u0430\u043b\u043b|\u0441\u0442\u0443\u0436|\u0438\u043d\u0435\u0439|\u043c\u0435\u0440\u0437\u043d|\u043c\u0435\u0442\u0435\u043b|\u0432\u044c\u044e\u0433|\u0430\u0439\u0441|\u043e\u0441\u0442\u044b\u043b|\u043f\u0440\u043e\u0445\u043b\u0430\u0434/,
-  ],
-  [
-    'rain',
-    /rain|tear|cry|crying|wept|water|ocean|\bsea\b|drown|storm|flood|drop|wet|river|puddle|monsoon|tsunami|\bdeep\b|\bsink\b|\bwash\b|lluvia|lagrima|llorar|agua|tormenta|pluie|larme|pleurer|\beau\b|orage|regen|trane|weinen|wasser|meer|\u0434\u043e\u0436\u0434|\u0441\u043b\u0435\u0437|\u043f\u043b\u0430\u0447|\u0440\u044b\u0434\u0430|^\u0432\u043e\u0434[\u0430\u0443\u044b\u0435]$|^\u043c\u043e\u0440[\u0435\u044f]$|\u043e\u043a\u0435\u0430\u043d|\u0442\u043e\u043d\u0443|\u043a\u0430\u043f\u043b|\u043b\u0438\u0432\u0435\u043d|\u043b\u0438\u0432\u043d|^\u0433\u0440\u043e\u0437(?:\u0430|\u044b|\u0443|\u043e\u0439|\u0435)?$|\u0442\u0443\u0447[\u0430\u0438]|\u043b\u0443\u0436|\u043f\u0440\u043e\u043c\u043e\u043a|\u0448\u0442\u043e\u0440\u043c|^\u0440\u0435\u043a[\u0430\u0438\u0443\u0435]$|\u0433\u043b\u0443\u0431[\u0438\u043e]/,
-  ],
-  [
-    'neon',
-    /neon|night|midnight|tonight|cyber|laser|disco|rave|electro|retro|synth|club|city|street|skyline|highway|headlight|noche|ciudad|calle|nuit|ville|nacht|stadt|\u043d\u0435\u043e\u043d|\u043e\u0433\u043d\u0438|\u043e\u0433\u043d\u044f\u0445|\u043e\u0433\u043d\u0435\u0439|\u043d\u043e\u0447[\u044c\u0438\u044e]|\u043f\u043e\u043b\u043d\u043e\u0447|\u043a\u0438\u0431\u0435\u0440|\u043b\u0430\u0437\u0435\u0440|\u0440\u0435\u0439\u0432|\u043a\u043b\u0443\u0431|\u0433\u043e\u0440\u043e\u0434|\u0442\u0440\u0430\u0441\u0441|\u0444\u043e\u043d\u0430\u0440|\u043f\u0440\u043e\u0441\u043f\u0435\u043a\u0442|\u0441\u0438\u043d\u0442\u0435\u0437|\u043c\u0435\u0433\u0430\u043f\u043e\u043b\u0438\u0441|\u0443\u043b\u0438\u0446|\u043a\u0432\u0430\u0440\u0442\u0430\u043b|\u044d\u0442\u0430\u0436|\u043e\u043a\u043d[\u043e\u0430]|\u0444\u0430\u0440[\u044b\u0430]/,
-  ],
-  [
-    'fire',
-    /fire|burn|flame|blaze|inferno|heat|\bhell\b|\bhot\b|ember|ash|ashes|demon|devil|lava|volcan|warm|ignite|fuego|llama|infierno|flamme|\bfeu\b|enfer|feuer|brenn|heiss|\u043e\u0433\u043e\u043d\u044c|\u043e\u0433\u043d[\u044f\u0435]|\u043e\u0433\u043d\u0435\u043d|\u0433\u043e\u0440[\u0438\u044f\u044e]|\u043f\u043e\u0436\u0430\u0440|\u043f\u043b\u0430\u043c|^\u0436\u0430\u0440(?:\u0430|\u0438|\u0443|\u043e\u043c|\u0435|\u043a)?|\u0436\u0436\u0435\u0442|\u0441\u0433\u043e\u0440|^\u0430\u0434(?:\u0430|\u0443|\u043e\u043c|\u0435)?$|^\u0430\u0434\u0441\u043a|\u0434\u044c\u044f\u0432\u043e\u043b|\u0434\u0435\u043c\u043e\u043d|\u043a\u043e\u0441\u0442\u0435\u0440|\u043f\u044b\u043b\u0430|\u043f\u0435\u043f\u0435\u043b|\u043f\u0435\u043a\u043b|\u0444\u0430\u0435\u0440|\u0442\u0435\u043f\u043b[\u043e\u0430\u044b]|^\u0433\u0440\u0435\u0439/,
-  ],
-  [
-    'metal',
-    /steel|chrome|silver|iron|chain|blade|armor|diamond|mirror|metal|titanium|platinum|cobalt|glass|stone|bullet|\bgun\b|acero|hierro|diamante|acier|\bfer\b|diamant|stahl|silber|chrom|\u043c\u0435\u0442\u0430\u043b\u043b|\u0441\u0442\u0430\u043b[\u044c\u0438]|\u0436\u0435\u043b\u0435\u0437|\u0445\u0440\u043e\u043c|\u0446\u0435\u043f[\u044c\u0438\u044f]|\u043a\u043b\u0438\u043d\u043e\u043a|\u043b\u0435\u0437\u0432\u0438|\u043f\u0443\u043b[\u044f\u0438\u044e]|\u0431\u0440\u043e\u043d[\u044f\u0438]|\u0430\u043b\u043c\u0430\u0437|\u0431\u0440\u0438\u043b\u043b\u0438\u0430\u043d\u0442|\u0437\u0435\u0440\u043a\u0430\u043b|\u0441\u0435\u0440\u0435\u0431\u0440|\u0442\u0432\u0435\u0440\u0434|\u0442\u0438\u0442\u0430\u043d|\u043f\u043b\u0430\u0442\u0438\u043d|\u0441\u0442\u0435\u043a\u043b|\u043a\u0430\u043c\u0435\u043d|\u043a\u0430\u043c\u043d|\u0441\u0442\u0435\u043d[\u0430\u044b\u0443]/,
-  ],
-  [
-    'flash',
-    /flash|blinding|blinded|spotlight|strobe|lightning|flare|spark|thunder|dazzle|explod|boom|\bbang\b|volt|\beyes?\b|\blook\b|\bwatch\b|\bsee\b|\bwhite\b|rayo|chispa|eclair|blitz|funke|\u0432\u0441\u043f\u044b\u0448|\u043e\u0441\u043b\u0435\u043f|\u043c\u043e\u043b\u043d|\u0432\u0437\u0440\u044b\u0432|\u0431\u044d\u043d\u0433|\u0438\u0441\u043a\u0440|\u0441\u0442\u0440\u043e\u0431|\u0431\u043b\u0435\u0441\u043a|\u0441\u0432\u0435\u0440\u043a|\u043e\u0437\u0430\u0440|\u0432\u044b\u0441\u0442\u0440\u0435\u043b|\u0441\u0430\u043b\u044e\u0442|\u0444\u043b\u0435\u0448|^\u0441\u0432\u0435\u0442(?:\u0430|\u0443|\u043e\u043c|\u0435)?$|\u0433\u043b\u0430\u0437|\u0441\u043c\u043e\u0442\u0440|\u0432\u0438\u0436\u0443|\u044f\u0440\u043a|\u0431\u0435\u043b[\u044b\u0430\u043e]/,
-  ],
-  [
-    'glow',
-    /glow|shine|gold|golden|\bsun\b|sunlight|sunrise|sunset|star|moon|halo|aurora|divine|heaven|angel|magic|aura|bright|radiant|\blife\b|\blive\b|\btruth\b|\breal\b|\btrue\b|\bmorning\b|\btomorrow\b|\bhope\b|\boro\b|\bsol\b|estrella|soleil|etoile|lumiere|sonne|stern|engel|\u0441\u0438\u044f|\u0437\u043e\u043b\u043e\u0442|\u043b\u0443\u043d[\u0430\u0435\u0443\u044b]|\u0441\u043e\u043b\u043d\u0446|\u0437\u0432\u0435\u0437\u0434|\u0437\u0430\u0440[\u044f\u0438]|\u0440\u0430\u0441\u0441\u0432\u0435\u0442|\u0437\u0430\u043a\u0430\u0442|^\u043c\u0430\u0433\u0438|^\u0440\u0430[\u0439\u044e\u044f\u0435]$|\u0430\u043d\u0433\u0435\u043b|\u0430\u0443\u0440\u0430|\u0431\u043b\u0435\u0441\u0442|\u043d\u0435\u0431\u0435\u0441|^\u043d\u0435\u0431[\u043e\u0430\u0443]$|\u043d\u0438\u043c\u0431|\u043c\u0435\u0447\u0442|\u043a\u0440\u0430\u0441[\u0438\u043e]|\u0441\u0447\u0430\u0441\u0442|\u0436\u0438\u0437\u043d|\u0436\u0438\u0432[\u0443\u0438\u0435]|\u0443\u0442\u0440[\u043e\u0430]|\u0437\u0430\u0432\u0442\u0440\u0430|\u043f\u0440\u0430\u0432\u0434|\u043d\u0430\u0434\u0435\u0436\u0434|\u0447\u0443\u0434[\u043e\u0435]/,
-  ],
-  [
-    'rush',
-    /rush|\brun\b|running|fast|speed|\bfly\b|flying|flight|drive|drift|escape|race|chase|runaway|sprint|turbo|nitro|wings|throttle|\broad\b|\bpath\b|\brise\b|\bhigh\b|\bfar\b|\baway\b|rapido|velocidad|voler|vitesse|fliegen|schnell|\u0431\u0435\u0433[\u0438\u0443]|\u0431\u0435\u0436|\u043b\u0435\u0442[\u0438\u0435]|\u043b\u0435\u0447\u0443|\u0433\u043e\u043d[\u0438\u044f\u043a]|\u0441\u043a\u043e\u0440\u043e\u0441\u0442|\u0431\u044b\u0441\u0442\u0440|\u0443\u043b\u0435\u0442|\u043c\u0447\u0443|\u043c\u0447\u0438\u0442|\u0434\u0440\u0438\u0444\u0442|\u0434\u0440\u0430\u0439\u0432|\u0442\u0443\u0440\u0431\u043e|\u043d\u0438\u0442\u0440\u043e|\u043f\u043e\u0431\u0435\u0433|\u043c\u043e\u0442\u043e\u0440|\u043a\u0440\u044b\u043b|\u0444\u043e\u0440\u0441\u0430\u0436|\u0432\u043f\u0435\u0440\u0435\u0434|\u0434\u043e\u0440\u043e\u0433[\u0430\u0438\u0443\u0435]|\u043f\u0443\u0442[\u044c\u0438]|\u0434\u0430\u043b\u0435\u043a|\u0432\u0432\u0435\u0440\u0445/,
-  ],
-  [
-    'ripple',
-    /\btime\b|\btick\b|\btock\b|clock|\bhour\b|\becho\b|\bwave\b|eternit|pulse|rhythm|second|minut|moment|\bagain\b|\bdaily\b|circle|tiempo|reloj|\beco\b|temps|horloge|\bonde\b|zeit|\buhr\b|welle|\u0432\u0440\u0435\u043c|^\u0442\u0438\u043a$|^\u0442\u0430\u043a$|\u0447\u0430\u0441[\u0430\u044b\u043e]?|\u043c\u0438\u0433|\u0432\u0435\u0447\u043d|\u044d\u0445\u043e|\u0432\u043e\u043b\u043d|\u043a\u0440\u0443\u0433|\u0440\u0438\u0442\u043c|\u043f\u0443\u043b\u044c\u0441|\u0441\u0435\u043a\u0443\u043d\u0434|\u043c\u0438\u043d\u0443\u0442|\u043c\u0433\u043d\u043e\u0432\u0435\u043d|\u0441\u0442\u0443\u043a|\u0441\u043d\u043e\u0432\u0430|\u043e\u043f\u044f\u0442\u044c|\u0441\u0435\u0433\u043e\u0434\u043d|^\u0434\u0435\u043d\u044c$|\u0434\u043d\u0435\u043c|\u0433\u043e\u043b\u043e\u0441/,
-  ],
-  [
-    'heart',
-    /\blove\b|lover|loving|heart|soul|kiss|\bhold\b|feel|hurt|ache|adore|darling|baby|passion|desire|sweetheart|\btouch\b|\bwant\b|\bneed\b|\bmiss\b|\bstay\b|together|\byours\b|\bmine\b|\blips\b|\bhands\b|\bamor\b|corazon|beso|alma|amour|coeur|baiser|liebe|herz|kuss|seele|\u043b\u044e\u0431[\u043b\u044e\u043e\u0432\u0438]|\u043a\u043e\u0445\u0430|\u0441\u0435\u0440\u0434[\u0446\u0435]|\u0434\u0443\u0448[\u0430\u0438\u0435\u0443]|\u043d\u0435\u0436\u043d|\u043e\u0431\u043d\u0438\u043c|\u043f\u043e\u0446\u0435\u043b\u0443|\u0440\u043e\u0434\u043d|\u0441\u043a\u0443\u0447\u0430|\u0431\u043e\u043b[\u044c\u0438]|\u0441\u0442\u0440\u0430\u0441\u0442|\u0447\u0443\u0432\u0441\u0442\u0432|\u043c\u0430\u043b\u044b\u0448|\u043a\u0440\u0430\u0448|\u043c\u0438\u043b\u0430\u044f|\u0440\u0430\u0437\u0431\u0438\u043b|\u043e\u0441\u043a\u043e\u043b\u043a|\u0433\u0443\u0431[\u044b\u0430]|\u0440\u0443\u043a[\u0438\u0430\u0443]|\u0432\u043c\u0435\u0441\u0442\u0435|\u0442\u0432\u043e[\u044f\u0438\u0435\u0439]|^\u0445\u043e\u0447\u0443$|\u043d\u0443\u0436[\u0435\u043d\u0430]|\u0442\u043e\u0441\u043a[\u0430\u0443\u0438]/,
-  ],
-  [
-    'shake',
-    /shake|break|crash|smash|rage|fury|madness|panic|trembl|\bfear\b|crazy|wild|psycho|insane|scream|chaos|miedo|loco|rabia|peur|angst|wut|\u0434\u0440\u043e\u0436|\u0431\u0435\u0441\u0438\u0442|\u0441\u0440\u044b\u0432\u0430|\u0440\u0432\u0435\u0442|\u043f\u0441\u0438\u0445|\u0441\u0442\u0440\u0430\u0445|\u0431\u043e\u044e\u0441\u044c|\u0443\u0436\u0430\u0441|\u0431\u0435\u0437\u0443\u043c|\u0442\u0440\u044f\u0441|\u0433\u0440\u043e\u0445\u043e\u0442|\u043d\u0430\u0445\u0443\u0439|\u0441\u0443\u043a\u0430|\u0440\u0430\u0437\u044a\u0435\u0431|\u0434\u043e\u043b\u0431\u0438|\u043a\u0440\u043e\u0448|\u043b\u043e\u043c\u0430\u044e|\u044f\u0440\u043e\u0441\u0442|\u0433\u043d\u0435\u0432|\u0438\u0441\u0442\u0435\u0440\u0438|\u0445\u0430\u043e\u0441|\u0434\u0438\u043a[\u0438\u043e]/,
-  ],
-  [
-    'big',
-    /\bbig\b|giant|massive|king|queen|crown|throne|forever|always|loud|shout|world|empire|power|\bgod\b|legend|champion|victory|triumph|titan|icon|best|first|everything|corona|mundo|poder|couronne|monde|krone|welt|macht|\u043a\u043e\u0440\u043e\u043b|\u0446\u0430\u0440[\u044c\u0438\u044f]|\u0442\u0440\u043e\u043d|\u043a\u043e\u0440\u043e\u043d|\u043b\u0435\u0433\u0435\u043d\u0434|^\u0431\u043e\u0433(?:\u0430|\u0443|\u0438|\u043e\u043c)?$|\u0432\u0435\u043b\u0438\u0447|\u0432\u044b\u0448\u0435|\u0431\u043e\u043b\u044c\u0448|\u0441\u0438\u043b\u044c\u043d|\u0433\u0440\u043e\u043c\u0447|\u043a\u0440\u0438\u043a|\u043a\u0440\u0438\u0447|\u043d\u0430\u0432\u0441\u0435\u0433\u0434|\u0432\u0441\u0435\u0433\u0434\u0430|\u043c\u043e\u0449\u044c|\u0438\u043c\u043f\u0435\u0440\u0438|\u043f\u043e\u0431\u0435\u0434|\u0447\u0435\u043c\u043f\u0438\u043e\u043d|\u0442\u0440\u0438\u0443\u043c\u0444|\u0442\u0438\u0442\u0430\u043d|^\u043c\u0438\u0440(?:\u0430|\u0443|\u043e\u043c|\u0435)?$|\u043f\u0435\u0440\u0432[\u044b\u0430]|\u043b\u0443\u0447\u0448/,
-  ],
-]
-
-const STOP_WORDS = new Set([
-  'это', 'как', 'что', 'где', 'кто', 'когда', 'почему', 'меня', 'тебя', 'тебе', 'мне', 'нами', 'вами',
-  'него', 'нее', 'свой', 'своя', 'свою', 'очень', 'просто', 'только', 'даже', 'если', 'хотя', 'быть', 'была', 'было',
-  'были', 'будет', 'этого', 'этом', 'этой', 'здесь', 'туда', 'сюда', 'пока', 'потом', 'через', 'после', 'перед',
-  'this', 'that', 'with', 'from', 'your', 'they', 'have', 'been', 'just', 'like', 'what', 'when', 'where', 'there',
-  'their', 'them', 'then', 'than', 'were', 'will', 'would', 'could', 'about', 'into', 'only', 'very',
+const SEMANTIC_SPARK_FX = new Set<WordFx>([
+  'impact',
+  'ballistic',
+  'ember',
+  'gleam',
+  'frost',
+  'ripple',
+  'teardrop',
+  'haze',
+  'phantom',
+  'heartbeat',
+  'fracture',
+  'glitch',
+  'lightning',
+  'velocity',
+  'intox',
 ])
 
-const FALLBACK_MOODS: readonly WordFx[] = ['glow', 'ripple', 'neon', 'orbit']
+const NEGATORS = new Set([
+  'no', 'not', 'never', 'without', 'none', 'neither', 'nor',
+  'dont', "don't", 'doesnt', "doesn't", 'didnt', "didn't",
+  'wont', "won't", 'cant', "can't", 'aint', "ain't", 'hardly',
+  'не', 'нет', 'ни', 'без', 'нельзя', 'ничуть', 'отнюдь',
+])
 
-interface EmojiPalette {
-  rules?: readonly [RegExp, string][]
-  defaults: readonly string[]
+interface SemanticRule {
+  fx: WordFx
+  re: RegExp
+  /** Higher weight wins when a line has >maxSemantic candidates so the most vivid imagery leads. */
+  weight: number
 }
 
-const EMOJI_PALETTES: Record<WordFx, EmojiPalette> = {
-  cash: {
-    rules: [
-      [/\u0431\u0435\u043d\u0442\u043b|\u043c\u0430\u0439\u0431\u0430\u0445|\u043b\u0430\u043c\u0431\u043e|\u0444\u0435\u0440\u0440\u0430\u0440\u0438|\u043f\u043e\u0440\u0448|\u0433\u0435\u043b\u0438\u043a|\u044f\u0445\u0442|bentley|lambo|ferrari|porsche|maybach|yacht/, '\uD83C\uDFCE\uFE0F'],
-      [/\u043b\u044e\u043a\u0441|\u043b\u0430\u043a\u0448\u0435\u0440|\u0433\u0443\u0447\u0447\u0438|\u043f\u0440\u0430\u0434\u0430|\u043a\u0430\u0440\u0442\u044c\u0435|\u0440\u043e\u043b\u0435\u043a\u0441|\u043a\u0430\u0440\u0430\u0442|luxury|gucci|prada|versace|balenci|cartier|rolex|bling|drip/, '\uD83D\uDC8E'],
-      [/\u043c\u043e\u043d\u0435\u0442|\u043a\u0440\u0438\u043f\u0442|\u0431\u0438\u0442\u043a\u043e\u0438\u043d|coin|crypto|bitcoin|wealth|riches/, '\uD83E\uDE99'],
-      [/\u0434\u0435\u043d\u044c\u0433|\u0434\u0435\u043d\u0435\u0433|\u043d\u0430\u043b\u0438\u0447|\u0434\u043e\u043b\u043b\u0430\u0440|\u0431\u0430\u043a\u0441|\u043a\u0443\u043f\u044e\u0440|\u0431\u0430\u043d\u043a\u043d\u043e\u0442|dollar|bucks|money|dinero|geld|argent/, '\uD83D\uDCB5'],
-    ],
-    defaults: ['\uD83D\uDCB8', '\uD83D\uDCB5', '\uD83E\uDE99'],
+/**
+ * Curated high-imagery semantic dictionary across 16 distinct archetypes (RU / EN / ES / FR / DE).
+ * Everyday conversational filler ("want", "need", "see", "look", "phone", "real", "life", "again",
+ * "mind", "hands", "хочу", "нужен", "вижу", "снова", "рядом") remains strictly excluded.
+ */
+const SEMANTIC_RULES: readonly SemanticRule[] = [
+  {
+    fx: 'ballistic',
+    weight: 4.5,
+    re: /^(?:bullet[\p{L}\p{N}]*|gun(?:s|shot[\p{L}\p{N}]*|fire)?|shoot[\p{L}\p{N}]*|shot(?:s)?|trigger[\p{L}\p{N}]*|recoil|ricochet[\p{L}\p{N}]*|sniper[\p{L}\p{N}]*|rifle[\p{L}\p{N}]*|glock[\p{L}\p{N}]*|draco|choppa|uzi|ak47|ammo|caliber|crosshair[\p{L}\p{N}]*|aim(?:ing)?|headshot[\p{L}\p{N}]*|shell(?:s)?|hollow(?:s)?|mag(?:azine)?|revolver|pistol[\p{L}\p{N}]*|пул[яиюей][\p{L}\p{N}]*|выстрел[\p{L}\p{N}]*|стреля[\p{L}\p{N}]*|застрел[\p{L}\p{N}]*|пристрел[\p{L}\p{N}]*|курок|курк[\p{L}\p{N}]*|обойм[\p{L}\p{N}]*|патрон[\p{L}\p{N}]*|гильз[\p{L}\p{N}]*|рикошет[\p{L}\p{N}]*|ствол(?:ы|а|ом|ов)?|пистолет[\p{L}\p{N}]*|револьвер[\p{L}\p{N}]*|глок[\p{L}\p{N}]*|калаш[\p{L}\p{N}]*|автомат[\p{L}\p{N}]*|снайпер[\p{L}\p{N}]*|прицел[\p{L}\p{N}]*|мишен[\p{L}\p{N}]*|калибр[\p{L}\p{N}]*|дроб[ьию]|картеч[\p{L}\p{N}]*|залп[\p{L}\p{N}]*)$/u,
   },
-  fire: {
-    rules: [[/\u0434\u044c\u044f\u0432\u043e\u043b|\u0434\u0435\u043c\u043e\u043d|\u0430\u0434|hell|demon|devil|inferno|teufel/, '\uD83D\uDE08']],
-    defaults: ['\uD83D\uDD25', '\u2764\uFE0F\u200D\uD83D\uDD25'],
+  {
+    fx: 'teardrop',
+    weight: 4.3,
+    re: /^(?:tear(?:s|drop[\p{L}\p{N}]*|stained)?|cry(?:ing|ied)?|wept|weep[\p{L}\p{N}]*|sob(?:s|bing|bed)?|raindrop[\p{L}\p{N}]*|droplet[\p{L}\p{N}]*|drip(?:s|ping|ped)?|dew(?:drop)?|downpour|drenched|soaked|слез[аыуеой]?[\p{L}\p{N}]*|плач(?:у|ешь|ет|ем|ут|а)?|заплак[\p{L}\p{N}]*|расплак[\p{L}\p{N}]*|рыда[\p{L}\p{N}]*|всхлип[\p{L}\p{N}]*|капл[яиеюей][\p{L}\p{N}]*|капа[\p{L}\p{N}]*|ливен[\p{L}\p{N}]*|ливн[\p{L}\p{N}]*|рос[аыуеой]|промок[\p{L}\p{N}]*|насквозь|влажн[\p{L}\p{N}]*|стека[\p{L}\p{N}]*|lagrima[\p{L}\p{N}]*|larme[\p{L}\p{N}]*)$/u,
   },
-  ice: {
-    defaults: ['\u2744\uFE0F', '\uD83E\uDDCA'],
+  {
+    fx: 'lightning',
+    weight: 4.3,
+    re: /^(?:lightning|thunderbolt[\p{L}\p{N}]*|volt(?:s|age)?|watt(?:s)?|shock(?:ed|ing|wave)?|electr[\p{L}\p{N}]*|spark(?:s|ing)?|flash(?:es|ed|ing)?|strobe(?:s)?|laser(?:s)?|plasma|arc(?:s)?|surge|zap[\p{L}\p{N}]*|taser|highvoltage|молни[\p{L}\p{N}]*|разряд[\p{L}\p{N}]*|ток(?:а|ом|у|и)?|электр[\p{L}\p{N}]*|искр[аыуеой]?[\p{L}\p{N}]*|вспыш[\p{L}\p{N}]*|вспых[\p{L}\p{N}]*|стробоскоп[\p{L}\p{N}]*|лазер[\p{L}\p{N}]*|плазм[\p{L}\p{N}]*|шокер[\p{L}\p{N}]*|коротк[\p{L}\p{N}]*|напряжен[\p{L}\p{N}]*|ослепител[\p{L}\p{N}]*)$/u,
   },
-  rain: {
-    rules: [
-      [/\u043e\u043a\u0435\u0430\u043d|\u043c\u043e\u0440|ocean|sea|tsunami/, '\uD83C\uDF0A'],
-      [/\u0433\u0440\u043e\u0437|\u0448\u0442\u043e\u0440\u043c|storm|tormenta|orage/, '\u26C8\uFE0F'],
-      [/\u0441\u043b\u0435\u0437|\u043f\u043b\u0430\u0447|\u0440\u044b\u0434|tear|cry|weep|lagrima|trane/, '\uD83D\uDCA7'],
-    ],
-    defaults: ['\uD83C\uDF27\uFE0F', '\uD83D\uDCA7'],
+  {
+    fx: 'phantom',
+    weight: 4.2,
+    re: /^(?:ghost[\p{L}\p{N}]*|phantom[\p{L}\p{N}]*|specter|spectre|spirit(?:s)?|die(?:d|s)?|dying|death|dead(?:ly)?|corpse(?:s)?|grave(?:s|yard)?|coffin(?:s)?|tomb(?:s|stone)?|cemetery|skull(?:s)?|skeleton[\p{L}\p{N}]*|bone(?:s)?|vamp(?:ire[\p{L}\p{N}]*)?|witch[\p{L}\p{N}]*|monster(?:s)?|demon(?:s|ic)?|reaper|nightmare(?:s)?|curse(?:d|s)?|haunt[\p{L}\p{N}]*|abyss|darkness|doom(?:ed)?|funeral|morgue|kill(?:s|ed|er|ing)?|murder[\p{L}\p{N}]*|homicid[\p{L}\p{N}]*|призрак[\p{L}\p{N}]*|привидени[\p{L}\p{N}]*|фантом[\p{L}\p{N}]*|дух(?:и|ов|ам)?|умр(?:у|ешь|ет|ем|ут)|умер[\p{L}\p{N}]*|умир[\p{L}\p{N}]*|смерт[\p{L}\p{N}]*|мертв[\p{L}\p{N}]*|труп(?:ы|ов)?|могил[\p{L}\p{N}]*|гроб[\p{L}\p{N}]*|кладбищ[\p{L}\p{N}]*|склеп[\p{L}\p{N}]*|морг[\p{L}\p{N}]*|череп[\p{L}\p{N}]*|скелет[\p{L}\p{N}]*|кост[ьией][\p{L}\p{N}]*|вампир[\p{L}\p{N}]*|ведьм[\p{L}\p{N}]*|монстр[\p{L}\p{N}]*|чудовищ[\p{L}\p{N}]*|кошмар[\p{L}\p{N}]*|прокля[\p{L}\p{N}]*|казн[\p{L}\p{N}]*|похорон[\p{L}\p{N}]*|убий[\p{L}\p{N}]*|убил[\p{L}\p{N}]*|убить|убь[юешьет]|бездна|бездн[\p{L}\p{N}]*|пропаст[\p{L}\p{N}]*|потусторон[\p{L}\p{N}]*|летуч[\p{L}\p{N}]*|катакомб[\p{L}\p{N}]*|muerte|mort|tod)$/u,
   },
-  heart: {
-    rules: [
-      [/\u0431\u043e\u043b|\u0440\u0430\u0437\u0431\u0438\u043b|\u043e\u0441\u043a\u043e\u043b\u043a|hurt|ache/, '\uD83D\uDC94'],
-      [/\u043f\u043e\u0446\u0435\u043b|\u0446\u0435\u043b\u0443|kiss|beso|baiser|kuss/, '\uD83D\uDC8B'],
-    ],
-    defaults: ['\u2764\uFE0F\u200D\uD83D\uDD25', '\uD83D\uDC96'],
+  {
+    fx: 'glitch',
+    weight: 4,
+    re: /^(?:glitch(?:es|ed|ing)?|static|matrix|corrupt(?:ed)?|distort(?:ed|ion)?|cyber(?:punk)?|simulac[\p{L}\p{N}]*|pixel[\p{L}\p{N}]*|reboot|syntax|malware|error(?:s)?|virus[\p{L}\p{N}]*|signal(?:s)?|fake|hologram[\p{L}\p{N}]*|tape(?:s)?|cassette(?:s)?|vhs|screen(?:s)?|monitor(?:s)?|autotune|overdrive|noise|radio|frequenc[\p{L}\p{N}]*|cipher|hack(?:ed|er|ing)?|android|cyborg|clone(?:s)?|bug(?:s)?|lag(?:s|ging)?|offline|online|delete(?:d)?|erase(?:d)?|circuit[\p{L}\p{N}]*|binary|digital|глюк[\p{L}\p{N}]*|глитч[\p{L}\p{N}]*|сбо[йия][\p{L}\p{N}]*|матриц[\p{L}\p{N}]*|помех[\p{L}\p{N}]*|пиксел[\p{L}\p{N}]*|аномал[\p{L}\p{N}]*|ошибк[\p{L}\p{N}]*|вирус[\p{L}\p{N}]*|фейк[\p{L}\p{N}]*|сигнал[\p{L}\p{N}]*|кибер[\p{L}\p{N}]*|кассет[\p{L}\p{N}]*|пленк[\p{L}\p{N}]*|вхс|экран[\p{L}\p{N}]*|монитор[\p{L}\p{N}]*|автотюн[\p{L}\p{N}]*|перегруз[\p{L}\p{N}]*|дисторшн|шум(?:ы|а|ом)?|радио|частот[\p{L}\p{N}]*|шифр[\p{L}\p{N}]*|взлом[\p{L}\p{N}]*|нейро[\p{L}\p{N}]*|робот[\p{L}\p{N}]*|клон[\p{L}\p{N}]*|симуляц[\p{L}\p{N}]*|баг(?:и|ов)?|лаг(?:и|ает)?|завис[\p{L}\p{N}]*|перезагруз[\p{L}\p{N}]*|удал(?:ить|ен[\p{L}\p{N}]*)|стер(?:еть|ла|ли|т)|оффлайн|онлайн|цифров[\p{L}\p{N}]*)$/u,
   },
-  flash: {
-    rules: [[/\u0432\u0437\u0440\u044b\u0432|\u0431\u044d\u043d\u0433|\u0441\u0430\u043b\u044e\u0442|explod|boom|bang/, '\uD83D\uDCA5']],
-    defaults: ['\u26A1', '\u2728'],
+  {
+    fx: 'intox',
+    weight: 4,
+    re: /^(?:poison[\p{L}\p{N}]*|toxic|venom[\p{L}\p{N}]*|potion[\p{L}\p{N}]*|wock[\p{L}\p{N}]*|codeine|promethazine|lean|xan[\p{L}\p{N}]*|perc[\p{L}\p{N}]*|molly|ecstasy|euphoria|nirvana|trance|hypnot[\p{L}\p{N}]*|hallucin[\p{L}\p{N}]*|acid|henny|hennessy|tequila|whiskey|vodka|champagne|wine|liquor|cognac|absinthe|martini|cocktail(?:s)?|drunk|wasted|hangover|overdos[\p{L}\p{N}]*|sippin[\p{L}\p{N}]*|trippin[\p{L}\p{N}]*|poppin[\p{L}\p{N}]*|pill(?:s)?|syrup|nicotine|cigarette(?:s)?|ashtray|blunt(?:s)?|joint(?:s)?|dizzy|intoxic[\p{L}\p{N}]*|addict[\p{L}\p{N}]*|sedat[\p{L}\p{N}]*|dope|яд(?:а|у|ом|е|овит[\p{L}\p{N}]*)?|отрав[\p{L}\p{N}]*|токсик[\p{L}\p{N}]*|токсич[\p{L}\p{N}]*|зель[еяю][\p{L}\p{N}]*|дурман[\p{L}\p{N}]*|одурман[\p{L}\p{N}]*|пьян[\p{L}\p{N}]*|опьян[\p{L}\p{N}]*|хмел[\p{L}\p{N}]*|похмел[\p{L}\p{N}]*|овердоз[\p{L}\p{N}]*|передоз[\p{L}\p{N}]*|таблетк[\p{L}\p{N}]*|капсул[\p{L}\p{N}]*|сироп[\p{L}\p{N}]*|кодеин[\p{L}\p{N}]*|ксан[\p{L}\p{N}]*|перк[\p{L}\p{N}]*|эйфори[\p{L}\p{N}]*|экстаз[\p{L}\p{N}]*|нирван[\p{L}\p{N}]*|транс(?:е|а)?|гипноз[\p{L}\p{N}]*|галлюцинац[\p{L}\p{N}]*|трип(?:у[\p{L}\p{N}]*)?|угар[\p{L}\p{N}]*|виски|текил[\p{L}\p{N}]*|водк[\p{L}\p{N}]*|шампан[\p{L}\p{N}]*|вин[оауе]|коньяк[\p{L}\p{N}]*|абсент[\p{L}\p{N}]*|мартини|коктейл[\p{L}\p{N}]*|бокал[\p{L}\p{N}]*|никотин[\p{L}\p{N}]*|сигарет[\p{L}\p{N}]*|пепельниц[\p{L}\p{N}]*|косяк[\p{L}\p{N}]*|кайф[\p{L}\p{N}]*|доз[аыуе]|зависим[\p{L}\p{N}]*|веном|veneno|toxique)$/u,
   },
-  glow: {
-    rules: [
-      [/\u043b\u0443\u043d|moon/, '\uD83C\uDF19'],
-      [/\u0441\u043e\u043b\u043d|\u0437\u0430\u0440|\u0440\u0430\u0441\u0441\u0432\u0435\u0442|\u0437\u0430\u043a\u0430\u0442|sun|sol|soleil|sonne/, '\u2600\uFE0F'],
-      [/\u0430\u043d\u0433\u0435\u043b|\u0440\u0430[\u0439\u044e\u044f\u0435]|\u043d\u0438\u043c\u0431|angel|heaven|halo|engel/, '\uD83E\uDEBD'],
-    ],
-    defaults: ['\u2728', '\uD83C\uDF1F'],
+  {
+    fx: 'fracture',
+    weight: 4,
+    re: /^(?:slash[\p{L}\p{N}]*|slice[\p{L}\p{N}]*|knife|knives|scar(?:s|red)?|blood[\p{L}\p{N}]*|bleed[\p{L}\p{N}]*|wound[\p{L}\p{N}]*|stab[\p{L}\p{N}]*|razor[\p{L}\p{N}]*|katana|dagger[\p{L}\p{N}]*|blade[\p{L}\p{N}]*|sword(?:s)?|shatter[\p{L}\p{N}]*|splinter[\p{L}\p{N}]*|sever[\p{L}\p{N}]*|broken|break(?:s|ing)?|heartbreak[\p{L}\p{N}]*|crack(?:s|ed|ing)?|rip(?:s|ped|ping)?|torn|cut(?:s|ting)?|betray[\p{L}\p{N}]*|fang(?:s)?|thorn(?:s)?|claw(?:s)?|vein(?:s)?|choke[\p{L}\p{N}]*|strangl[\p{L}\p{N}]*|thirst(?:y)?|starv[\p{L}\p{N}]*|trap(?:ped)?|chain(?:s|ed)?|cage(?:d)?|нож(?:и|а|у|ом|ей)?|порез[\p{L}\p{N}]*|режет|режь|шрам[\p{L}\p{N}]*|рубец|рубц[\p{L}\p{N}]*|кров[ьию][\p{L}\p{N}]*|кровав[\p{L}\p{N}]*|кровоточ[\p{L}\p{N}]*|бритв[\p{L}\p{N}]*|ран[аыуе][\p{L}\p{N}]*|изран[\p{L}\p{N}]*|вдребезг[\p{L}\p{N}]*|осколк[\p{L}\p{N}]*|осколок|рассек[\p{L}\p{N}]*|катан[\p{L}\p{N}]*|кинжал[\p{L}\p{N}]*|лезви[\p{L}\p{N}]*|клинк[\p{L}\p{N}]*|клинок|меч(?:и|ом|а)?|разби[\p{L}\p{N}]*|сломан[\p{L}\p{N}]*|слома[\p{L}\p{N}]*|раскол[\p{L}\p{N}]*|трещин[\p{L}\p{N}]*|треск[\p{L}\p{N}]*|разорв[\p{L}\p{N}]*|рвет[\p{L}\p{N}]*|дыр[аыук][\p{L}\p{N}]*|клык[\p{L}\p{N}]*|шип(?:ы|ов|ами)|колюч[\p{L}\p{N}]*|когт[\p{L}\p{N}]*|цеп[ьией][\p{L}\p{N}]*|капкан[\p{L}\p{N}]*|клетк[аиуе]|петл[яиюе]|удуш[\p{L}\p{N}]*|задохн[\p{L}\p{N}]*|жажд[аыуеой]|голод[\p{L}\p{N}]*|вен[аыуах]|запясть[\p{L}\p{N}]*|преда[\p{L}\p{N}]*|sangre|blut)$/u,
   },
-  neon: {
-    rules: [[/\u043a\u043b\u0443\u0431|\u0434\u0438\u0441\u043a|\u0440\u0435\u0439\u0432|club|disco|rave/, '\uD83E\uDEA9']],
-    defaults: ['\uD83C\uDF03', '\uD83E\uDEA9'],
+  {
+    fx: 'tremor',
+    weight: 4,
+    re: /^(?:psycho[\p{L}\p{N}]*|crazy|insane|lunatic|unhinged|deranged|madness|maniac|panic[\p{L}\p{N}]*|rage|raging|furious|fury|wrath|hatred|hate(?:s|d)?|angry|anger|scream[\p{L}\p{N}]*|shriek[\p{L}\p{N}]*|howl[\p{L}\p{N}]*|yell[\p{L}\p{N}]*|chaos|chaotic|riot|mayhem|havoc|violent|violence|trembl[\p{L}\p{N}]*|shiver[\p{L}\p{N}]*|quake[\p{L}\p{N}]*|paranoid|paranoia|anxious|anxiety|nerve(?:s)?|nervous|agony|seizure|spasm|phobia|berserk|fear(?:s|less)?|terror|terrified|wild|reckless|suicidal|possessed|псих[\p{L}\p{N}]*|сумасшедш[\p{L}\p{N}]*|свихн[\p{L}\p{N}]*|чокнут[\p{L}\p{N}]*|безум[\p{L}\p{N}]*|маньяк[\p{L}\p{N}]*|ярост[\p{L}\p{N}]*|гнев[\p{L}\p{N}]*|злост[\p{L}\p{N}]*|ненавист[\p{L}\p{N}]*|ненавиж[\p{L}\p{N}]*|паник[\p{L}\p{N}]*|тревог[\p{L}\p{N}]*|тревож[\p{L}\p{N}]*|фоби[\p{L}\p{N}]*|нерв[\p{L}\p{N}]*|агони[\p{L}\p{N}]*|конвульс[\p{L}\p{N}]*|спазм[\p{L}\p{N}]*|ломк[аиуе]|истери[\p{L}\p{N}]*|хаос[\p{L}\p{N}]*|хаотич[\p{L}\p{N}]*|бунт[\p{L}\p{N}]*|дрож[\p{L}\p{N}]*|тряс[\p{L}\p{N}]*|крик[\p{L}\p{N}]*|крич[\p{L}\p{N}]*|ору|орет|вопл[\p{L}\p{N}]*|вой|воет|стон[\p{L}\p{N}]*|рыч[\p{L}\p{N}]*|бешен[\p{L}\p{N}]*|сорв[\p{L}\p{N}]*|страх[\p{L}\p{N}]*|ужас[\p{L}\p{N}]*|дик(?:ий|о|ая|ие)|параной[\p{L}\p{N}]*|суицид[\p{L}\p{N}]*|одержим[\p{L}\p{N}]*|бес(?:ы|ов|ами)|loco|rabia)$/u,
   },
-  metal: {
-    rules: [
-      [/\u0430\u043b\u043c\u0430\u0437|\u0431\u0440\u0438\u043b\u043b|diamond|diamant/, '\uD83D\uDC8E'],
-      [/\u0446\u0435\u043f|chain/, '\u26D3\uFE0F'],
-    ],
-    defaults: ['\uD83D\uDC8E', '\uD83D\uDEE1\uFE0F'],
+  {
+    fx: 'ember',
+    weight: 4,
+    re: /^(?:fire|fires|fiery|burn(?:s|ed|ing)?|flame(?:s|ing)?|blaze|blazing|inferno|ember(?:s)?|ash(?:es)?|coal(?:s)?|smolder[\p{L}\p{N}]*|torch(?:es)?|candle(?:s)?|lighter|match(?:es)?|lava|magma|volcan[\p{L}\p{N}]*|scorch[\p{L}\p{N}]*|ignite[\p{L}\p{N}]*|molten|fever|boil(?:s|ing)?|hell(?:fire)?|devil(?:s)?|satan|lucifer|arson|flare(?:s)?|crimson|scarlet|sunset|sunrise|desert|heat|hot|огонь|огн[яеюи][\p{L}\p{N}]*|огнен[\p{L}\p{N}]*|гор(?:ит|ят|ю|ишь|еть|ел[\p{L}\p{N}]*)|сгор[\p{L}\p{N}]*|догор[\p{L}\p{N}]*|пожар[\p{L}\p{N}]*|плам[яе][\p{L}\p{N}]*|пыла[\p{L}\p{N}]*|пепел|пепл[\p{L}\p{N}]*|дотла|угол[ьяей][\p{L}\p{N}]*|уголек|тле[еют][\p{L}\p{N}]*|факел[\p{L}\p{N}]*|свеч[аиуеой][\p{L}\p{N}]*|спичк[\p{L}\p{N}]*|зажигалк[\p{L}\p{N}]*|лава|магм[\p{L}\p{N}]*|вулкан[\p{L}\p{N}]*|раскал[\p{L}\p{N}]*|лихорадк[\p{L}\p{N}]*|кип(?:ит|ят|еть|яток)|пекл[оае]|ад(?:а|у|ом|е|ск[\p{L}\p{N}]*)?|дьявол[\p{L}\p{N}]*|сатан[\p{L}\p{N}]*|люцифер|демон[\p{L}\p{N}]*|жар(?:а|ко|кий|ом)?|зно[йя]|пустын[\p{L}\p{N}]*|закат[\p{L}\p{N}]*|рассвет[\p{L}\p{N}]*|багров[\p{L}\p{N}]*|жжет|испепел[\p{L}\p{N}]*|костер|костр[\p{L}\p{N}]*|fuego|flamme|feuer)$/u,
   },
-  rush: {
-    rules: [
-      [/\u043b\u0435\u0442|\u043b\u0435\u0447|\u043a\u0440\u044b\u043b|fly|flight|wings|vuelo|voler/, '\uD83E\uDEBD'],
-      [/\u0434\u0440\u0438\u0444\u0442|\u0442\u0443\u0440\u0431\u043e|\u043d\u0438\u0442\u0440\u043e|\u0433\u043e\u043d|turbo|nitro|drift|race|drive/, '\uD83C\uDFCE\uFE0F'],
-    ],
-    defaults: ['\uD83D\uDCA8', '\u26A1'],
+  {
+    fx: 'frost',
+    weight: 4,
+    re: /^(?:ice|icy|iceberg(?:s)?|icicle(?:s)?|cold(?:er|est)?|freez[\p{L}\p{N}]*|frozen|frost[\p{L}\p{N}]*|snow[\p{L}\p{N}]*|winter|crystal[\p{L}\p{N}]*|blizzard[\p{L}\p{N}]*|glacier[\p{L}\p{N}]*|arctic|polar|north(?:ern)?|siberia|tundra|hail|sleet|permafrost|porcelain|marble|subzero|chill[\p{L}\p{N}]*|numb(?:ness)?|лед|льд[ауеы][\p{L}\p{N}]*|льдин[\p{L}\p{N}]*|ледян[\p{L}\p{N}]*|ледене[\p{L}\p{N}]*|гололед|айсберг[\p{L}\p{N}]*|сосульк[\p{L}\p{N}]*|холод[\p{L}\p{N}]*|хлад[\p{L}\p{N}]*|зим[аыуеой][\p{L}\p{N}]*|снег[\p{L}\p{N}]*|снеж[\p{L}\p{N}]*|сугроб[\p{L}\p{N}]*|мороз[\p{L}\p{N}]*|замерз[\p{L}\p{N}]*|мерзн[\p{L}\p{N}]*|продрог[\p{L}\p{N}]*|окочене[\p{L}\p{N}]*|кристалл[\p{L}\p{N}]*|хрустал[\p{L}\p{N}]*|фарфор[\p{L}\p{N}]*|мрамор[\p{L}\p{N}]*|север[\p{L}\p{N}]*|арктик[\p{L}\p{N}]*|сибирь|полюс[\p{L}\p{N}]*|январ[\p{L}\p{N}]*|феврал[\p{L}\p{N}]*|декабр[\p{L}\p{N}]*|стуж[\p{L}\p{N}]*|ине[йя]|вьюг[\p{L}\p{N}]*|метел[\p{L}\p{N}]*|айс|остыл[\p{L}\p{N}]*|hielo|glace|kalt|schnee)$/u,
   },
-  ripple: {
-    rules: [
-      [/\u0432\u0440\u0435\u043c|\u0447\u0430\u0441|\u0441\u0435\u043a\u0443\u043d\u0434|\u043c\u0438\u043d\u0443\u0442|\u0442\u0438\u043a|\u0442\u0430\u043a|time|clock|tick|hour|tiempo|temps|zeit/, '\u23F3'],
-      [/\u0432\u043e\u043b\u043d|wave|ola|onde|welle/, '\uD83C\uDF0A'],
-    ],
-    defaults: ['\uD83C\uDF00', '\u23F3'],
+  {
+    fx: 'gleam',
+    weight: 3.2,
+    re: /^(?:cash|money|bucks?|benjamins|hundreds|commas|bank|vault|rich|wealth[\p{L}\p{N}]*|million[\p{L}\p{N}]*|billion[\p{L}\p{N}]*|racks|bands|guap|gwap|rolex|cartier|gucci|prada|balenci[\p{L}\p{N}]*|diamond[\p{L}\p{N}]*|pearl(?:s)?|ruby|sapphire|emerald|platinum|chrome|silver|steel|gold(?:en)?|shine|shining|glow[\p{L}\p{N}]*|gleam[\p{L}\p{N}]*|glitter[\p{L}\p{N}]*|glint|sparkl[\p{L}\p{N}]*|blinding|spotlight|disco|club|paparazzi|glamour|swag|flex[\p{L}\p{N}]*|star(?:s|light)?|sun(?:light)?|moon(?:light)?|angel[\p{L}\p{N}]*|heaven[\p{L}\p{N}]*|halo|divine|god(?:dess)?|crown[\p{L}\p{N}]*|throne|royal|king|queen|luxury|drip|бриллиант[\p{L}\p{N}]*|алмаз[\p{L}\p{N}]*|жемчуг[\p{L}\p{N}]*|рубин[\p{L}\p{N}]*|сапфир[\p{L}\p{N}]*|изумруд[\p{L}\p{N}]*|золот[\p{L}\p{N}]*|серебр[\p{L}\p{N}]*|платин[\p{L}\p{N}]*|хром[\p{L}\p{N}]*|сталь[\p{L}\p{N}]*|глянец|глянц[\p{L}\p{N}]*|гламур[\p{L}\p{N}]*|дискошар[\p{L}\p{N}]*|клуб(?:е|ы|ах)?|вклубе|софит[\p{L}\p{N}]*|прожектор[\p{L}\p{N}]*|к[еэ]ш|мани|бабк(?:и|ах|ам)|бабл[оауе]|деньг[\p{L}\p{N}]*|денег|лаве|купюр[\p{L}\p{N}]*|наличк[\p{L}\p{N}]*|банкнот[\p{L}\p{N}]*|доллар[\p{L}\p{N}]*|евро|пачк[аиу]|миллион[\p{L}\p{N}]*|миллиард[\p{L}\p{N}]*|лямы?|ролекс[\p{L}\p{N}]*|картье|гуччи|прада|баленси[\p{L}\p{N}]*|сваг|свэг|флекс[\p{L}\p{N}]*|дрип|люкс[\p{L}\p{N}]*|карат[\p{L}\p{N}]*|корон[аыуе][\p{L}\p{N}]*|трон(?:е|а)?|корол[\p{L}\p{N}]*|королев[\p{L}\p{N}]*|бог(?:и|а|ом)?|божеств[\p{L}\p{N}]*|свято[йяеи]|нимб|звезд[\p{L}\p{N}]*|солнц[\p{L}\p{N}]*|лун[аыуеой]|ангел[\p{L}\p{N}]*|ра[йюе]|свет(?:а|у|ом|е|ит)?|ослеп[\p{L}\p{N}]*|блик(?:и|ов|ами)?|фейерверк[\p{L}\p{N}]*|салют[\p{L}\p{N}]*|сверк[\p{L}\p{N}]*|блеск[\p{L}\p{N}]*|блест[\p{L}\p{N}]*|сия[\p{L}\p{N}]*|diamant[\p{L}\p{N}]*|dinero)$/u,
   },
-  big: {
-    rules: [[/\u043f\u043e\u0431\u0435\u0434|\u0447\u0435\u043c\u043f\u0438|\u0442\u0440\u0438\u0443\u043c\u0444|victory|champion|triumph/, '\uD83C\uDFC6']],
-    defaults: ['\uD83D\uDC51', '\uD83D\uDCA5'],
+  {
+    fx: 'ripple',
+    weight: 3.2,
+    re: /^(?:rain(?:s|ed|ing|y)?|water(?:s)?|ocean[\p{L}\p{N}]*|sea(?:s)?|drown[\p{L}\p{N}]*|sink(?:ing|s)?|undertow|storm[\p{L}\p{N}]*|hurricane|typhoon|flood[\p{L}\p{N}]*|river(?:s)?|lake(?:s)?|puddle(?:s)?|stream(?:s)?|wave(?:s)?|ripple[\p{L}\p{N}]*|tide(?:s)?|current(?:s)?|deep(?:er|est)?|tsunami|glass|mirror(?:s)?|reflect[\p{L}\p{N}]*|echo(?:es|ing)?|rhythm|дожд[ьияюе][\p{L}\p{N}]*|вод[аыуеой]|океан[\p{L}\p{N}]*|мор[еяю][\p{L}\p{N}]*|морск[\p{L}\p{N}]*|тон(?:у|ешь|ет|ем|ут)|утон[\p{L}\p{N}]*|захлеб[\p{L}\p{N}]*|глубин[\p{L}\p{N}]*|омут[\p{L}\p{N}]*|дно|дна|дне|гроз[аыуеой]|шторм[\p{L}\p{N}]*|ураган[\p{L}\p{N}]*|цунами|наводнен[\p{L}\p{N}]*|волн[аыуе][\p{L}\p{N}]*|прилив[\p{L}\p{N}]*|отлив[\p{L}\p{N}]*|течени[\p{L}\p{N}]*|рек[аиуеой]|озер[оауе]|руче[йя]|луж[аиеуах]|стекл[оаеу][\p{L}\p{N}]*|зеркал[\p{L}\p{N}]*|отраж[\p{L}\p{N}]*|эхо[\p{L}\p{N}]*|ритм[\p{L}\p{N}]*|туч[аиуей]|lluvia|pluie|regen)$/u,
   },
-  glitch: {
-    defaults: ['\uD83D\uDC7E', '\uD83D\uDCE1'],
+  {
+    fx: 'haze',
+    weight: 3,
+    re: /^(?:smoke|smoking|smoky|fog(?:gy)?|mist(?:y)?|haze|hazy|cloud(?:s|y)?|vapor|exhale|inhale|breathe|breath|shadow(?:s)?|silhouette(?:s)?|mirage|illusion(?:s)?|twilight|dusk|gloom(?:y)?|dust(?:y)?|veil|vanish[\p{L}\p{N}]*|disappear[\p{L}\p{N}]*|evaporat[\p{L}\p{N}]*|melt(?:s|ing)?|fading|faded|fade|blur(?:ry|red)?|alone|lonely|solitude|nowhere|nobody|lost|forgotten|silence|silent|quiet|whisper[\p{L}\p{N}]*|void|empty|emptiness|memory|memories|nostalgi[\p{L}\p{N}]*|forget|oblivion|insomnia|lullaby|dream(?:s|ing)?|sleep[\p{L}\p{N}]*|дым[\p{L}\p{N}]*|туман[\p{L}\p{N}]*|облак[\p{L}\p{N}]*|пелен[\p{L}\p{N}]*|вуал[\p{L}\p{N}]*|пыл[ьию]|выдох[\p{L}\p{N}]*|вдох[\p{L}\p{N}]*|дыш[\p{L}\p{N}]*|тен[ьию][\p{L}\p{N}]*|силуэт[\p{L}\p{N}]*|мираж[\p{L}\p{N}]*|иллюзи[\p{L}\p{N}]*|тьм[аыуе]|темнот[\p{L}\p{N}]*|мрак[\p{L}\p{N}]*|сумерк[\p{L}\p{N}]*|полумрак|пасмурн[\p{L}\p{N}]*|исчез[\p{L}\p{N}]*|испар[\p{L}\p{N}]*|раствор[\p{L}\p{N}]*|та(?:ет|ют|ять)|угас[\p{L}\p{N}]*|погас[\p{L}\p{N}]*|одинок[\p{L}\p{N}]*|никуда|нигде|потерян[\p{L}\p{N}]*|пропал[\p{L}\p{N}]*|забыт[\p{L}\p{N}]*|тишин[\p{L}\p{N}]*|тихо|молч[\p{L}\p{N}]*|шепот[\p{L}\p{N}]*|шепч[\p{L}\p{N}]*|пуст(?:о|ота|оты|оте|ой)|память|воспоминан[\p{L}\p{N}]*|ностальги[\p{L}\p{N}]*|забы[\p{L}\p{N}]*|забвен[\p{L}\p{N}]*|бессонниц[\p{L}\p{N}]*|мгл[аеу]|сон|сны|сн(?:ов|ам|ами|ах)|мечт[\p{L}\p{N}]*|humo|ombre|nebel)$/u,
   },
-  poison: {
-    rules: [
-      [/\u0432\u0438\u043d|\u0432\u0438\u0441\u043a|\u0442\u0435\u043a\u0438\u043b|\u0432\u043e\u0434\u043a|\u0448\u0430\u043c\u043f|\u043f\u044c\u044f\u043d|\u0432\u044b\u043f\u0438|wine|whiskey|vodka|tequila|champagne|drunk|wasted/, '\uD83C\uDF77'],
-      [/\u0437\u043c\u0435|\u0432\u0435\u043d\u043e\u043c|snake|venom|bite/, '\uD83D\uDC0D'],
-    ],
-    defaults: ['\uD83E\uDDEA', '\u2620\uFE0F'],
+  {
+    fx: 'velocity',
+    weight: 3,
+    re: /^(?:rush[\p{L}\p{N}]*|run(?:ning)?|fast(?:er|est)?|speed[\p{L}\p{N}]*|sprint[\p{L}\p{N}]*|drift[\p{L}\p{N}]*|drive|driving|accelerat[\p{L}\p{N}]*|throttle|pedal|engine|motor|exhaust|asphalt|freeway|highway|autobahn|lambo[\p{L}\p{N}]*|ferrari|porsche|benz|coupe|turbo|nitro|supersonic|sonic|rocket|missile|jet|plane|fly(?:ing)?|flight|takeoff|wings|skydiv[\p{L}\p{N}]*|freefall|falling|wind(?:s|y)?|breeze|vortex|cyclone|runaway|escape[\p{L}\p{N}]*|chase|space|sky|orbit[\p{L}\p{N}]*|planet[\p{L}\p{N}]*|meteor[\p{L}\p{N}]*|comet(?:s)?|supernova|portal|warp|cosmos|cosmic|galax[\p{L}\p{N}]*|univers[\p{L}\p{N}]*|weightless|levitat[\p{L}\p{N}]*|neon|night|tonight|midnight|city|street(?:s)?|skyline|скорост[\p{L}\p{N}]*|быстр[\p{L}\p{N}]*|разгон[\p{L}\p{N}]*|бег(?:у|и|им|ут)|убег[\p{L}\p{N}]*|побег|погон[\p{L}\p{N}]*|мчу[\p{L}\p{N}]*|мчит[\p{L}\p{N}]*|дрифт[\p{L}\p{N}]*|гонк[\p{L}\p{N}]*|газ(?:у|ом)?|педал[\p{L}\p{N}]*|рул[ьяем]|мотор[\p{L}\p{N}]*|движок|двигател[\p{L}\p{N}]*|выхлоп[\p{L}\p{N}]*|фар[ыах]|асфальт[\p{L}\p{N}]*|шоссе|трасс[аыуе]|мкад|спорткар[\p{L}\p{N}]*|тачк[аиуе]|ламб[\p{L}\p{N}]*|феррари|порш(?:е)?|мерин|бумер|бэх[аиу]|турбо|нитро|ракет[\p{L}\p{N}]*|самолет[\p{L}\p{N}]*|взлет[\p{L}\p{N}]*|высот[аыуе]|лечу|лет(?:ит|им|еть)|улет[\p{L}\p{N}]*|полет[\p{L}\p{N}]*|пад(?:аю|аешь|ает|ение)|свободн[\p{L}\p{N}]*|ветер|ветр[\p{L}\p{N}]*|вихр[\p{L}\p{N}]*|сквозняк|крыль[\p{L}\p{N}]*|неб[оауе]|небес[\p{L}\p{N}]*|невесом[\p{L}\p{N}]*|космос[\p{L}\p{N}]*|космич[\p{L}\p{N}]*|орбит[\p{L}\p{N}]*|планет[\p{L}\p{N}]*|метеор[\p{L}\p{N}]*|комет[\p{L}\p{N}]*|сверхнов[\p{L}\p{N}]*|портал[\p{L}\p{N}]*|галактик[\p{L}\p{N}]*|вселенн[\p{L}\p{N}]*|неон[\p{L}\p{N}]*|огни|огнях|огней|ноч[ьию]|полноч[\p{L}\p{N}]*|город[\p{L}\p{N}]*|улиц[\p{L}\p{N}]*)$/u,
   },
-  slash: {
-    rules: [[/\u043a\u0440\u043e\u0432|blood|bleed|sangre|blut|sang/, '\uD83E\uDE78']],
-    defaults: ['\uD83D\uDDE1\uFE0F', '\u2694\uFE0F'],
+  {
+    fx: 'heartbeat',
+    weight: 3,
+    re: /^(?:love(?:r|rs|d|s)?|loving|adore|heart(?:s|beat|ache)?|beating|pulse|soul(?:s|mate)?|kiss(?:es|ed|ing)?|lips|touch(?:es|ed|ing)?|embrace[\p{L}\p{N}]*|caress[\p{L}\p{N}]*|warm(?:th)?|tender[\p{L}\p{N}]*|passion[\p{L}\p{N}]*|desire|longing|yearn[\p{L}\p{N}]*|jealous[\p{L}\p{N}]*|loyal[\p{L}\p{N}]*|promise(?:s|d)?|vow(?:s)?|darling|baby|sweetheart|crush|affection|devotion|alive|hurt(?:s|ing)?|ache|pain|forever|люб(?:лю|овь|ви|овью|ишь|ит|им[\p{L}\p{N}]*)|влюблен[\p{L}\p{N}]*|обожа[\p{L}\p{N}]*|коха[\p{L}\p{N}]*|сердц[еау][\p{L}\p{N}]*|биени[\p{L}\p{N}]*|пульс[\p{L}\p{N}]*|душ[аиеуой]|поцелу[\p{L}\p{N}]*|целу[\p{L}\p{N}]*|губ(?:ы|ам|ами|ах)|прикосн[\p{L}\p{N}]*|коснут[\p{L}\p{N}]*|объяти[\p{L}\p{N}]*|обним[\p{L}\p{N}]*|тепл[оаыей][\p{L}\p{N}]*|согре[\p{L}\p{N}]*|нежн[\p{L}\p{N}]*|ласк[\p{L}\p{N}]*|страст[\p{L}\p{N}]*|желан[\p{L}\p{N}]*|ревн[\p{L}\p{N}]*|верн(?:ый|ая|ость)|обеща[\p{L}\p{N}]*|клятв[\p{L}\p{N}]*|скуча[\p{L}\p{N}]*|тоск[аиуеой]|печал[\p{L}\p{N}]*|груст[\p{L}\p{N}]*|страда[\p{L}\p{N}]*|боль(?:но|и|ью)?|жив(?:ой|ая|ые)|родн(?:ая|ой|ые)|малыш|навсегда|amor|corazon|amour|coeur|liebe|herz)$/u,
   },
-  smoke: {
-    defaults: ['\uD83D\uDCA8', '\uD83C\uDF2B\uFE0F'],
+  {
+    fx: 'impact',
+    weight: 3.1,
+    re: /^(?:boom|bang|slam[\p{L}\p{N}]*|smash[\p{L}\p{N}]*|crash[\p{L}\p{N}]*|crush[\p{L}\p{N}]*|wreck[\p{L}\p{N}]*|destroy[\p{L}\p{N}]*|hit(?:s|ting)?|punch[\p{L}\p{N}]*|fist(?:s)?|knockout|explod[\p{L}\p{N}]*|explosion|detonat[\p{L}\p{N}]*|grenade(?:s)?|bomb(?:s)?|nuke|blast[\p{L}\p{N}]*|thunder[\p{L}\p{N}]*|bass|beat(?:s)?|drop|subwoofer|808(?:s)?|jump(?:ing)?|bounce|bouncing|vibe(?:s)?|dance|dancing|mosh(?:pit)?|party|loud(?:er|est)?|power(?:ful)?|force|titan[\p{L}\p{N}]*|giant|empire|legend[\p{L}\p{N}]*|victory|triumph|champion|взрыв[\p{L}\p{N}]*|взорв[\p{L}\p{N}]*|детонац[\p{L}\p{N}]*|гранат[\p{L}\p{N}]*|бомб[аыуе][\p{L}\p{N}]*|гром(?:а|ом|у)?|грохот[\p{L}\p{N}]*|раскат[\p{L}\p{N}]*|басс[\p{L}\p{N}]*|бас(?:ы|ом|а)?|сабвуфер|808|бит(?:ы|ом|а)?|дроп|кача[\p{L}\p{N}]*|слэм|мошпит|прыг[\p{L}\p{N}]*|вайб[\p{L}\p{N}]*|танц[\p{L}\p{N}]*|тус[ао][\p{L}\p{N}]*|удар[\p{L}\p{N}]*|кулак[\p{L}\p{N}]*|нокаут|круш[\p{L}\p{N}]*|разнес[\p{L}\p{N}]*|снесу|громк[\p{L}\p{N}]*|громче|мощ[ьи][\p{L}\p{N}]*|сил[аыуеой]|импери[\p{L}\p{N}]*|чемпион[\p{L}\p{N}]*|легенд[\p{L}\p{N}]*|побед[\p{L}\p{N}]*|триумф[\p{L}\p{N}]*|титан[\p{L}\p{N}]*)$/u,
   },
-  orbit: {
-    rules: [[/\u043a\u043e\u0441\u043c|\u0432\u0441\u0435\u043b|\u0433\u0430\u043b\u0430|space|cosmos|galax|univers/, '\uD83C\uDF0C']],
-    defaults: ['\uD83E\uDE90', '\uD83C\uDF0C'],
-  },
-  bounce: {
-    rules: [[/\u0442\u0430\u043d\u0446|\u0442\u0443\u0441|dance|party|bailar/, '\uD83E\uDEA9']],
-    defaults: ['\uD83D\uDD0A', '\uD83C\uDFB5'],
-  },
-  fade: {
-    rules: [[/\u0441\u043e\u043d|\u0441\u043d\u044b|\u0441\u043d\u0430\u0445|dream|sleep/, '\uD83C\uDF19']],
-    defaults: ['\uD83E\uDEE7', '\uD83C\uDF19'],
-  },
-  shake: {
-    defaults: ['\uD83D\uDCA5', '\uD83D\uDCA2'],
-  },
-}
+]
+
+const BIGRAM_RULES: readonly [RegExp, RegExp, WordFx][] = [
+  [/^(?:double|lean|purple|styrofoam|dirty)$/u, /^(?:cup|cups|drank|sprite|soda)$/u, 'intox'],
+  [/^(?:broken|shattered|bleeding|torn|разбит[\p{L}\p{N}]*|осколк[\p{L}\p{N}]*)$/u, /^(?:heart[\p{L}\p{N}]*|soul[\p{L}\p{N}]*|сердц[\p{L}\p{N}]*|душ[\p{L}\p{N}]*)$/u, 'fracture'],
+  [/^(?:tear|torn|рв[\p{L}\p{N}]*|разорв[\p{L}\p{N}]*)$/u, /^(?:apart|на\s*части|клочья)$/u, 'fracture'],
+  [/^(?:cold|frozen|icy|ледян[\p{L}\p{N}]*|холодн[\p{L}\p{N}]*)$/u, /^(?:heart[\p{L}\p{N}]*|blood[\p{L}\p{N}]*|сердц[\p{L}\p{N}]*|кров[\p{L}\p{N}]*)$/u, 'frost'],
+  [/^(?:slow|слоу)$/u, /^(?:mo|motion|мо)$/u, 'haze'],
+  [/^(?:white|бел[\p{L}\p{N}]*)$/u, /^(?:noise|шум[\p{L}\p{N}]*)$/u, 'glitch'],
+  [/^(?:black|черн[\p{L}\p{N}]*)$/u, /^(?:hole|дыр[\p{L}\p{N}]*)$/u, 'phantom'],
+  [/^(?:zero|нулев[\p{L}\p{N}]*)$/u, /^(?:gravity|гравитац[\p{L}\p{N}]*)$/u, 'velocity'],
+  [/^(?:heart|panic|панич[\p{L}\p{N}]*)$/u, /^(?:attack[\p{L}\p{N}]*|атак[\p{L}\p{N}]*)$/u, 'tremor'],
+  [/^(?:high|full|top|на\s*полн[\p{L}\p{N}]*)$/u, /^(?:speed|throttle|скорост[\p{L}\p{N}]*)$/u, 'velocity'],
+  [/^(?:shock|sound|tidal)$/u, /^(?:wave[\p{L}\p{N}]*)$/u, 'ripple'],
+  [/^(?:russian|русск[\p{L}\p{N}]*)$/u, /^(?:roulette|рулетк[\p{L}\p{N}]*)$/u, 'ballistic'],
+]
 
 function normalizeToken(rawWord: string): string {
   return rawWord
     .toLowerCase()
     .replace(/\u0451/g, '\u0435')
-    .replace(/[^\p{L}\p{N}-]+/gu, '')
+    .replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')
+}
+
+function stripPunctOnly(rawWord: string): string {
+  return rawWord.replace(/[^\p{L}\p{N}-]+/gu, '').toLowerCase().replace(/\u0451/g, '\u0435')
 }
 
 export function classifyWordFx(rawWord: string): WordFx | undefined {
   const clean = normalizeToken(rawWord)
   if (clean.length < 2) return undefined
-  for (const [fx, re] of WORD_RULES) {
-    if (re.test(clean)) return fx
+  for (const rule of SEMANTIC_RULES) {
+    if (rule.re.test(clean)) return rule.fx
   }
   return undefined
 }
 
-export function classifyWordEmoji(rawWord: string, fx: WordFx, indexSeed = 0): string {
+function classifyWithWeight(rawWord: string): { fx: WordFx; weight: number } | undefined {
   const clean = normalizeToken(rawWord)
-  const palette = EMOJI_PALETTES[fx]
-  if (palette.rules) {
-    for (const [re, emoji] of palette.rules) {
-      if (re.test(clean)) return emoji
-    }
+  if (clean.length < 2) return undefined
+  for (const rule of SEMANTIC_RULES) {
+    if (rule.re.test(clean)) return { fx: rule.fx, weight: rule.weight }
   }
-  return palette.defaults[Math.abs(indexSeed) % palette.defaults.length]!
+  return undefined
+}
+
+function applyNegationShift(fx: WordFx): WordFx {
+  switch (fx) {
+    case 'heartbeat':
+    case 'ember':
+    case 'gleam':
+    case 'lightning':
+      // "don't love", "не горит", "без света" -> subdued vapor/ash dissolve instead of warm glow
+      return 'haze'
+    case 'tremor':
+      // "no fear" / "не боюсь" -> grounded impact instead of anxious tremor
+      return 'impact'
+    default:
+      return fx
+  }
+}
+
+function isParentheticalToken(raw: string): boolean {
+  return /^[(（\[].*?[)）\]]?[,.!?…]*$/.test(raw) || /^[([{]/.test(raw) || /[)\]}][,.!?…]*$/.test(raw)
+}
+
+/** Detects hyphenated stutters ("She-she-she", "н-н-не", "b-b-back"). */
+export function isStutterToken(raw: string): boolean {
+  const clean = stripPunctOnly(raw)
+  if (!clean.includes('-')) return false
+  const parts = clean.split('-').filter(Boolean)
+  if (parts.length < 2) return false
+  const first = parts[0]!
+  if (first.length >= 1 && parts.slice(1).some((p) => p === first || p.startsWith(first))) {
+    return true
+  }
+  return parts.length >= 3 && new Set(parts).size <= 2
+}
+
+/** Detects elongated sung vowels ("yeahhh", "sooo", "аааа", "ооо"). */
+function hasElongatedVowels(raw: string): boolean {
+  const clean = normalizeToken(raw)
+  return /([aeiouyаеиоуыэюя])\1\1/i.test(clean)
+}
+
+/**
+ * Extracts a compact phonetic tail key (vowel nucleus + coda class) for RU & EN rhyme pairing:
+ * e.g. "idol" / "Bible" / "title" -> "il", "suicidal" / "vitals" -> "al", "ночи" / "очи" -> "очи".
+ */
+export function phoneticRhymeKey(raw: string): string | null {
+  let w = normalizeToken(raw).replace(/['’]/g, '')
+  if (w.length < 3) return null
+  if (/[а-я]/i.test(w)) {
+    // Normalize Russian unstressed/voiced coda pairs slightly for natural slant rhymes
+    w = w
+      .replace(/ться$|тся$/, 'ца')
+      .replace(/ого$|его$/, 'ово')
+      .replace(/жи/g, 'жы')
+      .replace(/ши/g, 'шы')
+    const m = w.match(/[аеиоуыэюя][^аеиоуыэюя]*[аеиоуыэюя]?[^аеиоуыэюя]*$/)
+    const tail = m ? m[0] : w.slice(-3)
+    return tail.length >= 2 ? `ru:${tail.slice(-4)}` : null
+  }
+  // English silent-e & common phonetic endings ("psycho"/"title", "idol"/"bible", "vitals"/"suicidal")
+  w = w
+    .replace(/s$/, '')
+    .replace(/ing$/, 'in')
+    .replace(/ght$/, 't')
+    .replace(/([bcdfghjklmnpqrstvwxz])le$/, '$1el')
+    .replace(/([aeiouy])([^aeiouy]+)e$/, '$1$2')
+  // Normalize unstressed schwa-l / schwa-n endings ("idol", "bible", "title", "vital", "suicidal")
+  const schwaL = w.match(/([aeiouy])[bdgkpvztc]{1,2}(?:al|el|il|ol|ul)$/)
+  if (schwaL) return `en:${schwaL[1]}_l`
+  const m = w.match(/[aeiouy]+[bcdfghjklmnpqrstvwxz]*$/)
+  if (!m) return null
+  return m[0].length >= 2 ? `en:${m[0].slice(-4)}` : null
 }
 
 function splitTokens(text: string): string[] {
   return text.trim().split(/\s+/).filter(Boolean)
 }
 
-function pickPoeticFallbackIndex(tokens: string[], taken: Set<number>): number {
-  let bestIdx = -1
-  let bestLen = 0
-  for (let wi = tokens.length - 1; wi >= 0; wi--) {
-    if (taken.has(wi)) continue
-    const norm = normalizeToken(tokens[wi] ?? '')
-    if (norm.length < 4 || STOP_WORDS.has(norm)) continue
-    // Slightly prefer end-of-phrase focal words (natural rhyme/cadence landing)
-    const score = norm.length + (wi === tokens.length - 1 ? 1.5 : 0)
-    if (score > bestLen) {
-      bestLen = score
-      bestIdx = wi
-    }
-  }
-  return bestIdx
+function normalizeLineForChorus(text: string): string {
+  return text
+    .toLowerCase()
+    .replace(/\([^)]*\)|\[[^\]]*\]/g, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, '')
+    .replace(/\s+/g, ' ')
+    .trim()
 }
 
-function detectLineFx(text: string, tokens: string[], matches: Map<number, WordFx>): WordFx | undefined {
-  const upperWords = tokens.filter((t) => {
-    const letters = t.replace(/[^\p{L}]/gu, '')
-    return letters.length >= 3 && letters === letters.toUpperCase() && letters !== letters.toLowerCase()
-  })
-  if (/[!]{1,3}\s*$/.test(text) || upperWords.length >= 2) return 'big'
+function inferTrackMood(lines: LyricsLine[], matchHistogram: Map<WordFx, number>): TrackMood {
+  const highEnergy =
+    (matchHistogram.get('impact') ?? 0) +
+    (matchHistogram.get('ballistic') ?? 0) +
+    (matchHistogram.get('lightning') ?? 0) +
+    (matchHistogram.get('tremor') ?? 0) +
+    (matchHistogram.get('velocity') ?? 0) +
+    (matchHistogram.get('gleam') ?? 0) +
+    (matchHistogram.get('fracture') ?? 0)
+  const nocturnal =
+    (matchHistogram.get('haze') ?? 0) +
+    (matchHistogram.get('phantom') ?? 0) +
+    (matchHistogram.get('intox') ?? 0) +
+    (matchHistogram.get('glitch') ?? 0)
+  const intimate =
+    (matchHistogram.get('heartbeat') ?? 0) +
+    (matchHistogram.get('teardrop') ?? 0) +
+    (matchHistogram.get('ripple') ?? 0) +
+    (matchHistogram.get('frost') ?? 0)
+  const luminous = (matchHistogram.get('ember') ?? 0) + (matchHistogram.get('gleam') ?? 0)
 
-  const counts = new Map<WordFx, number>()
-  for (const fx of matches.values()) counts.set(fx, (counts.get(fx) ?? 0) + 1)
-  for (const [fx, c] of counts) {
-    if (c >= 2) return fx
+  // Check average density of words per timed bar
+  let fastBars = 0
+  let slowBars = 0
+  for (let i = 0; i < lines.length - 1; i++) {
+    const a = lines[i]!
+    const b = lines[i + 1]!
+    if (a.begin === undefined || b.begin === undefined || b.begin <= a.begin) continue
+    const gap = b.begin - a.begin
+    const wc = splitTokens(a.text).length
+    if (wc >= 7 && gap < 2600) fastBars++
+    else if (wc <= 5 && gap > 3600) slowBars++
   }
-  if (tokens.length <= 2 && matches.size >= 1) return matches.values().next().value
-  return undefined
+
+  if (highEnergy + fastBars * 1.5 >= Math.max(nocturnal, intimate, luminous) && highEnergy + fastBars > 1) {
+    return 'energetic'
+  }
+  if (intimate + slowBars * 1.5 > Math.max(nocturnal, luminous) && intimate + slowBars > 1) {
+    return 'intimate'
+  }
+  if (nocturnal > luminous && nocturnal > 0) {
+    return 'nocturnal'
+  }
+  return luminous > 1 ? 'luminous' : 'nocturnal'
 }
 
-export function analyzeLyricsOffline(lines: LyricsLine[]): LyricsAnalysis {
+export function analyzeLyricsOffline(
+  lines: LyricsLine[],
+  timedWords?: ReadonlyArray<ReadonlyArray<TimedWord>>,
+): LyricsAnalysis {
   const lineFx = new Map<number, AnalyzedLine>()
   const stemRepeatCounts = new Map<string, number>()
-  let lastMood: WordFx = 'glow'
+  const matchHistogram = new Map<WordFx, number>()
 
+  // Pass 1: Detect repeated chorus lines across the song
+  const lineCounts = new Map<string, number>()
+  const lineNorms: string[] = []
+  for (let i = 0; i < lines.length; i++) {
+    const norm = normalizeLineForChorus(lines[i]?.text ?? '')
+    lineNorms.push(norm)
+    if (norm.split(' ').filter(Boolean).length >= 3) {
+      lineCounts.set(norm, (lineCounts.get(norm) ?? 0) + 1)
+    }
+  }
+
+  // Pre-extract line tokens and rhyme keys at bar endings
+  const allTokens: string[][] = lines.map((line, i) =>
+    timedWords?.[i]?.length
+      ? timedWords[i]!.map((w) => w.text)
+      : line.words?.length
+        ? line.words.map((w) => w.text)
+        : splitTokens(line.text),
+  )
+
+  const endWordIndex: number[] = allTokens.map((toks) => {
+    for (let w = toks.length - 1; w >= 0; w--) {
+      if (!isParentheticalToken(toks[w]!) && normalizeToken(toks[w]!).length >= 3) return w
+    }
+    return -1
+  })
+  const endRhymeKeys: (string | null)[] = allTokens.map((toks, i) => {
+    const idx = endWordIndex[i]!
+    return idx >= 0 ? phoneticRhymeKey(toks[idx]!) : null
+  })
+
+  // Pass 2: Contextual semantic + prosodic per-line analysis
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
-    const tokens = line.words?.length ? line.words.map((w) => w.text) : splitTokens(line.text)
-    const rawMatches = new Map<number, WordFx>()
-
-    for (let wi = 0; wi < tokens.length; wi++) {
-      const tok = tokens[wi]!
-      const fx =
-        classifyWordFx(tok) ??
-        (tok.includes('-')
-          ? tok
-              .split('-')
-              .map((part) => classifyWordFx(part))
-              .find((v): v is WordFx => !!v)
-          : undefined)
-      if (fx) rawMatches.set(wi, fx)
-    }
-
-    const maxPerLine = Math.min(6, Math.max(3, Math.ceil(tokens.length * 0.72)))
+    const tokens = allTokens[i]!
+    const timed = timedWords?.[i]
     const wordFx = new Map<number, WordFx>()
-    for (const [wi, fx] of rawMatches) {
-      if (wordFx.size >= maxPerLine) break
-      wordFx.set(wi, fx)
-      lastMood = fx
+    const sparkWords = new Set<number>()
+
+    // Track parenthetical ad-lib spans "(yeah, yeah)" across multi-word groups
+    let inParens = false
+    const adlibIndices = new Set<number>()
+    for (let wi = 0; wi < tokens.length; wi++) {
+      const raw = tokens[wi]!
+      if (/^[([{（]/.test(raw)) inParens = true
+      if (inParens || isParentheticalToken(raw)) adlibIndices.add(wi)
+      if (/[)\]}）][,.!?…—-]*$/.test(raw)) inParens = false
     }
 
-    // Keep verse lines alive without flooding prepositions: pick focal word using stanza mood when dictionary has <= 1 hit on longer lines.
-    const minAnchorTarget = tokens.length >= 6 ? 2 : tokens.length >= 2 ? 1 : 0
-    if (wordFx.size < minAnchorTarget) {
-      const taken = new Set(wordFx.keys())
-      let added = 0
-      while (wordFx.size < minAnchorTarget && added < 2) {
-        const anchorIdx = pickPoeticFallbackIndex(tokens, taken)
-        if (anchorIdx < 0) break
-        taken.add(anchorIdx)
-        const mood = FALLBACK_MOODS[(i + anchorIdx) % FALLBACK_MOODS.length]!
-        const chosenFx = wordFx.size > 0 ? lastMood : i % 2 === 0 ? lastMood : mood
-        wordFx.set(anchorIdx, chosenFx)
-        added++
+    // 2a. Idiom / compound bigram pass (highest contextual accuracy)
+    const semanticCandidates: Array<{ wi: number; fx: WordFx; weight: number }> = []
+    const claimedByBigram = new Set<number>()
+    for (let wi = 0; wi < tokens.length - 1; wi++) {
+      if (adlibIndices.has(wi) || adlibIndices.has(wi + 1)) continue
+      const a = normalizeToken(tokens[wi]!)
+      const b = normalizeToken(tokens[wi + 1]!)
+      if (!a || !b) continue
+      for (const [reA, reB, bFx] of BIGRAM_RULES) {
+        if (reA.test(a) && reB.test(b)) {
+          const prevNeg =
+            (wi >= 1 && NEGATORS.has(normalizeToken(tokens[wi - 1]!))) ||
+            (wi >= 2 && NEGATORS.has(normalizeToken(tokens[wi - 2]!)))
+          const resolved = prevNeg ? applyNegationShift(bFx) : bFx
+          semanticCandidates.push({ wi: wi + 1, fx: resolved, weight: 5 })
+          claimedByBigram.add(wi)
+          claimedByBigram.add(wi + 1)
+          break
+        }
       }
     }
 
-    // Assign rotating choreography variant (0..3) per repeated word stem so choruses never feel repetitive.
+    // 2b. Single-token semantic pass with negation & clause-head guards
+    for (let wi = 0; wi < tokens.length; wi++) {
+      if (adlibIndices.has(wi) || claimedByBigram.has(wi)) continue
+      const raw = tokens[wi]!
+      if (isStutterToken(raw)) continue
+      const hit = classifyWithWeight(raw)
+      if (!hit) continue
+      const next1 = wi + 1 < tokens.length ? normalizeToken(tokens[wi + 1]!) : ''
+      // In "огонь не горит" / "fire doesn't burn", let the negated predicate carry the single effect for the clause
+      if (NEGATORS.has(next1) && wi + 2 < tokens.length && classifyWithWeight(tokens[wi + 2]!)) {
+        continue
+      }
+      const prev1 = wi >= 1 ? normalizeToken(tokens[wi - 1]!) : ''
+      const prev2 = wi >= 2 ? normalizeToken(tokens[wi - 2]!) : ''
+      const negated = NEGATORS.has(prev1) || NEGATORS.has(next1) || (NEGATORS.has(prev2) && prev1.length <= 3)
+      const resolvedFx = negated ? applyNegationShift(hit.fx) : hit.fx
+      // Bonus slightly for clause/line-final words where musical emphasis naturally lands
+      const posBonus = wi === tokens.length - 1 || /[,;!?—]$/.test(raw) ? 0.5 : 0
+      semanticCandidates.push({ wi, fx: resolvedFx, weight: hit.weight + posBonus })
+    }
+
+    // Allow rich lines to highlight multiple imagery beats while keeping plain filler words untouched
+    semanticCandidates.sort((a, b) => b.weight - a.weight || b.wi - a.wi)
+    const maxSemantic = tokens.length >= 10 ? 4 : tokens.length >= 7 ? 3 : tokens.length >= 3 ? 2 : 1
+    for (const cand of semanticCandidates) {
+      if (wordFx.size >= maxSemantic) break
+      wordFx.set(cand.wi, cand.fx)
+      matchHistogram.set(cand.fx, (matchHistogram.get(cand.fx) ?? 0) + 1)
+      if (SEMANTIC_SPARK_FX.has(cand.fx)) sparkWords.add(cand.wi)
+    }
+
+    // 2c. Prosodic & structural roles (ad-libs, stutters, sustained vocal holds, phonetic rhyme cadence)
+    for (const wi of adlibIndices) {
+      if (!wordFx.has(wi)) wordFx.set(wi, 'adlib')
+    }
+
+    for (let wi = 0; wi < tokens.length; wi++) {
+      if (wordFx.has(wi)) continue
+      const raw = tokens[wi]!
+      if (isStutterToken(raw)) {
+        wordFx.set(wi, 'stutter')
+        continue
+      }
+      // Immediate lexical repetition ("ayy, ayy", "да, да", "thoughts are—, thoughts are")
+      const clean = normalizeToken(raw)
+      if (clean.length >= 2 && wi > 0 && normalizeToken(tokens[wi - 1]!) === clean) {
+        wordFx.set(wi, 'stutter')
+        continue
+      }
+      // Sustained melisma / long held vocal note (>= 720ms in timed lyrics or elongated vowels)
+      const durMs = timed?.[wi] ? timed[wi]!.end - timed[wi]!.begin : 0
+      if ((durMs >= 720 && clean.length >= 3) || hasElongatedVowels(raw)) {
+        wordFx.set(wi, 'sustain')
+      }
+    }
+
+    // 2d. Phonetic rhyme-pair & internal-rhyme cadence anchor
+    const endWi = endWordIndex[i]!
+    const myRhyme = endRhymeKeys[i]
+    if (endWi >= 0 && !wordFx.has(endWi)) {
+      const rhymesPrev = i > 0 && myRhyme !== null && endRhymeKeys[i - 1] === myRhyme
+      const rhymesNext = i + 1 < lines.length && myRhyme !== null && endRhymeKeys[i + 1] === myRhyme
+      // Also check internal clause-end rhyme before comma ("suicidal, ... vitals", "idol, ... Bible")
+      let internalCommaWi = -1
+      for (let wi = 1; wi < endWi - 1; wi++) {
+        if (/[,;—]$/.test(tokens[wi]!) && !wordFx.has(wi)) {
+          const rk = phoneticRhymeKey(tokens[wi]!)
+          if (rk && rk === myRhyme) {
+            internalCommaWi = wi
+            break
+          }
+        }
+      }
+      if (rhymesPrev || rhymesNext || internalCommaWi >= 0) {
+        wordFx.set(endWi, 'cadence')
+        if (internalCommaWi >= 0 && !wordFx.has(internalCommaWi)) {
+          wordFx.set(internalCommaWi, 'cadence')
+        }
+      } else if (wordFx.size === 0 && tokens.length >= 3) {
+        // Ensure every active verse bar without a semantic keyword still lands with a musical phrase cadence at bar-end
+        wordFx.set(endWi, 'cadence')
+      }
+    }
+
+    // Assign rotating choreography variant (0..3) per repeated stem so choruses evolve organically
     const wordVariant = new Map<number, FxVariant>()
     for (const [wi, fx] of wordFx) {
       const norm = normalizeToken(tokens[wi] ?? '')
@@ -369,27 +525,41 @@ export function analyzeLyricsOffline(lines: LyricsLine[]): LyricsAnalysis {
       wordVariant.set(wi, (occ % 4) as FxVariant)
     }
 
-    // Reserve floating emojis for select hero words; beam/3D/echo/canvas bursts carry the rest without visual clutter.
-    const maxEmojis = tokens.length >= 7 ? 2 : 1
-    const wordEmoji = new Map<number, string>()
-    const usedEmojis = new Set<string>()
-    for (const [wi, fx] of wordFx) {
-      if (wordEmoji.size >= maxEmojis) break
-      const isDirectMatch = rawMatches.has(wi)
-      if (!isDirectMatch) continue
-      const v = wordVariant.get(wi) ?? 0
-      if (wordEmoji.size > 0 && v % 2 === 1) continue
-      const emoji = classifyWordEmoji(tokens[wi] ?? '', fx, i + wi)
-      if (usedEmojis.has(emoji)) continue
-      usedEmojis.add(emoji)
-      wordEmoji.set(wi, emoji)
+    // Determine line-level choreography mode
+    const prevEnd =
+      i > 0 ? (lines[i - 1]?.end ?? lines[i - 1]?.begin) : 0
+    const gapBeforeMs =
+      line.begin !== undefined && prevEnd !== undefined ? line.begin - prevEnd : 0
+    const nextBegin = lines[i + 1]?.begin
+    const barSpanMs =
+      line.begin !== undefined && nextBegin !== undefined && nextBegin > line.begin
+        ? nextBegin - line.begin
+        : 0
+    const avgWordMs = tokens.length > 0 && barSpanMs > 0 ? barSpanMs / tokens.length : 300
+
+    const allAdlib = tokens.length > 0 && adlibIndices.size === tokens.length
+    const isChorus = (lineCounts.get(lineNorms[i]!) ?? 0) >= 2
+    const isShout = /[!]{1,3}\s*$/.test(line.text)
+    const isTrailingHush = /(?:…|\.\.\.|—)\s*$/.test(line.text)
+
+    let mode: LineMode = 'verse'
+    if (allAdlib) {
+      mode = 'echo'
+    } else if (isShout || (line.begin !== undefined && line.begin > 3000 && gapBeforeMs >= 4800)) {
+      mode = 'drop'
+    } else if (tokens.length >= 8 && avgWordMs > 0 && avgWordMs < 215) {
+      mode = 'rapid'
+    } else if (isChorus) {
+      mode = 'chorus'
+    } else if (isTrailingHush || (tokens.length <= 5 && avgWordMs >= 560)) {
+      mode = 'intimate'
     }
 
-    const textFx = detectLineFx(line.text, tokens, wordFx)
-    lineFx.set(i, { textFx, wordFx, wordVariant, wordEmoji })
+    lineFx.set(i, { mode, wordFx, wordVariant, sparkWords })
   }
 
-  return { lineFx }
+  const mood = inferTrackMood(lines, matchHistogram)
+  return { mood, lineFx }
 }
 
 export function describeLyricsMethod(
@@ -398,7 +568,7 @@ export function describeLyricsMethod(
   fromVk: boolean,
 ): LyricsMethodInfo {
   const cr = lyrics?.credits ?? ''
-  let sourceLabel = '\u0412\u041a\u043e\u043d\u0442\u0430\u043a\u0442\u0435'
+  let sourceLabel = 'ВКонтакте'
   if (lyrics?.source === 'ai') sourceLabel = 'Whisper AI'
   else if (lyrics?.source === 'spotify' || cr.includes('Spotify')) sourceLabel = 'Spotify'
   else if (lyrics?.source === 'netease' || cr.includes('NetEase')) sourceLabel = 'NetEase'
@@ -408,11 +578,34 @@ export function describeLyricsMethod(
   else if (lyrics?.source === 'genius' || cr.includes('Genius')) sourceLabel = 'Genius'
   else if (lyrics?.source === 'ovh' || cr.includes('Lyrics.ovh')) sourceLabel = 'Lyrics.ovh'
   else if (cr.includes('Whisper AI')) sourceLabel = 'Whisper AI'
-  else if (lyrics?.source === 'vk' || fromVk || cr.includes('\u0412\u041a\u043e\u043d\u0442\u0430\u043a\u0442\u0435')) sourceLabel = '\u0412\u041a\u043e\u043d\u0442\u0430\u043a\u0442\u0435'
+  else if (lyrics?.source === 'vk' || fromVk || cr.includes('ВКонтакте')) sourceLabel = 'ВКонтакте'
 
   const hasWords = !!lyrics?.lines.some((l) => l.words && l.words.length > 0)
-  const syncLabel = hasWords ? '\u041f\u043e \u0441\u043b\u043e\u0432\u0430\u043c' : lyrics?.synced ? '\u041f\u043e \u0441\u0442\u0440\u043e\u043a\u0430\u043c' : '\u0411\u0435\u0437 \u0442\u0430\u0439\u043c\u0438\u043d\u0433\u043e\u0432'
-  const fxLabel = effectsEnabled ? '\u041a\u0438\u043d\u0435\u043c\u0430\u0442\u043e\u0433\u0440\u0430\u0444' : '\u0411\u0435\u0437 \u044d\u0444\u0444\u0435\u043a\u0442\u043e\u0432'
+  const syncLabel = hasWords ? 'По словам' : lyrics?.synced ? 'По строкам' : 'Без таймингов'
+  const fxLabel = effectsEnabled ? 'Кинематограф' : 'Без эффектов'
 
   return { sourceLabel, syncLabel, fxLabel }
+}
+
+export type ConcreteParticleStyle = Exclude<ParticleStyle, 'auto'>
+
+/** Maps manual `ParticleStyle` or `'auto'` + track mood/instrumental state to a concrete ambient renderer. */
+export function resolveParticleStyle(
+  style: ParticleStyle,
+  mood?: TrackMood | null,
+  instrumental?: boolean,
+): ConcreteParticleStyle {
+  if (style !== 'auto') return style
+  if (instrumental) return 'mist'
+  switch (mood) {
+    case 'energetic':
+      return 'embers'
+    case 'intimate':
+      return 'rain'
+    case 'nocturnal':
+      return 'stars'
+    case 'luminous':
+    default:
+      return 'bokeh'
+  }
 }

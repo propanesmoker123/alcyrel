@@ -1,5 +1,5 @@
 [Unit]
-Description=Nocturne Feedback Relay (Telegram)
+Description=Alcyrel Feedback Relay (Telegram)
 After=network.target
 
 [Service]

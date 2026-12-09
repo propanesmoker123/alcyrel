@@ -10,7 +10,7 @@ vi.mock('./tauri', () => ({
   invoke: (cmd: string, args?: unknown) => tauriMock.invoke(cmd, args),
 }))
 
-const { artworkAccent, parseCssRgb, pickAccent, toCss } = await import('./color')
+const { artworkAccent, artworkPalette, paletteFromSeed, parseCssRgb, pickAccent, pickPalette, rgbToHsl, toCss } = await import('./color')
 
 function pixels(colors: [number, number, number][], each = 16): Uint8ClampedArray {
   const out = new Uint8ClampedArray(colors.length * each * 4)
@@ -42,10 +42,14 @@ describe('pickAccent', () => {
     expect(pickAccent(pixels([[10, 10, 10], [120, 120, 120], [240, 240, 240]]))).toBeNull()
   })
 
-  test('lifts dark colors into a readable accent range', () => {
+  test('lifts dark colors into a readable accent range, including deep indigo/navy patches', () => {
     const c = pickAccent(pixels([[60, 0, 20]]))!
     const max = Math.max(c.r, c.g, c.b)
     expect(max).toBeGreaterThanOrEqual(150)
+
+    const indigo = pickAccent(pixels([[42, 40, 115]], 24))!
+    expect(indigo.b).toBeGreaterThanOrEqual(210)
+    expect(rgbToHsl(indigo).l).toBeGreaterThanOrEqual(0.6)
   })
 
   test('skips transparent pixels', () => {
@@ -66,6 +70,39 @@ describe('pickAccent', () => {
       100, 118, 136, 255,
     ])
     expect(pickAccent(grayWithNoise)).toBeNull()
+  })
+})
+
+describe('pickPalette', () => {
+  test('extracts distinct primary and secondary hues from multi-color artwork plus a deep anchor', () => {
+    const pal = pickPalette(pixels([[15, 95, 245], [15, 95, 245], [245, 75, 35], [30, 215, 160]], 24))
+    expect(pal).not.toBeNull()
+    const [primary, secondary, highlight, deep] = pal!
+    expect(primary.b).toBeGreaterThan(primary.r + 50)
+    expect(secondary.r).toBeGreaterThan(secondary.b + 50)
+    expect(Math.max(highlight.g, highlight.b)).toBeGreaterThan(120)
+    expect(rgbToHsl(deep).l).toBeLessThan(0.36)
+  })
+
+  test('synthesizes harmonious analogous tones on single-hue covers and returns null for grayscale', () => {
+    const monoBlue = pickPalette(pixels([[20, 110, 240]], 32))
+    expect(monoBlue).not.toBeNull()
+    expect(monoBlue).toHaveLength(4)
+    expect(monoBlue![0]).not.toEqual(monoBlue![1])
+
+    // B&W covers return null so Wallpaper can infuse service/custom chromatic atmosphere
+    expect(pickPalette(pixels([[12, 12, 12], [128, 128, 128], [242, 242, 242]], 32))).toBeNull()
+  })
+
+  test('paletteFromSeed builds 4 balanced chromatic stops from a custom hex seed', () => {
+    const seeded = paletteFromSeed({ r: 255, g: 85, b: 0 })
+    expect(seeded).toHaveLength(4)
+    expect(seeded[0].r).toBeGreaterThan(seeded[0].b)
+    expect(rgbToHsl(seeded[3]).l).toBeLessThan(0.35)
+  })
+
+  test('artworkPalette resolves null for empty URL', async () => {
+    await expect(artworkPalette(undefined)).resolves.toBeNull()
   })
 })
 

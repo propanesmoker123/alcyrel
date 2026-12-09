@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Copy, Expand, Minus, Shrink, Square, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { IconButton } from '../components/controls'
-import { isTauri } from '../lib/tauri'
+import { invoke, isTauri } from '../lib/tauri'
 import s from './App.module.css'
 import { useChrome } from './chrome'
 import { useRouter } from './router'
@@ -10,6 +10,11 @@ import { useUi } from './ui'
 async function win() {
   const { getCurrentWindow } = await import('@tauri-apps/api/window')
   return getCurrentWindow()
+}
+
+/** Our borderless fullscreen is driven directly via Win32, so ask the backend instead of tao's flag. */
+function queryFullscreen(): Promise<boolean> {
+  return invoke<boolean>('window_is_fullscreen').catch(() => useUi.getState().fullscreen)
 }
 
 export function WindowControls() {
@@ -23,12 +28,16 @@ export function WindowControls() {
     let un: (() => void) | undefined
     void win()
       .then(async (w) => {
-        const isMax = await w.isMaximized()
+        const [isMax, isFs] = await Promise.all([w.isMaximized(), queryFullscreen()])
         if (disposed) return
         setMaximized(isMax)
+        if (useUi.getState().fullscreen !== isFs) useUi.setState({ fullscreen: isFs })
         const off = await w.onResized(async () => {
           if (disposed) return
-          setMaximized(await w.isMaximized())
+          const [nextMax, nextFs] = await Promise.all([w.isMaximized(), queryFullscreen()])
+          if (disposed) return
+          setMaximized(nextMax)
+          if (useUi.getState().fullscreen !== nextFs) useUi.setState({ fullscreen: nextFs })
         })
         if (disposed) off()
         else un = off
