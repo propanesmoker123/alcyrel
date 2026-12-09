@@ -99,7 +99,8 @@ jobs:
           }
           $signpathEnabled = ($env:HAS_SP_TOKEN -eq 'true') -and ($env:HAS_SP_ORG -eq 'true')
           $updaterEnabled = ($env:HAS_UPDATER_KEY -eq 'true')
-          $shouldPublish = ($env:REF_TYPE -eq 'tag') -or ($env:INPUT_PUBLISH -eq 'true')
+          $ciCanSign = $signpathEnabled -or $updaterEnabled
+          $shouldPublish = (($env:REF_TYPE -eq 'tag') -and $ciCanSign) -or ($env:INPUT_PUBLISH -eq 'true')
 
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -114,6 +115,9 @@ jobs:
           Write-Host "SignPath enabled: $signpathEnabled (policy: $signingPolicy)"
           Write-Host "Tauri updater signing enabled: $updaterEnabled"
           Write-Host "Publish GitHub Release: $shouldPublish"
+          if (($env:REF_TYPE -eq 'tag') -and -not $ciCanSign -and ($env:INPUT_PUBLISH -ne 'true')) {
+            Write-Host 'Skipping GitHub Release upload on tag push because CI signing secrets are not configured (prevents clobbering locally signed releases).'
+          }
 
       - name: Run frontend typecheck and unit tests
         run: |

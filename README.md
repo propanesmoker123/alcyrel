@@ -55,7 +55,8 @@ VK Музыка, YouTube, SoundCloud и Spotify — без десятка вкл
 
 ## Как начать
 
-1. **Скачай установщик** `Alcyrel_*_x64-setup.exe` на странице [релизов](../../releases/latest) и запусти его.
+1. **Скачай установщик** `Alcyrel_*_x64-setup.exe` на странице [релизов](../../releases/latest) и запусти его.  
+   Если Windows покажет синее окно SmartScreen — нажми **«Подробнее» → «Выполнить в любом случае»** (проект бесплатный и пока без платного сертификата подписи).
 2. **Войди в свои площадки:**
    - Самый быстрый способ (особенно для **YouTube**) — установить наше официальное расширение [**Alcyrel Мост**](https://chromewebstore.google.com/detail/jlpjgmlhbphfaicpehpkeonpemkkdjih) из Chrome Web Store. Оно за один клик переносит в плеер уже открытые в браузере сессии выбранных площадок и само тихо обновляет сессию YouTube в фоне, чтобы из аккаунта не выкидывало.
    - В VK, SoundCloud и Spotify также можно войти напрямую из приложения.
@@ -112,20 +113,15 @@ cargo test --manifest-path src-tauri/Cargo.toml --lib --locked
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 ```
 
-Автоматические проверки и сборка релизов настроены в [`.github/workflows/ci.yml`](.github/workflows/ci.yml) и [`.github/workflows/release.yml`](.github/workflows/release.yml) (подробнее о подписи релизов — в [docs/SIGNPATH.md](docs/SIGNPATH.md)).
+Автоматические проверки и сборка релизов настроены в [`.github/workflows/ci.yml`](.github/workflows/ci.yml) и [`.github/workflows/release.yml`](.github/workflows/release.yml) (подробнее о конфигурации сборки — в [docs/SIGNPATH.md](docs/SIGNPATH.md)).
 
 ---
 
-## Code Signing Policy
+## Безопасность, приватность и сборки
 
-Free code signing provided by [SignPath.io](https://signpath.io/), certificate by [SignPath Foundation](https://signpath.org/).
-
-- **Maintainers & team roles:**
-  - **Committers & Authors:** [@propanesmoker123](https://github.com/propanesmoker123)
-  - **Reviewers:** [@propanesmoker123](https://github.com/propanesmoker123)
-  - **Approvers:** [@propanesmoker123](https://github.com/propanesmoker123)
-- **Authentication & build integrity:** All committers, reviewers, and approvers use Multi-Factor Authentication (MFA) on both GitHub and SignPath. Official release binaries (`Alcyrel.exe` and the Windows NSIS installer) are built exclusively from public source on GitHub-hosted runners via [`.github/workflows/release.yml`](.github/workflows/release.yml) and verified against automated CI checks in [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
-- **Privacy Policy:** Alcyrel does not collect, sell, or transmit analytics, telemetry, or personal user data to third-party servers. All settings, playlists, equalizer presets, and listening history stay locally on the user's device. Session credentials are stored locally in Windows Credential Manager (never logged or sent to third parties), and network requests are made only to the media services explicitly signed into by the user, to GitHub Releases when checking for signed application updates, or to the feedback relay strictly when the user manually submits a bug report.
+- **Приватность:** Alcyrel не собирает, не продаёт и не отправляет аналитику, телеметрию или персональные данные на сторонние серверы. Настройки, пресеты эквалайзера и история прослушивания хранятся локально на вашем компьютере. Данные сессий защищены через Windows Credential Manager (никогда не пишутся в логи и не передаются третьим лицам), а сетевые запросы идут только к выбранным вами музыкальным сервисам, к GitHub Releases при проверке обновлений и к форме обратной связи — исключительно когда вы сами отправляете баг-репорт.
+- **Прозрачность и обновления:** весь код открыт и проверяется автоматическим CI в [`.github/workflows/ci.yml`](.github/workflows/ci.yml) (TypeScript, юнит-тесты интерфейса и Rust, `clippy -D warnings`). Автообновления внутри приложения проверяются криптографической подписью Tauri (`minisign`).
+- **Windows SmartScreen:** установщик пока не подписан платным Authenticode-сертификатом, поэтому при первом запуске Windows может показать предупреждение о неизвестном издателе — это стандартное поведение для независимых open-source приложений. Вы всегда можете проверить исходный код и собрать приложение локально.
 
 ---
 
