@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, test } from 'vitest'
 import { useUi } from './ui'
 
@@ -103,5 +105,13 @@ describe('useUi nowPlaying tab memory', () => {
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage })
     }
+  })
+
+  test('keeps the top NowPlaying drag bar interactive in YouTube theater mode', () => {
+    const css = readFileSync(resolve(import.meta.dirname, 'NowPlaying.module.css'), 'utf8')
+    const tsx = readFileSync(resolve(import.meta.dirname, 'NowPlaying.tsx'), 'utf8')
+    expect(tsx).toMatch(/className=\{s\.chrome\}\s+data-tauri-drag-region/)
+    const theaterChromeRule = css.match(/\.sheet\[data-video-theater\]\s+\.chrome\s*\{[^}]*\}/)?.[0] ?? ''
+    expect(theaterChromeRule).not.toMatch(/pointer-events\s*:\s*none/)
   })
 })

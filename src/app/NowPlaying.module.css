@@ -410,10 +410,6 @@
 .sheet[data-video-theater] .chrome {
   background: transparent;
   border-bottom: none;
-  pointer-events: none;
-}
-.sheet[data-video-theater] .chrome > * {
-  pointer-events: auto;
 }
 
 .layout[data-video] {
@@ -432,7 +428,7 @@
 /* YouTube Theater Mode (`Широкий экран [T]`): frameless wide cinema stage on top, dead-centered controls + right queue/lyrics below */
 .layout[data-video-theater] {
   max-width: none;
-  padding: 12px 28px 16px;
+  padding: var(--titlebar-h) 28px 16px;
   grid-template-columns: minmax(0, 1fr) clamp(440px, 40vw, 720px) minmax(0, 1fr);
   grid-template-rows: minmax(220px, 1fr) minmax(308px, auto);
   column-gap: 24px;
@@ -499,7 +495,7 @@
     width: 100%;
     height: auto;
     min-height: 0;
-    margin-top: calc(var(--titlebar-h) - 2px);
+    margin-top: 6px;
     padding: 12px;
     gap: 12px;
     border-radius: 22px;
@@ -565,7 +561,7 @@
   .layout[data-video-theater] {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(220px, 1fr) auto;
-    padding: 12px 24px 16px;
+    padding: var(--titlebar-h) 24px 16px;
   }
   .layout[data-video-theater] .controls {
     grid-column: 1;
@@ -616,7 +612,7 @@
   .layout[data-video-theater] {
     grid-template-columns: 1fr;
     grid-template-rows: minmax(200px, 1fr) auto;
-    padding: 12px 20px 16px;
+    padding: var(--titlebar-h) 20px 16px;
   }
   .layout[data-video-theater] .controls {
     grid-column: 1;
