@@ -17,7 +17,11 @@ pub(crate) fn network() -> ScError {
 
 #[cfg_attr(mobile, allow(dead_code))]
 pub(crate) fn is_site(url: &Url) -> bool {
-    url.scheme() == "https" && url.host_str() == Some("soundcloud.com") && url.port_or_known_default() == Some(443)
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.host_str() == Some("soundcloud.com")
+        && url.port_or_known_default() == Some(443)
 }
 
 /// The writes the signed-in person may make here: their own likes and followings.
@@ -132,7 +136,13 @@ mod tests {
 
     #[test]
     fn service_keys_only_go_to_the_site() {
-        for url in ["http://soundcloud.com/", "https://soundcloud.com.evil.test/", "https://soundcloud.com:444/"] {
+        for url in [
+            "http://soundcloud.com/",
+            "https://soundcloud.com.evil.test/",
+            "https://soundcloud.com:444/",
+            "https://user@soundcloud.com/",
+            "https://user:pass@soundcloud.com/",
+        ] {
             assert!(!is_site(&Url::parse(url).unwrap()));
         }
         assert!(is_site(&Url::parse(SITE).unwrap()));

@@ -36,7 +36,7 @@ export function Library() {
         </Button>
         <label className={s.filter}>
           <Search size={15} strokeWidth={2.2} />
-          <input placeholder="Найти в моей музыке" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} />
+          <input aria-label="Найти в моей музыке" placeholder="Найти в моей музыке" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} />
         </label>
       </div>
       {q.isLoading && <TrackListSkeleton rows={10} />}
@@ -46,7 +46,7 @@ export function Library() {
       {!q.isLoading && !q.isError && q.items.length === 0 && (
         <EmptyState icon={<LibraryBig size={26} />} title="Здесь пока пусто" text="Добавляйте треки кнопкой «+» — они появятся здесь и во всех ваших VK-клиентах." />
       )}
-      {q.items.length > 0 && shown.length === 0 && <div className={s.hint}>Ничего не нашлось по запросу «{filter}»</div>}
+      {q.items.length > 0 && shown.length === 0 && <EmptyState title="Совпадений нет" text={`В вашей музыке ничего не найдено по запросу «${filter}».`} action={<Button onClick={() => setFilter('')}>Очистить фильтр</Button>} />}
       {shown.length > 0 && <TrackList tracks={shown} />}
       {q.isError && q.items.length > 0 && (
         <div className={s.hint}>

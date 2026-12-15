@@ -7,6 +7,8 @@ const playerMocks = vi.hoisted(() => ({
   playList: vi.fn(),
 }))
 
+// The settings timer controls engine gain. Static rendering has no HTMLAudioElement.
+vi.mock('../player/engine', () => ({ engine: {} }))
 vi.mock('../player/store', () => ({
   usePlayer: Object.assign(() => null, {
     getState: () => ({
@@ -184,7 +186,7 @@ describe('YouTube normalization, lyrics cleaning, captions, Queue stage launch, 
       createElement(QueryClientProvider, { client: qc }, createElement(YtHome)),
     )
     expect(homeHtml).toContain('data-service="youtube"')
-    expect(homeHtml).toContain('Войти через браузер')
+    expect(homeHtml).toContain('Войти через Chrome')
     expect(homeHtml).toContain('Установить расширение')
     expect(homeHtml).not.toContain('Подробнее о защите данных')
     expect(homeHtml).not.toContain('Chrome Web Store')
@@ -195,7 +197,7 @@ describe('YouTube normalization, lyrics cleaning, captions, Queue stage launch, 
       createElement(QueryClientProvider, { client: qc }, createElement(YtYouPage, { tab: 'history' })),
     )
     expect(youHtml).toContain('data-service="youtube"')
-    expect(youHtml).toContain('Войти через браузер')
+    expect(youHtml).toContain('Войти через Chrome')
     expect(youHtml).not.toContain('Гостевой режим')
 
     const searchHtml = renderToStaticMarkup(
@@ -220,6 +222,7 @@ describe('YouTube normalization, lyrics cleaning, captions, Queue stage launch, 
     expect(settingsHtml).toContain('Alcyrel Мост')
     expect(settingsHtml).toContain('Установить')
     expect(settingsHtml).toContain('Синхронизировать')
+    expect(settingsHtml).toContain('Войти через Chrome')
     expect(settingsHtml).not.toContain('Chrome Web Store')
     expect(settingsHtml).not.toContain('127.0.0.1')
     expect(settingsHtml).not.toContain('Настроить')

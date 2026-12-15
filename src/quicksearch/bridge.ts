@@ -5,6 +5,7 @@ import { useService } from '../app/service'
 import { useSession } from '../app/session'
 import { useUi } from '../app/ui'
 import { EV, type QuickPlay, type QuickQuery, type QuickResults } from '../lib/events'
+import { useSettings } from '../lib/settings'
 import { emitTo, invoke, listen } from '../lib/tauri'
 import { usePlayer } from '../player/store'
 import * as sc from '../sc/api'
@@ -204,6 +205,7 @@ function answer({ seq, q }: QuickQuery) {
     const found = sameAccount ? quickResults(own ?? [], global ?? [], term) : { own: [], others: [] }
     shown = sameAccount ? { q: term, service, account, ...found } : null
     const payload: QuickResults = {
+      lowPower: useSettings.getState().lowPower,
       seq,
       own: found.own.map(toQuickTrack),
       others: found.others.map(toQuickTrack),

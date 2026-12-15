@@ -79,6 +79,16 @@ describe('track & playlist real covers', () => {
       'https://img/r2.jpg',
     ])
     expect(pickRealTrackCovers([tNoCover, tNoAlbum], 3)).toEqual(['https://img/na.jpg'])
+    // A mix can contain thousands of tracks. Stop the lazy traversal once the front cards are known.
+    function* queue() {
+      yield tNoAlbum
+      yield tReal1
+      yield tReal1Dup
+      yield tReal2
+      throw new Error('read past the two verified covers')
+    }
+    expect(pickRealTrackCovers(queue(), 2)).toEqual([tReal1.cover!.m, tReal2.cover!.m])
+    expect(pickRealTrackCovers([tNoCover, tNoAlbum].values(), 3)).toEqual(['https://img/na.jpg'])
   })
 
   test('identifies VK algorithmic playlists and coverless playlists/albums', () => {

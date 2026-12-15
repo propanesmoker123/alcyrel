@@ -1,10 +1,21 @@
 import { useQuery } from '@tanstack/react-query'
 import {
+  ArrowDownToLine,
+  Bell,
+  Bug,
+  Check,
+  ChevronDown,
   CircleHelp,
+  Copy,
+  FolderOpen,
   ImagePlus,
   Info,
   Keyboard,
+  Lightbulb,
+  Link2,
+  Monitor,
   MonitorSmartphone,
+  Moon,
   Palette,
   Plus,
   Puzzle,
@@ -13,29 +24,37 @@ import {
   UserRound,
   X,
 } from 'lucide-react'
-import { useEffect, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
+import { version as appVersion } from '../../package.json'
 import appIcon from '../assets/app-icon.png'
 import { useRouter } from '../app/router'
+import { useScroller } from '../app/scroller'
 import { useSession } from '../app/session'
 import { useSheet } from '../app/sheetStore'
 import { renameDevice, unlinkAll, unlinkHere, useDevices } from '../connect/devices'
 import { onlineDevices } from '../connect/logic'
 import { toast } from '../app/toast'
-import { Button, IconButton, Segmented, Spinner, Switch } from '../components/controls'
+import { Button, IconButton, Spinner, Switch } from '../components/controls'
 import { HotkeyInput } from '../components/HotkeyInput'
 import { PageHeader } from '../components/PageHeader'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { Slider } from '../components/Slider'
-import { PRESETS, PresetLayer } from '../components/Wallpaper'
+import { PRESETS, usePlaybackMesh } from '../components/Wallpaper'
+import { useStill } from '../lib/useStill'
+import { choiceIndex } from '../lib/choiceNavigation'
+import { useNotifications } from '../lib/notifications'
 import { useHotkeyStatus } from '../lib/globalHotkeys'
 import { copyJournal, openJournalFolder } from '../lib/journal'
 import { DEFAULT_HOTKEYS, HOTKEY_LABELS, findDuplicateHotkeys, type HotkeyAction } from '../lib/hotkeys'
 import {
   ISLAND_MAX_TRANSPARENCY,
+  KARAOKE_META,
+  KARAOKE_STYLES,
   PARTICLE_STYLES,
   PARTICLE_STYLE_META,
   WALLPAPER_PRESETS,
   useSettings,
+  type KaraokeStyle,
   type ParticleStyle,
   type WallpaperConfig,
 } from '../lib/settings'
@@ -43,6 +62,8 @@ import { isTauri } from '../lib/tauri'
 import { deleteWallpaper, listWallpapers, pickWallpaper, wallpaperKind, wallpaperUrl } from '../lib/wallpaper'
 import { useUpdates } from '../lib/updates'
 import { usePlayer } from '../player/store'
+import { parseSleepMinutes, useSleepTimer } from '../player/sleepTimer'
+import { formatTime } from '../lib/format'
 import { useScSession } from '../sc/session'
 import { useSpotifySession } from '../spotify/session'
 import { SpotifyBrowserAccount } from '../spotify/SpotifyBrowserAccount'
@@ -51,28 +72,35 @@ import { ScLoginButtons } from './sc/ScGate'
 import { VkLoginButtons } from './Login'
 import { serviceInfo, useService } from '../app/service'
 import { IslandProgressPicker } from '../components/IslandProgressPicker'
-import { useExtensionBridge } from '../onboarding/store'
+import { bridgeWaitingText, useExtensionBridge } from '../onboarding/store'
 import { useYtSession } from '../youtube/session'
 import type { ServiceId } from '../vk/models'
+import { SettingFinder } from './SettingFinder'
+import { TAB_LABELS, type SettingsTab, type SettingTarget } from './settingsIndex'
 import s from './Settings.module.css'
 
 const ACCENTS = ['#ff375f', '#ff453a', '#ff9f0a', '#ffd60a', '#30d158', '#40cbe0', '#0a84ff', '#5e5ce6', '#bf5af2']
 
-type SettingsTab = 'accounts' | 'appearance' | 'player' | 'hotkeys' | 'devices' | 'about'
+const COLOR_NAMES = ['Розовый', 'Красный', 'Оранжевый', 'Жёлтый', 'Зелёный', 'Бирюзовый', 'Синий', 'Индиго', 'Фиолетовый']
 
-const TABS: { id: SettingsTab; label: string; icon: ReactNode }[] = [
-  { id: 'accounts', label: 'Аккаунты', icon: <UserRound size={15} strokeWidth={2} /> },
-  { id: 'appearance', label: 'Оформление', icon: <Palette size={15} strokeWidth={2} /> },
-  { id: 'player', label: 'Плеер и остров', icon: <SlidersHorizontal size={15} strokeWidth={2} /> },
-  { id: 'hotkeys', label: 'Клавиши', icon: <Keyboard size={15} strokeWidth={2} /> },
-  { id: 'devices', label: 'Устройства', icon: <MonitorSmartphone size={15} strokeWidth={2} /> },
-  { id: 'about', label: 'О программе', icon: <Info size={15} strokeWidth={2} /> },
+const TABS: { id: SettingsTab; icon: ReactNode }[] = [
+  { id: 'accounts', icon: <UserRound size={15} strokeWidth={2} /> },
+  { id: 'appearance', icon: <Palette size={15} strokeWidth={2} /> },
+  { id: 'player', icon: <SlidersHorizontal size={15} strokeWidth={2} /> },
+  { id: 'hotkeys', icon: <Keyboard size={15} strokeWidth={2} /> },
+  { id: 'devices', icon: <MonitorSmartphone size={15} strokeWidth={2} /> },
+  { id: 'about', icon: <Info size={15} strokeWidth={2} /> },
 ]
 
-function Group({ title, children, note }: { title?: string; children: ReactNode; note?: ReactNode }) {
+function Group({ title, children, note, actions }: { title?: string; children: ReactNode; note?: ReactNode; actions?: ReactNode }) {
   return (
     <section className={s.group}>
-      {title && <h2 className={s.groupTitle}>{title}</h2>}
+      {title && (
+        <div className={s.groupHead}>
+          <h2 className={s.groupTitle}>{title}</h2>
+          {actions && <div className={s.jumps}>{actions}</div>}
+        </div>
+      )}
       <div className={s.card}>{children}</div>
       {note && <p className={s.note}>{note}</p>}
     </section>
@@ -81,7 +109,7 @@ function Group({ title, children, note }: { title?: string; children: ReactNode;
 
 function Row({ title, sub, stacked, children }: { title: string; sub?: ReactNode; stacked?: boolean; children?: ReactNode }) {
   return (
-    <div className={stacked ? `${s.row} ${s.rowStacked}` : s.row}>
+    <div role="group" aria-label={title} tabIndex={-1} data-setting={title} className={stacked ? `${s.row} ${s.rowStacked}` : s.row}>
       <div className={s.rowText}>
         <div className={s.rowTitle}>{title}</div>
         {sub && <div className={s.rowSub}>{sub}</div>}
@@ -91,21 +119,85 @@ function Row({ title, sub, stacked, children }: { title: string; sub?: ReactNode
   )
 }
 
-function AccountRow({ service, avatar, status, statusRole, children }: {
+function SleepTimerRow() {
+  const { deadline, start, cancel } = useSleepTimer()
+  const remote = usePlayer((p) => !!p.remoteName)
+  const [minutes, setMinutes] = useState('30')
+  const value = parseSleepMinutes(minutes)
+  const valid = value !== null
+  const errorId = useId()
+  const invalid = !valid && !!minutes && !remote && !deadline
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!deadline) return
+    setNow(Date.now())
+    const timer = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [deadline])
+  return (
+    <Row title="Таймер сна" sub={invalid
+      ? <span id={errorId} role="alert" className={s.timerError}>Введите от 1 до 1440 минут</span>
+      : remote ? 'Доступен на устройстве воспроизведения' : 'Звук плавно стихнет за 10 секунд'}>
+      {deadline ? (
+        <div className={s.timer}>
+          <span className={s.countdown} role="timer"><Moon size={15} />{formatTime(Math.max(0, Math.ceil((deadline - now) / 1000)))}</span>
+          <Button onClick={cancel}>Отменить</Button>
+        </div>
+      ) : (
+        <form className={s.timer} title={remote ? 'Доступен на устройстве воспроизведения' : 'За 10 секунд до паузы музыка плавно затихнет'}
+          onSubmit={(event) => {
+            event.preventDefault()
+            if (valid && !remote) start(value)
+          }}>
+          <div className={s.timerPresets} role="group" aria-label="Быстрый выбор времени">
+            {[15, 30, 60].map(m => (
+              <button key={m} type="button" disabled={remote} aria-pressed={value === m} aria-label={`${m} мин`}
+                onClick={() => setMinutes(String(m))}>{m}</button>
+            ))}
+          </div>
+          <label className={s.minutes}>
+            <Moon size={15} aria-hidden="true" />
+            <input aria-label="Таймер сна в минутах" inputMode="numeric" autoComplete="off" disabled={remote}
+              value={minutes} aria-invalid={invalid} aria-describedby={invalid ? errorId : undefined} placeholder="30"
+              onFocus={(event) => event.target.select()}
+              onChange={(event) => setMinutes(event.target.value)} />
+            мин
+          </label>
+          <Button variant="tinted" type="submit" disabled={!valid || remote}>Запустить</Button>
+        </form>
+      )}
+    </Row>
+  )
+}
+
+function AccountRow({ service, connected, avatar, status, statusRole, children }: {
   service: ServiceId
+  connected?: boolean
   avatar?: string | null
   status: string
   statusRole?: 'status' | 'alert'
   children: ReactNode
 }) {
+  const name = serviceInfo(service).name
+  const [brokenAvatar, setBrokenAvatar] = useState<string>()
+  const showAvatar = avatar && avatar !== brokenAvatar
   return (
-    <div className={`${s.row} ${s.accountRow}`}>
+    <div role="group" aria-label={name} data-account={service} data-connected={connected || undefined} tabIndex={-1} data-setting={name} className={`${s.row} ${s.accountRow}`}>
       <div className={s.accountInfo}>
         <div className={s.accountIcon} aria-hidden="true">
-          {avatar ? <img src={avatar} alt="" referrerPolicy="no-referrer" /> : <ServiceLogo id={service} size={36} tone="dark" />}
+          {showAvatar ? (
+            <>
+              <img src={avatar} alt="" referrerPolicy="no-referrer" onError={() => setBrokenAvatar(avatar)} />
+              <span className={s.accountStamp}><ServiceLogo id={service} size={17} tone="dark" shape="circle" /></span>
+            </>
+          ) : <ServiceLogo id={service} size={38} tone="dark" />}
         </div>
         <div className={s.rowText}>
-          <div className={s.rowTitle}>{serviceInfo(service).name}</div>
+          <div className={s.accountHeading}>
+            <span className={s.rowTitle}>{name}</span>
+            {connected && !status.startsWith('Подключён') && <span className={s.connected}><Check size={12} strokeWidth={2.5} />Подключён</span>}
+            {!connected && statusRole === 'status' && <Spinner size={14} />}
+          </div>
           <div className={s.rowSub} role={statusRole}>{status}</div>
         </div>
       </div>
@@ -126,7 +218,7 @@ function VkAccount() {
   else if (phase === 'pending') status = 'Проверка сессии…'
 
   return (
-    <AccountRow service="vk" avatar={signedIn ? user?.photo : undefined} status={status} statusRole={error && !signedIn ? 'alert' : checking && !signedIn ? 'status' : undefined}>
+    <AccountRow service="vk" connected={signedIn} avatar={signedIn ? user?.photo : undefined} status={status} statusRole={error && !signedIn ? 'alert' : checking && !signedIn ? 'status' : undefined}>
       {signedIn ? (
         <Button variant="danger" aria-label="Выйти из VK" onClick={() => void logout()}>Выйти</Button>
       ) : loggingIn ? (
@@ -151,7 +243,7 @@ function SoundCloudAccount() {
   else if (checking) status = 'Проверка подключения…'
   const pending = checking || sc.signingIn || sc.browserPending || Boolean(sc.loginGuidance)
   return (
-    <AccountRow service="sc" avatar={signedIn ? me?.avatar : undefined} status={status} statusRole={sc.error && !signedIn ? 'alert' : pending && !signedIn ? 'status' : undefined}>
+    <AccountRow service="sc" connected={signedIn} avatar={signedIn ? me?.avatar : undefined} status={status} statusRole={sc.error && !signedIn ? 'alert' : pending && !signedIn ? 'status' : undefined}>
       {signedIn ? (
         <>
           {me && me.id > 0 && <Button onClick={() => push({ name: 'sc-user', id: me.id, title: me.name })}>Профиль</Button>}
@@ -208,7 +300,7 @@ function SpotifyAccount() {
   }
   return (
     <>
-      <AccountRow service="spotify" avatar={signedIn ? user?.avatar : undefined} status={status} statusRole={sp.error && !signedIn ? 'alert' : pending && !signedIn ? 'status' : undefined}>
+      <AccountRow service="spotify" connected={signedIn} avatar={signedIn ? user?.avatar : undefined} status={status} statusRole={sp.error && !signedIn && isTauri() ? 'alert' : pending && !signedIn ? 'status' : undefined}>
         {signedIn ? (
           <Button variant="danger" aria-label="Выйти из Spotify" onClick={() => void sp.logout()}>Выйти</Button>
         ) : <SpotifyLoginButtons compact />}
@@ -222,6 +314,7 @@ function YouTubeAccount() {
   const yt = useYtSession()
   const select = useService((x) => x.select)
   const pairing = useExtensionBridge((x) => x.pairing)
+  const waitingText = useExtensionBridge(bridgeWaitingText)
   const bridgeError = useExtensionBridge((x) => x.error)
   const ytOutcome = useExtensionBridge((x) => x.outcomes.youtube)
   const signedIn = yt.phase === 'signed-in'
@@ -235,7 +328,7 @@ function YouTubeAccount() {
   } else if (errText) {
     status = errText
   } else if (pairing) {
-    status = 'Ожидаем подтверждение в браузере…'
+    status = waitingText
   } else if (ytOutcome?.status === 'not-signed-in') {
     status = 'В браузере не выполнен вход в YouTube'
   } else if (checking) {
@@ -245,7 +338,7 @@ function YouTubeAccount() {
   return (
     <AccountRow
       service="youtube"
-      avatar={signedIn ? user?.avatar : undefined}
+      connected={signedIn} avatar={signedIn ? user?.avatar : undefined}
       status={status}
       statusRole={errText ? 'alert' : checking || pairing ? 'status' : undefined}
     >
@@ -275,9 +368,12 @@ function YouTubeAccount() {
 
 function BridgeSyncRow() {
   const pairing = useExtensionBridge((x) => x.pairing)
+  const waitingText = useExtensionBridge(bridgeWaitingText)
+  const error = useExtensionBridge((x) => x.error)
   const { openWebStore, syncFromBrowser, cancelPairing } = useExtensionBridge.getState()
   return (
-    <Row title="Alcyrel Мост" sub="Быстрый вход из браузера">
+    <Row title="Alcyrel Мост" sub={error ? <span role="alert">{error}</span> : pairing
+      ? <span role="status">{waitingText}</span> : 'Синхронизировать аккаунты из браузера'}>
       <div className={s.rowButtons}>
         <Button onClick={() => void openWebStore()}>
           <Puzzle size={14} /> Установить
@@ -288,7 +384,7 @@ function BridgeSyncRow() {
           </Button>
         ) : (
           <Button variant="primary" onClick={() => void syncFromBrowser()}>
-            Синхронизировать
+            Войти через Chrome
           </Button>
         )}
       </div>
@@ -300,6 +396,7 @@ function WallpaperSwatch({ active, label, onClick, children }: { active: boolean
   return (
     <button type="button" className={s.swatch} aria-pressed={active} aria-label={label} onClick={onClick}>
       {children}
+      {active && <span className={s.swatchCheck}><Check size={13} strokeWidth={2.7} /></span>}
       <span className={s.swatchLabel}>{label}</span>
     </button>
   )
@@ -325,14 +422,37 @@ function SavedWallpaper({ src, active, onPick, onDelete }: { src: string; active
   )
 }
 
-/** Preset swatches, an "automatic" choice and any colour from the system picker. */
-function ColorDots({ value, onChange, auto }: { value: string; onChange(v: string): void; auto: { value: string; label: string; background: string } }) {
-  const custom = value !== auto.value && !ACCENTS.includes(value)
+/** A local preview of the same live mesh as the background, without a second cover decode. */
+function DynamicWallpaperPreview() {
+  const lowPower = useSettings((st) => st.lowPower)
+  const { colors: [a, b, c, dark] } = usePlaybackMesh({ enabled: !lowPower })
   return (
-    <div className={s.accentDots}>
+    <span className={s.dynamicPreview} style={{ background: `radial-gradient(ellipse at 12% 0%, ${a}, transparent 68%),
+      radial-gradient(ellipse at 100% 40%, ${b}, transparent 68%), linear-gradient(140deg, ${dark}, ${c})` }} />
+  )
+}
+
+function colorName(value: string) {
+  return COLOR_NAMES[ACCENTS.indexOf(value.toLowerCase())] ?? value.toUpperCase()
+}
+
+/** Preset swatches, an automatic choice and any colour from the system picker. */
+function ColorDots({ value, onChange, auto }: { value: string; onChange(v: string): void; auto: { value: string; label: string; background: string } }) {
+  const color = value.toLowerCase()
+  const custom = color !== auto.value && !ACCENTS.includes(color)
+  return (
+    <div className={s.accentDots} onKeyDown={event => {
+      if (!(event.target instanceof HTMLButtonElement)) return
+      const choices = Array.from(event.currentTarget.querySelectorAll('button'))
+      const next = choiceIndex(event.key, choices.indexOf(event.target), choices.length)
+      if (next === null) return
+      event.preventDefault()
+      event.stopPropagation()
+      choices[next]?.focus()
+    }}>
       <button type="button" className={s.accentDot} aria-pressed={value === auto.value} aria-label={auto.label} title={auto.label} style={{ background: auto.background }} onClick={() => onChange(auto.value)} />
-      {ACCENTS.map((c) => (
-        <button key={c} type="button" className={s.accentDot} aria-pressed={value === c} aria-label={c} style={{ background: c }} onClick={() => onChange(c)} />
+      {ACCENTS.map((c, i) => (
+        <button key={c} type="button" className={s.accentDot} aria-pressed={color === c} aria-label={COLOR_NAMES[i]} title={`${COLOR_NAMES[i]} · ${c}`} style={{ background: c }} onClick={() => onChange(c)} />
       ))}
       <label className={`${s.accentDot} ${s.customDot}`} data-active={custom || undefined} title="Свой цвет" style={custom ? { background: value } : undefined}>
         {!custom && <Plus size={14} strokeWidth={2.4} />}
@@ -361,8 +481,8 @@ function useMonitors() {
 }
 
 function AboutRow() {
-  const { phase, version, error, check, install } = useUpdates()
-  const [current, setCurrent] = useState('')
+  const { phase, version, error, progress, check, install } = useUpdates()
+  const [current, setCurrent] = useState(appVersion)
   useEffect(() => {
     if (!isTauri()) return
     let alive = true
@@ -384,28 +504,32 @@ function AboutRow() {
         : phase === 'available'
           ? `Доступна версия ${version}`
           : phase === 'downloading'
-            ? 'Загружаем обновление…'
+            ? progress > 0 ? `Загрузка обновления · ${Math.round(progress * 100)}%` : 'Загружаем обновление…'
             : phase === 'error'
-              ? `Ошибка проверки: ${error ?? ''}`.slice(0, 120)
-              : 'Настольный аудиоплеер'
+              ? error || 'Не удалось обновить. Повторите позже.'
+              : isTauri() ? 'Музыкальный плеер для Windows' : 'Проверка обновлений доступна в приложении для Windows'
   return (
-    <div className={`${s.row} ${s.accountRow}`}>
+    <div role="group" aria-label="Версия" data-setting="Версия" tabIndex={-1} className={`${s.row} ${s.accountRow} ${s.versionCard}`}>
       <div className={s.accountInfo}>
         <div className={s.accountIcon} aria-hidden="true">
           <img src={appIcon} alt="" style={{ borderRadius: 9 }} />
         </div>
         <div className={s.rowText}>
-          <div className={s.rowTitle}>{current ? `Alcyrel ${current}` : 'Alcyrel'}</div>
-          <div className={s.rowSub}>{status}</div>
+          <div className={s.rowTitle}>Alcyrel <span className={s.version}>{current}</span></div>
+          <div className={s.rowSub} role={phase === 'error' ? 'alert' : 'status'}>{status}</div>
+          {phase === 'downloading' && (
+            <progress className={s.downloadProgress} aria-label="Загрузка обновления" max={1} value={progress || undefined} />
+          )}
         </div>
       </div>
       {phase === 'available' ? (
         <Button variant="primary" onClick={() => void install()}>
-          Обновить
+          <ArrowDownToLine size={15} /> Обновить
         </Button>
       ) : (
         <Button disabled={phase === 'checking' || phase === 'downloading' || !isTauri()} onClick={() => void check(true)}>
-          Проверить обновления
+          {phase === 'checking' ? <><Spinner size={15} /> Проверка…</>
+            : phase === 'downloading' ? 'Загрузка…' : phase === 'error' ? 'Повторить' : 'Проверить обновления'}
         </Button>
       )}
     </div>
@@ -414,13 +538,34 @@ function AboutRow() {
 
 export function SettingsPage() {
   const [tab, setTab] = useState<SettingsTab>('accounts')
+  const scroller = useScroller()
+  const panel = useRef<HTMLDivElement>(null)
+  const [pending, setPending] = useState<SettingTarget | null>(null)
+  const openTab = (next: SettingsTab) => {
+    setTab(next)
+    scroller.current?.scrollTo({ top: 0, behavior: 'instant' })
+  }
+  useLayoutEffect(() => {
+    if (!pending || pending.tab !== tab || !panel.current) return
+    const rows = panel.current.querySelectorAll<HTMLElement>('[data-setting]')
+    const row = Array.from(rows).find(el => el.dataset.setting === pending.title)
+    if (row) {
+      row.focus({ preventScroll: true })
+      row.scrollIntoView({ block: 'center', behavior: 'instant' })
+    }
+    setPending(null)
+  }, [pending, tab])
+
   const st = useSettings()
   const devices = useDevices()
   const online = onlineDevices(devices.devices, Date.now())
   const failed = useHotkeyStatus((h) => h.failed)
   const monitors = useMonitors()
-  const cover = usePlayer((p) => p.current?.cover?.s)
-  const dupes = new Set(findDuplicateHotkeys(st.hotkeys))
+  const still = useStill()
+  const dupes = findDuplicateHotkeys(st.hotkeys)
+  const conflicts = (action: HotkeyAction) => dupes
+    .filter(other => other !== action && st.hotkeys[other].toLowerCase() === st.hotkeys[action].toLowerCase())
+    .map(other => HOTKEY_LABELS[other]).join(', ')
   const wp = st.wallpaper
   const setWallpaper = (w: WallpaperConfig) => st.update({ wallpaper: w })
   const saved = useQuery({ queryKey: ['wallpapers'], queryFn: listWallpapers, staleTime: Infinity })
@@ -428,22 +573,21 @@ export function SettingsPage() {
   const onTabKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
     const idx = TABS.findIndex((t) => t.id === tab)
     if (idx < 0) return
-    let next = -1
-    if (e.key === 'ArrowRight') next = (idx + 1) % TABS.length
-    else if (e.key === 'ArrowLeft') next = (idx - 1 + TABS.length) % TABS.length
-    else if (e.key === 'Home') next = 0
-    else if (e.key === 'End') next = TABS.length - 1
-    if (next >= 0) {
+    const next = choiceIndex(e.key, idx, TABS.length)
+    if (next !== null) {
       e.preventDefault()
+      e.stopPropagation()
       const target = TABS[next]
-      setTab(target.id)
+      openTab(target.id)
       document.getElementById(`settings-tab-${target.id}`)?.focus()
     }
   }
 
   return (
     <div className={s.wrap}>
-      <PageHeader title="Настройки" />
+      <PageHeader title="Настройки" actions={
+        <SettingFinder onPick={target => { setTab(target.tab); setPending(target) }} />
+      } />
 
       <div className={s.nav} role="tablist" aria-label="Разделы настроек" onKeyDown={onTabKeyDown}>
         {TABS.map((item) => {
@@ -455,28 +599,28 @@ export function SettingsPage() {
               type="button"
               role="tab"
               aria-selected={active}
-              aria-controls={`settings-panel-${item.id}`}
+              aria-controls="settings-content"
               tabIndex={active ? 0 : -1}
               className={s.navBtn}
-              onClick={() => setTab(item.id)}
+              onClick={() => openTab(item.id)}
             >
               {item.icon}
-              <span>{item.label}</span>
+              <span>{TAB_LABELS[item.id]}</span>
             </button>
           )
         })}
       </div>
 
-      <div id={`settings-panel-${tab}`} role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className={s.panel}>
+      <div ref={panel} id="settings-content" data-page={tab} role="tabpanel" aria-labelledby={`settings-tab-${tab}`} className={s.panel}>
         {tab === 'accounts' && (
           <>
-            <Group>
+            <Group title="Музыкальные сервисы">
               <VkAccount />
               <SoundCloudAccount />
               <SpotifyAccount />
               <YouTubeAccount />
             </Group>
-            <Group title="Расширение">
+            <Group title="Расширение для браузера">
               <BridgeSyncRow />
             </Group>
           </>
@@ -484,11 +628,19 @@ export function SettingsPage() {
 
         {tab === 'appearance' && (
           <>
-            <Group title="Обои и цвета">
-              <div className={s.row}>
+            <Group title="Обои и цвета" actions={
+              <>
+                <button type="button" onClick={() => setPending({ tab, title: 'Стиль караоке' })}>Караоке <ChevronDown size={13} /></button>
+                <button type="button" onClick={() => setPending({ tab, title: 'Вид фоновых частиц' })}>Частицы <ChevronDown size={13} /></button>
+              </>
+            }>
+              {still && <p className={s.modeNotice} role="status">{st.lowPower
+                ? 'В облегчённом режиме обои и часть эффектов скрыты. Ваш выбор сохранится.'
+                : 'Windows ограничивает анимации. Настройки эффектов сохраняются.'}</p>}
+              <div className={s.row} role="group" aria-label="Обои" tabIndex={-1} data-setting="Обои">
                 <div className={s.swatches}>
                   <WallpaperSwatch active={wp.kind === 'dynamic'} label="По обложке" onClick={() => setWallpaper({ kind: 'dynamic' })}>
-                    {cover ? <img src={cover} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', filter: 'blur(6px) saturate(1.5)', transform: 'scale(1.3)' }} referrerPolicy="no-referrer" /> : <PresetLayer preset="dusk" />}
+                    <DynamicWallpaperPreview />
                   </WallpaperSwatch>
                   {WALLPAPER_PRESETS.map((p) => (
                     <WallpaperSwatch key={p} active={wp.kind === 'preset' && wp.preset === p} label={PRESETS[p].name} onClick={() => setWallpaper({ kind: 'preset', preset: p })}>
@@ -536,22 +688,22 @@ export function SettingsPage() {
               </div>
               <Row title="Размытие" sub={`${Math.round(st.wallpaperBlur)} px`}>
                 <div className={s.sliderBox}>
-                  <Slider label="Размытие обоев" value={st.wallpaperBlur / 60} onChange={(v) => st.update({ wallpaperBlur: Math.round(v * 60) })} onCommit={(v) => st.update({ wallpaperBlur: Math.round(v * 60) })} />
+                  <Slider tone="control" label="Размытие обоев" step={1 / 60} valueText={v => Math.round(v * 60) + ' px'} value={st.wallpaperBlur / 60} onChange={(v) => st.update({ wallpaperBlur: Math.round(v * 60) })} onCommit={(v) => st.update({ wallpaperBlur: Math.round(v * 60) })} />
                 </div>
               </Row>
               <Row title="Затемнение" sub={`${Math.round(st.wallpaperDim * 100)} %`}>
                 <div className={s.sliderBox}>
-                  <Slider label="Затемнение обоев" value={st.wallpaperDim / 0.9} onChange={(v) => st.update({ wallpaperDim: v * 0.9 })} onCommit={(v) => st.update({ wallpaperDim: v * 0.9 })} />
+                  <Slider tone="control" label="Затемнение обоев" step={1 / 90} valueText={v => Math.round(v * 90) + ' %'} value={st.wallpaperDim / 0.9} onChange={(v) => st.update({ wallpaperDim: v * 0.9 })} onCommit={(v) => st.update({ wallpaperDim: v * 0.9 })} />
                 </div>
               </Row>
-              <Row title="Акцентный цвет" sub={st.accent === 'auto' ? 'По обложке' : 'Вручную'}>
+              <Row title="Акцентный цвет" sub={st.accent === 'auto' ? 'По обложке' : colorName(st.accent)}>
                 <ColorDots
                   value={st.accent}
                   onChange={(accent) => st.update({ accent })}
                   auto={{ value: 'auto', label: 'Из обложки', background: 'conic-gradient(#ff375f, #ff9f0a, #30d158, #0a84ff, #bf5af2, #ff375f)' }}
                 />
               </Row>
-              <Row title="Цвет волны">
+              <Row title="Цвет волны" sub={st.waveColor === 'accent' ? 'Как акцент' : colorName(st.waveColor)}>
                 <ColorDots
                   value={st.waveColor}
                   onChange={(waveColor) => st.update({ waveColor })}
@@ -563,17 +715,36 @@ export function SettingsPage() {
               </Row>
             </Group>
 
-            <Group title="Тексты и анимации">
-              <Row title="Живой фон в полноэкранном плеере" sub="Плавные цветные облака в ритм обложки">
+            <Group title="Текст и караоке">
+              <Row title="Живой фон в полноэкранном плеере" sub="Мягкое свечение в цветах обложки">
                 <Switch label="Живой фон в полноэкранном плеере" checked={st.lyrics.ambientBg} onChange={(v) => st.updateLyrics({ ambientBg: v })} />
+              </Row>
+              <Row title="Пословное заполнение" sub="Караоке-подсветка слов">
+                <Switch label="Пословное заполнение" checked={st.lyrics.wordSync} onChange={(v) => st.updateLyrics({ wordSync: v })} />
               </Row>
               <Row title="Кинетические эффекты" sub="Анимация строк в ритм трека">
                 <Switch label="Кинетические эффекты" checked={st.lyrics.effects} onChange={(v) => st.updateLyrics({ effects: v })} />
               </Row>
-      <Row title="Фоновые частицы и свет" sub="ПКМ по значку частиц в плеере — быстрый выбор стиля">
+              <Row title="Эффекты по смыслу" sub="При пословном караоке: капля на слове «слёзы», язычок пламени на «огонь»">
+                <Switch label="Эффекты по смыслу" checked={st.lyrics.semantic} onChange={(v) => st.updateLyrics({ semantic: v })} />
+              </Row>
+              <Row title="Стиль караоке" sub={st.lyrics.wordSync
+                ? KARAOKE_META[st.lyrics.karaokeStyle].desc
+                : 'Выбранный стиль проявится при пословном заполнении'}>
+                <select className={s.select} aria-label="Стиль караоке" value={st.lyrics.karaokeStyle}
+                  onChange={(e) => st.updateLyrics({ karaokeStyle: e.target.value as KaraokeStyle })}>
+                  {KARAOKE_STYLES.map((style) => <option key={style} value={style}>{KARAOKE_META[style].label}</option>)}
+                </select>
+              </Row>
+            </Group>
+
+            <Group title="Частицы">
+              <Row title="Фоновые частицы и свет" sub="Можно менять и в плеере: Текст → Частицы">
                 <Switch label="Фоновые частицы и свет" checked={st.lyrics.particles} onChange={(v) => st.updateLyrics({ particles: v })} />
               </Row>
-              <Row title="Вид фоновых частиц" sub={PARTICLE_STYLE_META[st.lyrics.particleStyle].desc}>
+              <Row title="Вид фоновых частиц" sub={st.lyrics.particles
+                ? PARTICLE_STYLE_META[st.lyrics.particleStyle].desc
+                : 'Включите частицы, чтобы выбрать эффект'}>
                 <select
                   className={s.select}
                   aria-label="Вид фоновых частиц"
@@ -588,21 +759,40 @@ export function SettingsPage() {
                   ))}
                 </select>
               </Row>
-              <Row title="Пословное заполнение" sub="Караоке-подсветка слов">
-                <Switch label="Пословное заполнение" checked={st.lyrics.wordSync} onChange={(v) => st.updateLyrics({ wordSync: v })} />
-              </Row>
             </Group>
           </>
         )}
 
         {tab === 'player' && (
           <>
-            <Group title="Плеер">
-              <Row title="Плавный переход" sub={st.crossfade > 0 ? `${st.crossfade} сек` : 'Выкл'}>
+            <Group title="Воспроизведение" actions={
+              <button type="button" onClick={() => setPending({ tab, title: 'Показывать остров' })}>Мини-плеер <ChevronDown size={13} /></button>
+            }>
+              <SleepTimerRow />
+              <Row title="Облегчённый режим" sub="Меньше анимации и нагрузки на компьютер">
+                <Switch label="Облегчённый режим" checked={st.lowPower} onChange={(v) => st.update({ lowPower: v })} />
+              </Row>
+              <Row title="Выравнивание громкости" sub="Коррекция уровня звука для каждого сервиса">
+                <Switch label="Выравнивание громкости" checked={st.normalizeVolume} onChange={(v) => st.update({ normalizeVolume: v })} />
+              </Row>
+              {st.normalizeVolume && (['vk', 'sc', 'spotify', 'youtube'] as const).map((id) => (
+                <Row key={id} title={serviceInfo(id).name}>
+                  <span className={s.readout}>{st.serviceTrim[id]} дБ</span>
+                  <div className={s.sliderBox}>
+                    <Slider tone="control" label={'Коррекция громкости ' + serviceInfo(id).name} value={1 + st.serviceTrim[id] / 12}
+                      step={1 / 12} valueText={(v) => Math.round((v - 1) * 12) + ' дБ'}
+                      onCommit={(v) => st.update({ serviceTrim: { ...st.serviceTrim, [id]: Math.round((v - 1) * 12) } })} />
+                  </div>
+                </Row>
+              ))}
+              <Row title="Плавный переход" sub="Между треками в VK и SoundCloud">
+                <span className={s.readout} title="VK и SoundCloud">{st.crossfade > 0 ? `${st.crossfade} с` : 'Выкл'}</span>
                 <div className={s.sliderBox}>
                   <Slider
+                    tone="control"
                     label="Плавный переход между треками"
                     value={st.crossfade / 12}
+                    step={1 / 12}
                     valueText={(v) => {
                       const sec = Math.round(v * 12)
                       return sec > 0 ? `${sec} сек` : 'Выкл'
@@ -612,7 +802,7 @@ export function SettingsPage() {
                   />
                 </div>
               </Row>
-              <Row title="Закрывать в трей" sub="Музыка продолжит играть в фоне">
+              <Row title="Закрывать в трей" sub="Музыка продолжит играть после закрытия окна">
                 <Switch label="Закрывать в трей" checked={st.closeToTray} onChange={(v) => st.update({ closeToTray: v })} />
               </Row>
               <Row title="Транслировать трек в статус VK">
@@ -620,30 +810,35 @@ export function SettingsPage() {
               </Row>
             </Group>
 
-            <Group title="Остров">
-              <Row title="Показывать остров">
+            <Group title="Остров мини-плеера">
+              <Row title="Показывать остров" sub={st.island.enabled
+                ? 'Компактный плеер поверх других окон'
+                : 'Остров выключен. Его параметры можно настроить заранее.'}>
                 <Switch label="Показывать остров" checked={st.island.enabled} onChange={(v) => st.updateIsland({ enabled: v })} />
               </Row>
               <Row title="Раскрывать">
-                <Segmented
-                  id="island-expand"
-                  value={st.island.expandOn}
-                  onChange={(v) => st.updateIsland({ expandOn: v })}
-                  options={[
-                    { value: 'hover', label: 'Наведением' },
-                    { value: 'click', label: 'Кликом' },
-                  ]}
-                />
+                <div className={s.expandChoice} role="radiogroup" aria-label="Раскрывать остров">
+                  {(['hover', 'click'] as const).map(mode => (
+                    <label key={mode}>
+                      <input type="radio" name="island-expand" checked={st.island.expandOn === mode}
+                        onChange={() => st.updateIsland({ expandOn: mode })} />
+                      {mode === 'hover' ? 'Наведением' : 'Кликом'}
+                    </label>
+                  ))}
+                </div>
               </Row>
               <Row title="Когда показывать">
-                <select className={s.select} value={st.island.visibility} onChange={(e) => st.updateIsland({ visibility: e.target.value as 'always' | 'background' })}>
+                <select aria-label="Когда показывать остров" className={s.select} value={st.island.visibility} onChange={(e) => st.updateIsland({ visibility: e.target.value as 'always' | 'background' })}>
                   <option value="always">Всегда, пока есть трек</option>
                   <option value="background">Когда окно свёрнуто или в фоне</option>
                 </select>
               </Row>
               <Row title="Монитор">
-                <select className={s.select} value={st.island.monitor ?? ''} onChange={(e) => st.updateIsland({ monitor: e.target.value || null })}>
+                <select aria-label="Монитор для острова" className={s.select} value={st.island.monitor ?? ''} onChange={(e) => st.updateIsland({ monitor: e.target.value || null })}>
                   <option value="">Основной</option>
+                  {st.island.monitor && !monitors.includes(st.island.monitor) && (
+                    <option value={st.island.monitor} disabled>Сохранённый монитор недоступен</option>
+                  )}
                   {monitors.map((m, i) => (
                     <option key={m} value={m}>
                       Монитор {i + 1} ({m.replace(/^\\\\\.\\/, '')})
@@ -662,7 +857,10 @@ export function SettingsPage() {
               <Row title="Прозрачность" sub={`${Math.round(st.island.transparency * 100)} %`}>
                 <div className={s.sliderBox}>
                   <Slider
+                    tone="control"
                     label="Прозрачность острова"
+                    step={1 / (ISLAND_MAX_TRANSPARENCY * 100)}
+                    valueText={v => Math.round(v * ISLAND_MAX_TRANSPARENCY * 100) + ' %'}
                     value={st.island.transparency / ISLAND_MAX_TRANSPARENCY}
                     onChange={(v) => st.updateIsland({ transparency: v * ISLAND_MAX_TRANSPARENCY })}
                     onCommit={(v) => st.updateIsland({ transparency: v * ISLAND_MAX_TRANSPARENCY })}
@@ -683,29 +881,41 @@ export function SettingsPage() {
         )}
 
         {tab === 'hotkeys' && (
-          <Group
+          <Group title="Сочетания клавиш"
             note={
               failed.length ? (
                 <span className={s.warn}>Не удалось назначить: {failed.map((a) => HOTKEY_LABELS[a]).join(', ')} — сочетание занято другой программой.</span>
               ) : undefined
             }
           >
-            <Row title="Глобальные горячие клавиши">
+            <Row title="Глобальные горячие клавиши" sub={st.hotkeysEnabled ? 'Работают и в свёрнутом окне' : 'Отключены. Сочетания можно изменить заранее.'}>
               <Switch label="Глобальные горячие клавиши" checked={st.hotkeysEnabled} onChange={(v) => st.update({ hotkeysEnabled: v })} />
             </Row>
+            <p className={s.keyHelp}>
+              Выберите действие и нажмите новые клавиши. <kbd>Esc</kbd> отменит ввод, <kbd>Backspace</kbd> очистит поле.
+            </p>
             {(Object.keys(DEFAULT_HOTKEYS) as HotkeyAction[]).map((a) => (
-              <Row key={a} title={HOTKEY_LABELS[a]}>
+              <Row key={a} title={HOTKEY_LABELS[a]} sub={
+                dupes.includes(a) ? <span role="status" className={s.warn}>Уже назначено: {conflicts(a)}</span>
+                  : failed.includes(a) ? <span role="status" className={s.warn}>Занято другой программой</span> : undefined
+              }>
                 <HotkeyInput
                   label={HOTKEY_LABELS[a]}
                   value={st.hotkeys[a]}
-                  conflict={dupes.has(a)}
+                  conflict={dupes.includes(a)}
                   failed={failed.includes(a)}
                   onChange={(acc) => st.update({ hotkeys: { ...st.hotkeys, [a]: acc } })}
                 />
               </Row>
             ))}
             <Row title="Стандартные сочетания">
-              <Button onClick={() => st.update({ hotkeys: DEFAULT_HOTKEYS })}>
+              <Button disabled={Object.keys(DEFAULT_HOTKEYS).every(action =>
+                st.hotkeys[action as HotkeyAction] === DEFAULT_HOTKEYS[action as HotkeyAction])}
+                onClick={() => useSheet.getState().open({
+                  kind: 'confirm', title: 'Восстановить стандартные сочетания?',
+                  message: 'Персональные сочетания будут заменены стандартными. Остальные настройки не изменятся.',
+                  confirmLabel: 'Восстановить', onConfirm: () => st.update({ hotkeys: DEFAULT_HOTKEYS }),
+                })}>
                 <RotateCcw size={14} /> Сбросить
               </Button>
             </Row>
@@ -713,17 +923,41 @@ export function SettingsPage() {
         )}
 
         {tab === 'devices' && (
-          <Group>
-            <Row title="Имя устройства">
-              <input className={s.nameInput} defaultValue={devices.name} key={devices.name} maxLength={40} onBlur={(e) => renameDevice(e.target.value)} aria-label="Имя этого устройства" />
+          <Group title="Связанные устройства">
+            <div className={s.deviceBanner}>
+              <span className={s.deviceIcon} aria-hidden="true"><Monitor size={25} /></span>
+              <div>
+                <strong>{devices.name}</strong>
+                <div className={s.deviceStatus} data-online={devices.code && online.length > 0 || undefined}>
+                  {devices.code ? online.length ? `В сети: ${online.length}` : 'Других устройств нет в сети' : 'Этот компьютер пока не связан'}
+                </div>
+              </div>
+            </div>
+            <Row title="Имя устройства" sub="Enter сохранит новое имя, Esc отменит ввод">
+              <input className={s.nameInput} defaultValue={devices.name} key={devices.name} maxLength={40}
+                autoComplete="off" aria-label="Имя этого устройства"
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || !['Enter', 'Escape'].includes(event.key)) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (event.key === 'Escape') event.currentTarget.value = devices.name
+                  event.currentTarget.blur()
+                }}
+                onBlur={({ currentTarget }) => {
+                  const next = currentTarget.value.trim() || devices.name
+                  currentTarget.value = next
+                  if (next !== devices.name) renameDevice(next)
+                }} />
             </Row>
-            <Row title="Синхронизация" sub={devices.code ? (online.length ? `В сети: ${online.map((d) => d.presence.name).join(', ')}` : 'Других устройств нет в сети') : 'Не настроена'}>
+            <Row title="Синхронизация" sub={devices.code && online.length
+              ? online.map(d => d.presence.name).join(', ')
+              : devices.code ? 'Связь настроена. Откройте Alcyrel на другом устройстве.' : 'Свяжите устройства по коду или QR-коду, чтобы управлять воспроизведением.'}>
               <Button variant={devices.code ? 'gray' : 'primary'} onClick={() => useSheet.getState().open({ kind: 'link-device' })}>
-                {devices.code ? 'Связать ещё' : 'Связать устройство'}
+                <Link2 size={16} />{devices.code ? 'Связать ещё' : 'Связать устройство'}
               </Button>
             </Row>
             {devices.code && (
-              <Row title="Отвязать">
+              <Row title="Отвязать" sub="Сначала вы увидите, что изменится">
                 <div className={s.rowButtons}>
                   <Button
                     onClick={() =>
@@ -752,13 +986,18 @@ export function SettingsPage() {
               <AboutRow />
             </Group>
             <Group title="Поддержка и диагностика">
-              <Row title="Обратная связь">
+              <Row title="Уведомления" sub="Ответы разработчика и новости Alcyrel">
+                <Button aria-haspopup="dialog" onClick={() => useNotifications.getState().openSheet()}>
+                  <Bell size={15} /> Открыть уведомления
+                </Button>
+              </Row>
+              <Row title="Обратная связь" sub="Расскажите, что можно улучшить">
                 <div className={s.rowButtons}>
-                  <Button onClick={() => useSheet.getState().open({ kind: 'feedback', defaultKind: 'bug' })}>Сообщить о баге</Button>
-                  <Button onClick={() => useSheet.getState().open({ kind: 'feedback', defaultKind: 'idea' })}>Предложить идею</Button>
+                  <Button onClick={() => useSheet.getState().open({ kind: 'feedback', defaultKind: 'bug' })}><Bug size={15} /> Сообщить об ошибке</Button>
+                  <Button onClick={() => useSheet.getState().open({ kind: 'feedback', defaultKind: 'idea' })}><Lightbulb size={15} /> Предложить идею</Button>
                 </div>
               </Row>
-              <Row title="Журнал работы" sub="Без паролей и токенов">
+              <Row title="Журнал работы" sub="Диагностика приложения на этом компьютере">
                 <div className={s.rowButtons}>
                   <Button
                     onClick={async () => {
@@ -769,9 +1008,9 @@ export function SettingsPage() {
                       }
                     }}
                   >
-                    Скопировать
+                    <Copy size={15} /> Скопировать
                   </Button>
-                  <Button onClick={() => void openJournalFolder().catch((e) => toast(`Не получилось открыть папку: ${String(e)}`, 'error'))}>Открыть папку</Button>
+                  <Button onClick={() => void openJournalFolder().catch((e) => toast(`Не получилось открыть папку: ${String(e)}`, 'error'))}><FolderOpen size={15} /> Открыть папку</Button>
                 </div>
               </Row>
             </Group>

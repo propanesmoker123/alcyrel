@@ -61,6 +61,14 @@ afterEach(() => {
 })
 
 describe('albums between devices', () => {
+  test('an empty profile stays offline until the first album is created', async () => {
+    const a = await device('aaaaaaaaaaaaaaaa', null)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(FakeSocket.hub.size).toBe(0)
+    a.albums.useAlbums.getState().create('Музыка')
+    expect(await until(() => FakeSocket.hub.size > 0)).toBe(true)
+  })
+
   test('an album made on one device appears on the other linked one', async () => {
     const a = await device('aaaaaaaaaaaaaaaa', G)
     const b = await device('bbbbbbbbbbbbbbbb', G)

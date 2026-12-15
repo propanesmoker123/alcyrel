@@ -947,6 +947,7 @@ pub async fn yt_logout(app: AppHandle, st: State<'_, YouTubeState>) -> Result<()
     st.sign_out();
     crate::journal::write("youtube", "signed out of YouTube");
     emit_status(&app);
+    crate::browser_login::clear_saved_profiles(&app).await;
     Ok(())
 }
 
@@ -1986,7 +1987,9 @@ fn extract_formats(player_json: &Value) -> Option<ExtractedFormats> {
 
     let hls_url = sd["hlsManifestUrl"]
         .as_str()
-        .and_then(parser::clean_https_img);
+        .map(str::trim)
+        .filter(|u| stream_server::is_allowed_googlevideo_url(u))
+        .map(str::to_owned);
     if audio_url.is_none() && hls_url.is_none() {
         return None;
     }
@@ -2300,6 +2303,13 @@ async fn resolve_stream(
 }
 
 fn is_allowed_caption_url(raw: &str) -> bool {
+    let authority_has_at = raw
+        .trim()
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
+    if authority_has_at {
+        return false;
+    }
     let Ok(u) = url::Url::parse(raw) else {
         return false;
     };
@@ -2322,7 +2332,7 @@ pub async fn yt_captions(
     }
     let mut u = url::Url::parse(&base_url).map_err(|_| "Некорректный URL субтитров.")?;
     u.query_pairs_mut().append_pair("fmt", "json3");
-    let resp = http
+    let mut resp = http
         .client
         .get(u)
         .header(reqwest::header::USER_AGENT, IOS_UA)
@@ -2333,10 +2343,25 @@ pub async fn yt_captions(
     if !resp.status().is_success() {
         return Err(format!("Субтитры недоступны (HTTP {})", resp.status().as_u16()));
     }
-    let raw = resp
-        .text()
+    const MAX_CAPTION_BYTES: usize = 5 * 1024 * 1024;
+    if resp
+        .content_length()
+        .is_some_and(|n| n > MAX_CAPTION_BYTES as u64)
+    {
+        return Err("Файл субтитров слишком большой.".to_string());
+    }
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp
+        .chunk()
         .await
-        .map_err(|_| "Ошибка чтения субтитров.".to_string())?;
+        .map_err(|_| "Ошибка чтения субтитров.".to_string())?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_CAPTION_BYTES {
+            return Err("Файл субтитров слишком большой.".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    let raw = String::from_utf8(buf).map_err(|_| "Ошибка чтения субтитров.".to_string())?;
     Ok(parser::parse_json3_captions(&raw))
 }
 
@@ -2454,6 +2479,12 @@ mod tests {
         ));
         assert!(!is_allowed_caption_url(
             "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ));
+        assert!(!is_allowed_caption_url(
+            "https://@www.youtube.com/api/timedtext?v=dQw4w9WgXcQ"
+        ));
+        assert!(!is_allowed_caption_url(
+            "https://:@www.youtube.com/api/timedtext?v=dQw4w9WgXcQ"
         ));
     }
 
@@ -2624,7 +2655,7 @@ mod tests {
             for range in ["bytes=0-65535", "bytes=524288-1572863", "bytes=1572864-2097151"] {
                 let resp = st
                     .streamer()
-                    .serve("GET", audio_u.path(), Some(range), false)
+                    .serve("GET", audio_u.path(), Some(range), None, false)
                     .await;
                 assert_eq!(
                     resp.status().as_u16(),
@@ -2639,7 +2670,7 @@ mod tests {
                 for range in ["bytes=0-65535", "bytes=524288-1572863"] {
                     let resp = st
                         .streamer()
-                        .serve("GET", video_u.path(), Some(range), false)
+                        .serve("GET", video_u.path(), Some(range), None, false)
                         .await;
                     assert_eq!(
                         resp.status().as_u16(),

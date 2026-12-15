@@ -21,11 +21,21 @@ import {
   EQ_FREQUENCIES,
   EQ_PRESETS,
   isEqualizerActive,
+  normalizationGain,
   sampleResponseCurveDb,
   useEqualizer,
 } from './equalizer'
 
 describe('equalizer store, DSP math, and popover SSR', () => {
+  test('normalization ignores silence, smooths changes and limits boost and attenuation', () => {
+    expect(normalizationGain(0, 0.75)).toBe(0.75)
+    expect(normalizationGain(0.126, 1)).toBeCloseTo(1)
+    expect(normalizationGain(0.02, 1)).toBeGreaterThan(1)
+    expect(normalizationGain(0.5, 1)).toBeLessThan(1)
+    expect(normalizationGain(0.02, 2)).toBe(2)
+    expect(normalizationGain(0.9, 0.5)).toBe(0.5)
+  })
+
   beforeEach(() => {
     useEqualizer.getState().resetEqualizer()
     useEqualizer.setState({ popoverOpen: false, anchorRect: null, eqMode: 'ready' })

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { EV } from '../lib/events'
 import { setVkPhase } from '../lib/sessionPhases'
+import { signInNotice as loginError } from '../lib/signInNotice'
 import { invoke, isTauri, listen } from '../lib/tauri'
 import { clearVkCache, hydrateVkSnapshots, markVkSnapshotsStale, readVkSessionSnapshot, writeVkSessionSnapshot } from '../lib/warmCache'
 import * as vk from '../vk/api'
@@ -37,12 +38,6 @@ type SessionStatus = {
   browser?: boolean
   browserAvailable?: boolean
   user?: User | null
-}
-
-function loginError(e: unknown, fallback: string): string {
-  if (typeof e === 'string' && e.trim()) return e
-  if (e instanceof Error && e.message.trim()) return e.message
-  return fallback
 }
 
 let liveReadyConfirmed = false
@@ -101,6 +96,8 @@ export const useSession = create<SessionState>((set, get) => ({
       const status = await invoke<SessionStatus>('session_browser_login')
       if (request === loginRequest && status.state === 'ready') {
         await becomeReady(status.userId ?? status.user?.id ?? 0, Boolean(status.browser), status.user ?? null)
+      } else if (request === loginRequest) {
+        set({ error: 'VK не подтвердил вход. Попробуйте ещё раз.' })
       }
     } catch (e) {
       if (request === loginRequest) set({ error: loginError(e, 'Не удалось завершить вход VK через браузер.') })
@@ -141,7 +138,9 @@ export const useSession = create<SessionState>((set, get) => ({
   async refresh() {
     if (!isTauri()) return
     try {
+      const revision = sessionEpoch
       const status = await invoke<SessionStatus>('session_status')
+      if (revision !== sessionEpoch) return
       if (typeof status.browserAvailable === 'boolean') {
         set({ browserAvailable: status.browserAvailable })
       }
@@ -257,8 +256,10 @@ export async function initSession() {
     listen<boolean>(EV.sessionBusy, (e) => useSession.setState({ busy: !!e.payload })),
     listen<boolean | null>(EV.sessionBrowserReturned, (e) => applyVkBrowserReturned(e.payload)),
     listen(EV.sessionLoginClosed, () => {
+      // A window can finish closing after the user has chosen browser sign-in.
+      if (useSession.getState().browserPending) return
       loginRequest++
-      useSession.setState({ loggingIn: false, busy: false })
+      useSession.setState({ loggingIn: false, busy: false, loginGuidance: null })
     }),
     listen(EV.sessionLoggedOut, becomeSignedOut),
   ])

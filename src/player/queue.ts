@@ -28,7 +28,8 @@ function shuffledAround(count: number, first: number, rnd: () => number): number
 }
 
 export function createQueue<T>(items: T[], startIndex: number, shuffle: boolean, repeat: RepeatMode, rnd: () => number = Math.random): QueueState<T> {
-  const start = items.length ? Math.min(Math.max(startIndex, 0), items.length - 1) : 0
+  const start = items.length && Number.isFinite(startIndex)
+    ? Math.min(Math.max(Math.trunc(startIndex), 0), items.length - 1) : 0
   if (shuffle && items.length) {
     return { items, order: shuffledAround(items.length, start, rnd), pos: 0, shuffle, repeat }
   }
@@ -110,14 +111,21 @@ export function removeAt<T>(q: QueueState<T>, orderPos: number): QueueState<T> {
   return { ...q, items, order, pos }
 }
 
+/** Where a position ends up after a move. Swapping from/to gives the inverse for drag previews. */
+export function movedPosition(index: number, from: number, to: number): number {
+  if (index === from) return to
+  if (index > from && index <= to) return index - 1
+  if (index < from && index >= to) return index + 1
+  return index
+}
+
 export function move<T>(q: QueueState<T>, from: number, to: number): QueueState<T> {
   const n = q.order.length
-  if (from < 0 || from >= n || to < 0 || to >= n || from === to) return q
-  const curIdx = q.order[q.pos]
+  if (!Number.isInteger(from) || !Number.isInteger(to) || from < 0 || from >= n || to < 0 || to >= n || from === to) return q
   const order = [...q.order]
   const [moved] = order.splice(from, 1)
   order.splice(to, 0, moved)
-  return { ...q, order, pos: order.indexOf(curIdx) }
+  return { ...q, order, pos: movedPosition(q.pos, from, to) }
 }
 
 /** Moves the track at `orderPos` (upcoming or already played) to play right after the current one. */
@@ -128,6 +136,15 @@ export function moveNext<T>(q: QueueState<T>, orderPos: number): QueueState<T> {
 
 export function upcoming<T>(q: QueueState<T>): T[] {
   return q.order.slice(q.pos + 1).map((i) => q.items[i])
+}
+
+/** Refill checks need a handful of playable tracks, not a copy of the entire tail. */
+export function hasUpcoming<T>(q: QueueState<T>, playable: (track: T) => boolean, minimum: number): boolean {
+  let count = 0
+  for (let pos = q.pos + 1; pos < q.order.length && count < minimum; pos++) {
+    if (playable(q.items[q.order[pos]])) count++
+  }
+  return count >= minimum
 }
 
 /** The whole queue in play order, each track marked as already played, playing now or still to come. */

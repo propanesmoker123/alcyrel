@@ -10,6 +10,7 @@ import { Slider } from '../components/Slider'
 import { AlbumAddButton, HeartButton, SoundCloudTrackLink } from '../components/TrackButtons'
 import { WaveformScrubber } from '../components/Waveform'
 import { formatTime, fullTrackName } from '../lib/format'
+import { useWindowVisibility } from '../lib/windowVisibility'
 import { useEqualizer } from '../player/equalizer'
 import { usePlayer } from '../player/store'
 import { openTogetherPanel, TogetherBanner, TogetherButton, useControlledBy } from '../together/TogetherControls'
@@ -131,9 +132,14 @@ export function VolumeControl({
 }
 
 export function Scrubber({ size = 'sm' }: { size?: 'sm' | 'md' | 'lg' }) {
-  const position = usePlayer((p) => p.position)
+  // The expanded sheet is opaque. Keep the mini player mounted for the
+  // cover transition, but don't repaint a second timeline behind it.
+  const visible = useWindowVisibility(w => w.visible)
+  const covered = useUi(u => u.nowPlaying)
+  const watch = visible && !covered
+  const position = usePlayer(p => watch ? p.position : null) ?? usePlayer.getState().position
   const duration = usePlayer((p) => p.duration || p.current?.duration || 0)
-  const buffered = usePlayer((p) => p.buffered)
+  const buffered = usePlayer(p => watch ? p.buffered : null) ?? usePlayer.getState().buffered
   const seek = usePlayer((p) => p.seek)
   const trackKey = usePlayer((p) => p.current?.key)
   const controlledBy = useControlledBy()
@@ -213,12 +219,13 @@ export function MiniPlayer() {
               <button
                 type="button"
                 className={s.artButton}
+                data-player-art
                 onClick={() => openNowPlaying(current.service === 'youtube' ? 'queue' : undefined)}
                 aria-label="Открыть «Сейчас играет»"
               >
-                <Artwork src={current.cover?.s} size={52} radius={8} seed={current.key} />
+                <Artwork crossfade src={current.cover?.s || current.cover?.m || current.cover?.l} size={52} radius={8} seed={current.key} />
               </button>
-              <div className={s.titles}>
+              <div className={s.titles} key={current.key}>
                 <div className={s.title}>
                   <button type="button" className={`${s.copyTitle} truncate`} title={`${fullTrackName(current)} — нажмите, чтобы скопировать`} onClick={() => copyTrackName(current)}>
                     {current.title}
@@ -249,7 +256,7 @@ export function MiniPlayer() {
         </div>
 
         <div className={s.center}>
-          <div className={s.transport}>
+          <div className={s.transport} data-transport>
             <IconButton className={s.transportExtra} size={32} plain active={shuffle} label={shuffle ? 'Выключить перемешивание' : 'Перемешать'} onClick={toggleShuffle} disabled={locked}>
               <IconShuffle size={17} />
             </IconButton>

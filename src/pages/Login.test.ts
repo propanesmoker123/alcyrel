@@ -16,15 +16,17 @@ vi.mock('../app/session', () => ({
   useSession: (select: (value: typeof session) => unknown) => select(session),
 }))
 vi.mock('../app/Titlebar', () => ({ WindowControls: () => null }))
+vi.mock('../onboarding/ChromeLoginButton', () => ({ ChromeLoginButton: () => 'Войти через Chrome' }))
 vi.mock('../player/store', () => ({ usePlayer: () => null }))
 
 describe('VK sign-in options', () => {
-  test('always renders a single primary in-app login button without a separate browser button', () => {
+  test('offers the Chrome extension alongside the primary VK login', () => {
     for (const browserAvailable of [false, true]) {
       session.browserAvailable = browserAvailable
       session.browserPending = false
       session.loginGuidance = null
       const markup = renderToStaticMarkup(createElement(VkLoginButtons))
+      expect(markup).toContain('Войти через Chrome')
       expect(markup).toMatch(/<button[^>]*data-variant="primary"[^>]*data-size="lg"[^>]*>Войти в приложении<\/button>/)
       expect(markup).not.toContain('Открыть VK в браузере')
       expect(markup).not.toContain('Войти через браузер')

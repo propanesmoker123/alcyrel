@@ -1,17 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronDown, Check, Maximize2, Minimize2, X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { ChevronDown, Maximize2, Minimize2, X } from 'lucide-react'
+import { motion } from 'motion/react'
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Artwork } from '../components/Artwork'
-import { IconButton, Segmented, Spinner } from '../components/controls'
+import { IconButton, Spinner } from '../components/controls'
 import { EqualizerButton } from '../components/EqualizerPopover'
 import {
   IconBackward,
   IconForward,
-  IconFxBackdrop,
-  IconFxBeat,
-  IconFxParticles,
-  IconFxWordSync,
   IconLyrics,
   IconMore,
   IconPause,
@@ -24,16 +20,21 @@ import {
 import { Slider } from '../components/Slider'
 import { NowPlayingBackdrop } from '../components/Wallpaper'
 import { WaveComments } from '../components/WaveComments'
-import { WaveformScrubber } from '../components/Waveform'
+import { PlayerTimeline } from './PlayerTimeline'
+import { PlayerGuide } from './PlayerGuide'
 import { artworkPalette, toCss } from '../lib/color'
-import { formatTime } from '../lib/format'
-import { PARTICLE_STYLES, PARTICLE_STYLE_META, useSettings, type ParticleStyle } from '../lib/settings'
+import { choiceIndex } from '../lib/choiceNavigation'
+import { useSettings, type QueueEffect, type ParticleStyle } from '../lib/settings'
+import { useSongRoll, type Concrete } from '../lib/effectChoice'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { sampleBeatAt, sampleVocalEnvelopeAt, stepBeatEnvelope } from '../lyrics/beats'
-import { analyzeLyricsOffline, resolveParticleStyle, type ConcreteParticleStyle } from '../lyrics/effects'
+import { analysisFor, resolveParticleStyle } from '../lyrics/effects'
 import { ParticlesCanvas } from '../lyrics/ParticlesCanvas'
+import { LyricsStudio } from '../lyrics/LyricsStudio'
+import { useLyricsStill } from '../lyrics/useLyricsStill'
+import { createSceneBudget } from '../lyrics/sceneBudget'
 import { engine } from '../player/engine'
-import { usePlayer } from '../player/store'
+import { isEngineAttachedTo, usePlayer } from '../player/store'
 import { useWaveform } from '../player/waveformStore'
 import { useControlledBy } from '../together/TogetherControls'
 import { serviceOf, type Track } from '../vk/models'
@@ -41,273 +42,97 @@ import { extractVideoId } from '../youtube/api'
 import { useYtStreamMeta } from '../youtube/streamCache'
 import { YouTubeVideoStage } from '../youtube/YouTubeVideoStage'
 import { CoverViewer } from './CoverViewer'
+import { DrawerTransport } from './DrawerTransport'
+import { ArtworkOnly } from './galleryState'
+import { playerSheetMotion, useCoverEntrance, usePlayerFocus } from './usePlayerPresentation'
 import { findLyrics } from './lyrics'
+import { lyricsQueryKey } from '../lyrics/cache'
 import { AlbumAddButton, HeartButton, SoundCloudTrackLink } from '../components/TrackButtons'
 import s from './NowPlaying.module.css'
 import { artistRoute, useRouter } from './router'
 import { WindowControls } from './Titlebar'
 import { LyricsPanel, QueuePanel } from './SidePanels'
+import { QueueEffectPicker } from './QueueEffects'
 import { copyTrackName, openTrackMenu } from './trackActions'
 import { useUi, type NowPlayingTab } from './ui'
 
-interface FxItem {
-  id: 'ambientBg' | 'particles' | 'wordSync' | 'effects'
-  title: string
-  desc: string
-  active: boolean
-  stateLabel?: string
-  icon: ReactNode
-}
-
-function NowPlayingFxIcons({ resolvedPreset }: { resolvedPreset: ConcreteParticleStyle }) {
-  const ambientBg = useSettings((st) => st.lyrics.ambientBg)
-  const particles = useSettings((st) => st.lyrics.particles)
-  const particleStyle = useSettings((st) => st.lyrics.particleStyle)
-  const wordSync = useSettings((st) => st.lyrics.wordSync)
-  const effects = useSettings((st) => st.lyrics.effects)
-  const updateLyrics = useSettings((st) => st.updateLyrics)
-  const [hoveredId, setHoveredId] = useState<FxItem['id'] | null>(null)
-  const [menuOpen, setMenuOpen] = useState(false)
-  const wrapRef = useRef<HTMLDivElement>(null)
-
-  useEffect(() => {
-    if (!menuOpen) return
-    const onPointerDown = (e: PointerEvent) => {
-      if (!wrapRef.current?.contains(e.target as Node)) setMenuOpen(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        setMenuOpen(false)
-      }
-    }
-    window.addEventListener('pointerdown', onPointerDown)
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('pointerdown', onPointerDown)
-      window.removeEventListener('keydown', onKey, true)
-    }
-  }, [menuOpen])
-
-  const particleStateLabel = !particles
-    ? 'Выкл'
-    : particleStyle === 'auto'
-      ? `Авто · ${PARTICLE_STYLE_META[resolvedPreset].short}`
-      : PARTICLE_STYLE_META[particleStyle].short
-
-  const items: FxItem[] = [
-    {
-      id: 'ambientBg',
-      title: 'Живой фон',
-      desc: 'Плавное цветное свечение в тон обложки',
-      active: ambientBg,
-      icon: <IconFxBackdrop size={16} />,
-    },
-    {
-      id: 'particles',
-      title: 'Частицы',
-      desc: 'ЛКМ — вкл/выкл · ПКМ — выбрать вид частиц',
-      active: particles,
-      stateLabel: particleStateLabel,
-      icon: <IconFxParticles size={16} />,
-    },
-    {
-      id: 'wordSync',
-      title: 'Караоке по словам',
-      desc: 'Плавное заполнение слов по мере трека',
-      active: wordSync,
-      icon: <IconFxWordSync size={16} />,
-    },
-    {
-      id: 'effects',
-      title: 'Ритм-эффекты',
-      desc: 'Движение, луч строки, проигрыши и вспышки в бит',
-      active: effects,
-      icon: <IconFxBeat size={16} />,
-    },
-  ]
-
-  const activeTip = !menuOpen ? (items.find((item) => item.id === hoveredId) ?? null) : null
-
-  const pickParticleStyle = (style: ParticleStyle) => {
-    updateLyrics({ particles: true, particleStyle: style })
-    setMenuOpen(false)
-  }
-
-  return (
-    <div
-      ref={wrapRef}
-      className={s.fxIcons}
-      role="group"
-      aria-label="Эффекты фона и текста"
-      onMouseLeave={() => setHoveredId(null)}
-    >
-      {items.map((item) => (
-        <button
-          key={item.id}
-          type="button"
-          className={s.fxIconBtn}
-          aria-label={item.title}
-          aria-pressed={item.active}
-          aria-haspopup={item.id === 'particles' ? 'menu' : undefined}
-          aria-expanded={item.id === 'particles' ? menuOpen : undefined}
-          onMouseEnter={() => setHoveredId(item.id)}
-          onFocus={() => setHoveredId(item.id)}
-          onBlur={() => setHoveredId((cur) => (cur === item.id ? null : cur))}
-          onClick={() => {
-            if (item.id === 'particles' && menuOpen) {
-              setMenuOpen(false)
-              return
-            }
-            updateLyrics({ [item.id]: !item.active })
-          }}
-          onContextMenu={
-            item.id === 'particles'
-              ? (e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setMenuOpen((v) => !v)
-                }
-              : undefined
-          }
-        >
-          {item.icon}
-        </button>
-      ))}
-      <AnimatePresence>
-        {activeTip && (
-          <motion.div
-            key={activeTip.id}
-            role="tooltip"
-            className={s.fxTooltip}
-            initial={{ opacity: 0, y: -4, scale: 0.97 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -3, scale: 0.98 }}
-            transition={{ duration: 0.13, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <div className={s.fxTooltipHead}>
-              <span className={s.fxTooltipTitle}>{activeTip.title}</span>
-              <span className={s.fxTooltipState} data-on={activeTip.active || undefined}>
-                {activeTip.stateLabel ?? (activeTip.active ? 'Вкл' : 'Выкл')}
-              </span>
-            </div>
-            <div className={s.fxTooltipDesc}>{activeTip.desc}</div>
-          </motion.div>
-        )}
-        {menuOpen && (
-          <motion.div
-            key="particle-style-menu"
-            role="menu"
-            aria-label="Вид частиц"
-            className={s.fxMenu}
-            initial={{ opacity: 0, y: -5, scale: 0.96 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -4, scale: 0.97 }}
-            transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
-          >
-            <div className={s.fxMenuTitle}>Вид частиц</div>
-            {PARTICLE_STYLES.map((style) => {
-              const selected = particleStyle === style
-              const meta = PARTICLE_STYLE_META[style]
-              const autoHint =
-                style === 'auto' ? `Сейчас: ${PARTICLE_STYLE_META[resolvedPreset].short}` : meta.desc
-              return (
-                <button
-                  key={style}
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selected}
-                  className={s.fxMenuItem}
-                  data-selected={selected || undefined}
-                  onClick={() => pickParticleStyle(style)}
-                >
-                  <div className={s.fxMenuText}>
-                    <span className={s.fxMenuLabel}>{meta.label}</span>
-                    <span className={s.fxMenuSub}>{autoHint}</span>
-                  </div>
-                  {selected && <Check size={14} className={s.fxMenuCheck} strokeWidth={2.4} />}
-                </button>
-              )
-            })}
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </div>
-  )
-}
-
-function BigScrubber({ compact = false }: { compact?: boolean }) {
-  const position = usePlayer((p) => p.position)
+function BigScrubber({ compact = false, hidden, covered }: { compact?: boolean; hidden: boolean; covered: boolean }) {
+  const visible = useWindowVisibility(w => w.visible)
+  const playing = usePlayer(p => p.isPlaying)
+  // The timeline stays mounted behind a gallery or compact drawer so its
+  // A–B timer keeps working. Only a pause or the return to view needs a
+  // position update there. A closed or hidden window needs neither.
+  const watch = !hidden && visible && (!covered || !playing)
+  const position = usePlayer(p => watch ? p.position : 0)
   const duration = usePlayer((p) => p.duration || p.current?.duration || 0)
-  const buffered = usePlayer((p) => p.buffered)
+  const buffered = usePlayer(p => watch ? p.buffered : 0)
   const seek = usePlayer((p) => p.seek)
   const current = usePlayer((p) => p.current)
   const trackKey = current?.key
   const ytVideoId = current && serviceOf(current) === 'youtube' ? extractVideoId(current) : null
   const chapters = useYtStreamMeta((st) => (ytVideoId ? st.byVideoId[ytVideoId]?.chapters : undefined))
   const controlledBy = useControlledBy()
-  const [drag, setDrag] = useState<number | null>(null)
-  useEffect(() => setDrag(null), [trackKey])
-  const shown = drag ?? position
-
-  const activeChapterIdx = useMemo(() => {
-    if (!chapters?.length) return -1
-    let idx = 0
-    for (let i = 0; i < chapters.length; i++) {
-      if (shown >= chapters[i]!.startSec - 0.25) idx = i
-      else break
-    }
-    return idx
-  }, [chapters, shown])
-
-  const activeChapter = activeChapterIdx >= 0 && chapters ? chapters[activeChapterIdx] : null
-
+  const occurrence = usePlayer(p => p.queue?.order[p.queue.pos])
+  const remote = usePlayer(p => Boolean(p.remoteName))
+  const open = useUi(u => u.nowPlaying)
+  const sameTrack = () => {
+    const live = usePlayer.getState()
+    if (controlledBy || !useUi.getState().nowPlaying || !useWindowVisibility.getState().visible) return null
+    if (!trackKey || live.current?.key !== trackKey || live.queue?.order[live.queue.pos] !== occurrence) return null
+    return live
+  }
+  const commit = (seconds: number) => {
+    const live = sameTrack()
+    if (!live) return
+    const length = live.duration || live.current?.duration || 0
+    if (Number.isFinite(length) && length > 0) seek(Math.min(length, seconds))
+  }
+  // Passage repeat belongs only to a seekable track on this player's audio
+  // clock. Never send a repeating sequence of commands to another device.
+  const canRepeat = current && !compact && !remote && !current.isLive && current.playable !== false &&
+    serviceOf(current) !== 'spotify' && !engine.isRemoteClock && isEngineAttachedTo(current.key)
+  const read = () => {
+    const live = sameTrack()
+    if (!live?.current || live.remoteName || live.current.isLive || live.current.playable === false ||
+        serviceOf(live.current) === 'spotify' || engine.isRemoteClock || !isEngineAttachedTo(live.current.key)) return null
+    const running = Boolean(live.isPlaying && engine.playing && !live.isLoading)
+    const time = running ? engine.getPlaybackPositionMs() / 1000 : live.position
+    return Number.isFinite(time) ? { time, running, serial: engine.seekSerial } : null
+  }
   return (
-    <div className={s.bigWave} data-compact={compact || undefined}>
-      {activeChapter && chapters && (
-        <div className={s.chapterRow}>
-          <span className={`${s.chapterTitle} truncate`} title={activeChapter.title}>
-            Глава {activeChapterIdx + 1}/{chapters.length} · {activeChapter.title}
-          </span>
-        </div>
-      )}
+    <div className={s.bigWave} data-player-wave="" data-compact={compact || undefined}>
       {!compact && <WaveComments size={26} />}
-      <WaveformScrubber
-        trackKey={trackKey}
-        height={compact ? 46 : 76}
-        label="Позиция трека"
-        value={duration ? shown / duration : 0}
-        buffered={duration ? buffered / duration : 0}
-        disabled={!duration || !!controlledBy}
-        step={5 / Math.max(duration, 1)}
-        valueText={(v) => formatTime(v * duration)}
-        onChange={(v) => setDrag(v * duration)}
-        onCommit={(v) => {
-          setDrag(null)
-          seek(v * duration)
-        }}
-        onCancel={() => setDrag(null)}
+      <PlayerTimeline trackKey={trackKey} occurrence={occurrence} compact={compact}
+        position={position} duration={duration} buffered={buffered} chapters={chapters}
+        disabled={!!controlledBy || !open || !visible} covered={covered} onSeek={commit}
+        passage={canRepeat ? { playing, read } : undefined}
       />
-      <div className={s.times}>
-        <span>{formatTime(shown)}</span>
-        <span>-{formatTime(Math.max(0, duration - shown))}</span>
-      </div>
     </div>
   )
 }
 
-/** The big cover with an adaptive color backlight and subtle beat-reactive breath; a click opens it at full size. */
-function CoverArt({ track, playing, sheetOpen }: { track: Track; playing: boolean; sheetOpen: boolean }) {
-  const [full, setFull] = useState(false)
-  const close = useCallback(() => setFull(false), [])
-  const reduced = useReducedMotion()
-  const visible = useWindowVisibility((x) => x.visible)
-  const activeVisible = visible && sheetOpen
-  const ambientBg = useSettings((st) => st.lyrics.ambientBg)
-  const effectsOn = useSettings((st) => st.lyrics.effects)
-  const stageRef = useRef<HTMLDivElement>(null)
-  const big = track.cover?.l
-  const paletteSrc = track.cover?.m || track.cover?.l || track.cover?.s
+/** Keep frequent fader updates out of the cover, queue and lyrics trees. */
+function PlayerVolume() {
+  const volume = usePlayer(p => p.volume)
+  const muted = usePlayer(p => p.muted)
+  const { toggleMute, setVolume } = usePlayer.getState()
+  const heard = muted ? 0 : volume
+  const label = !volume ? 'Включить звук на 10%' : muted ? 'Включить звук' : 'Выключить звук'
+  const percent = Math.round(heard * 100) + '%'
+  return (
+    <div className={s.volumeControl}>
+      <IconButton size={32} plain active={muted} label={label} title={label}
+        onClick={() => volume ? toggleMute() : setVolume(.1)}>
+        <IconSpeaker size={20} level={!heard ? 0 : heard < .34 ? 1 : heard < .67 ? 2 : 3} />
+      </IconButton>
+      <Slider className={s.fader} size="sm" label="Громкость" value={heard} wheelStep={.05}
+        valueText={value => Math.round(value * 100) + '%'} onChange={setVolume} onCommit={setVolume} />
+      <span className={s.level} aria-hidden>{percent}</span>
+    </div>
+  )
+}
+
+function useCoverColors(paletteSrc: string | undefined) {
   const [haloPair, setHaloPair] = useState<{ url: string; pair: [string, string] | null } | null>(null)
 
   useEffect(() => {
@@ -328,17 +153,47 @@ function CoverArt({ track, playing, sheetOpen }: { track: Track; playing: boolea
     }
   }, [paletteSrc])
 
-  const reactive = ambientBg && effectsOn && !reduced
+  return useMemo(() => {
+    const pair = paletteSrc && haloPair?.url === paletteSrc ? haloPair.pair : null
+    if (!pair) return undefined
+    return {
+      ['--art-c1' as string]: pair[0],
+      ['--art-c2' as string]: pair[1],
+    } as CSSProperties
+  }, [paletteSrc, haloPair])
+}
+
+/** The big cover with an adaptive color backlight and subtle beat-reactive breath. */
+function CoverArt({ track, playing, sheetOpen, fromCover, viewing, focusScene, stageStyle, expand }: {
+  track: Track
+  playing: boolean
+  sheetOpen: boolean
+  fromCover: boolean
+  viewing: boolean
+  focusScene: boolean
+  stageStyle?: CSSProperties
+  expand: () => void
+}) {
+  const reduced = useLyricsStill()
+  const visible = useWindowVisibility((x) => x.visible)
+  const activeVisible = visible && sheetOpen && !viewing
+  const ambientBg = useSettings((st) => st.lyrics.ambientBg)
+  const effectsOn = useSettings((st) => st.lyrics.effects)
+  const lowPower = useSettings((st) => st.lowPower)
+  const big = track.cover?.l || track.cover?.m || track.cover?.s
+  const stageRef = useCoverEntrance(sheetOpen, fromCover && !!big && !reduced)
+  const reactive = ambientBg && effectsOn && !reduced && !focusScene
 
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
-    if (!reactive || !activeVisible) {
+    if (!reactive || !activeVisible || !playing) {
       el.style.setProperty('--art-kick', '0')
       el.style.setProperty('--art-vocal', '0')
       return
     }
     const env = { kick: 0, energy: 0, vocal: 0 }
+    let lastKick = '', lastVocal = ''
     let raf = 0
     let last = performance.now()
     let disposed = false
@@ -362,8 +217,11 @@ function CoverArt({ track, playing, sheetOpen }: { track: Track; playing: boolea
           targetVocal = matched && wf.vocal?.length ? sampleVocalEnvelopeAt(wf.vocal, posMs) : sampled.energy * 0.6
         }
         stepBeatEnvelope(env, targetKick, targetEnergy, dtMs, targetVocal)
-        el.style.setProperty('--art-kick', env.kick.toFixed(3))
-        el.style.setProperty('--art-vocal', (env.vocal ?? 0).toFixed(3))
+        const kick = env.kick.toFixed(3), vocal = (env.vocal ?? 0).toFixed(3)
+        if (kick !== lastKick) el.style.setProperty('--art-kick', kick)
+        if (vocal !== lastVocal) el.style.setProperty('--art-vocal', vocal)
+        lastKick = kick
+        lastVocal = vocal
       }
       if (playing || env.kick > 0.003 || (env.vocal ?? 0) > 0.003) {
         raf = requestAnimationFrame(tick)
@@ -378,44 +236,63 @@ function CoverArt({ track, playing, sheetOpen }: { track: Track; playing: boolea
     }
   }, [playing, reactive, activeVisible, track.key, track.duration])
 
-  const stageStyle = useMemo(() => {
-    const pair = paletteSrc && haloPair?.url === paletteSrc ? haloPair.pair : null
-    if (!pair) return undefined
-    return {
-      ['--art-c1' as string]: pair[0],
-      ['--art-c2' as string]: pair[1],
-    } as CSSProperties
-  }, [paletteSrc, haloPair])
-
   return (
-    <>
-      <div
-        ref={stageRef}
-        className={s.artStage}
-        style={stageStyle}
-        data-reactive={ambientBg ? 'true' : 'false'}
+    <div
+      ref={stageRef}
+      className={s.artStage}
+      style={stageStyle}
+      data-reactive={ambientBg && !lowPower ? 'true' : 'false'}
+      data-depth={activeVisible && effectsOn && !reduced && !lowPower || undefined}
+    >
+      <div className={s.artHalo} aria-hidden="true" />
+      <motion.button
+        type="button"
+        className={s.artFrame}
+        aria-label="Открыть обложку"
+        disabled={!big}
+        data-open-art="" data-player-command="cover"
+        aria-haspopup="dialog"
+        onClick={expand}
+        animate={{ scale: reduced || playing ? 1 : 0.965 }}
+        transition={{ duration: reduced ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
       >
-        <div className={s.artHalo} aria-hidden="true" />
-        <motion.button
-          type="button"
-          className={s.artFrame}
-          aria-label="Открыть обложку"
-          disabled={!big}
-          onClick={() => setFull(true)}
-          animate={{ scale: reduced || playing ? 1 : 0.86 }}
-          transition={reduced ? { duration: 0 } : { type: 'spring', stiffness: 220, damping: 20 }}
-        >
-          <div className={s.artInner}>
-            <Artwork src={track.cover?.l} size="100%" radius={14} seed={track.key} />
-          </div>
-        </motion.button>
-      </div>
-      <CoverViewer src={full && big ? big : null} alt={`${track.title} — ${track.artist}`} onClose={close} />
-    </>
+        <div className={s.artInner}>
+          <Artwork crossfade src={big} size="100%" radius={14} seed={track.key} />
+        </div>
+      </motion.button>
+    </div>
+  )
+}
+
+const panels: { value: NowPlayingTab; label: string }[] = [
+  { value: 'queue', label: 'Далее' },
+  { value: 'lyrics', label: 'Текст' },
+]
+
+function PlayerTabs({ id, tab, select }: { id: string; tab: NowPlayingTab; select: (next: NowPlayingTab) => void }) {
+  return (
+    <div role="tablist" aria-label="Панели плеера" className={s.panelTabs} data-selected={tab}
+      onKeyDown={event => {
+        if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+        const index = choiceIndex(event.key, panels.findIndex(p => p.value === tab), panels.length)
+        if (index === null) return
+        event.preventDefault()
+        event.stopPropagation()
+        const next = panels[index].value
+        if (next !== tab) select(next)
+        event.currentTarget.querySelectorAll('button')[index]?.focus({ preventScroll: true })
+      }}>
+      {panels.map(({ value, label }) => (
+        <button key={value} type="button" role="tab" id={id + '-' + value} aria-controls={id}
+          tabIndex={value === tab ? 0 : -1} aria-selected={value === tab}
+          onClick={() => { if (value !== tab) select(value) }}>{label}</button>
+      ))}
+    </div>
   )
 }
 
 export function NowPlaying() {
+  const panelId = useId()
   const open = useUi((u) => u.nowPlaying)
   const [sheetHidden, setSheetHidden] = useState(!open)
   if (open && sheetHidden) setSheetHidden(false)
@@ -425,51 +302,108 @@ export function NowPlaying() {
   const isLoading = usePlayer((p) => p.isLoading)
   const shuffle = usePlayer((p) => p.shuffle)
   const repeat = usePlayer((p) => p.repeat)
-  const volume = usePlayer((p) => p.volume)
-  const muted = usePlayer((p) => p.muted)
   const remoteName = usePlayer((p) => p.remoteName)
-  const { toggle, next, prev, toggleShuffle, cycleRepeat, setVolume } = usePlayer.getState()
+  const { toggle, next, prev, toggleShuffle, cycleRepeat } = usePlayer.getState()
   const controlledBy = useControlledBy()
   const push = useRouter((r) => r.push)
-  const particlesOn = useSettings((st) => st.lyrics.particles)
+  const particlesOn = useSettings((st) => !st.lowPower && st.lyrics.particles)
   const particleStyle = useSettings((st) => st.lyrics.particleStyle)
-  const ambientBgOn = useSettings((st) => st.lyrics.ambientBg)
+  const ambientBgOn = useSettings((st) => !st.lowPower && st.lyrics.ambientBg)
   const fullscreen = useUi((u) => u.fullscreen)
   const videoTheater = useUi((u) => u.videoTheater)
   const videoSideExpanded = useUi((u) => u.videoSideExpanded)
   const toggleVideoSideExpanded = useUi((u) => u.toggleVideoSideExpanded)
   const sideOpen = useUi((u) => u.sideOpen)
   const setSideOpen = useUi.getState().setSideOpen
-  const reduced = useReducedMotion()
+  const reduced = useLyricsStill()
   const [lyricsTheater, setLyricsTheater] = useState(false)
+  const [coverOpen, setCoverOpen] = useState(false)
+  const closeCover = useCallback(() => setCoverOpen(false), [])
+  const returnFromCover = useRef(false)
   const isYouTube = current ? serviceOf(current) === 'youtube' : false
   const isVideoTheater = isYouTube && videoTheater && !fullscreen
+  const art = isYouTube ? undefined : current?.cover
+  const fullCover = art?.l || art?.m || art?.s
+  const coverStyle = useCoverColors(art?.m || fullCover)
+  const viewing = coverOpen && open && !!fullCover
+  // Protect the requested scene first. The ordinary player keeps its full
+  // lighting on displays that can sustain it, regardless of viewport size.
+  const monitorScene = open && !!current && !isYouTube && particlesOn && ambientBgOn && !reduced
+  const sceneBudget = useMemo(createSceneBudget, [])
+  const [steadyLight, setSteadyLight] = useState(false)
+  const watchFrames = useCallback((time: number, pixels: number) => {
+    const change = sceneBudget.sample(time, pixels)
+    if (change !== null) setSteadyLight(change)
+  }, [sceneBudget])
+  useEffect(() => {
+    if (monitorScene) return
+    sceneBudget.reset()
+    setSteadyLight(false)
+  }, [monitorScene, sceneBudget])
+  const focusScene = monitorScene && steadyLight
+  const coverOccurrence = usePlayer(p => viewing ? p.queue?.order[p.queue.pos] : undefined)
 
+  // Audio keeps both columns down to the native minimum (960px).
+  const drawerQuery = isVideoTheater ? '(max-width: 1280px)' : isYouTube ? '(max-width: 1080px)' : '(max-width: 899px)'
+  const [drawer, setDrawer] = useState(() => window.matchMedia(drawerQuery).matches)
+  useEffect(() => {
+    const media = window.matchMedia(drawerQuery)
+    const update = () => setDrawer(media.matches)
+    update()
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [drawerQuery])
+  // Keep the list in place as the sheet slides out. Focus and input still return immediately.
+  const panelVisible = !sheetHidden && (sideOpen || !drawer) && !(isYouTube && fullscreen)
+  const stageCovered = viewing || (drawer && panelVisible)
+  const compactAudio = drawer && panelVisible && !isYouTube
+  const sheetRef = usePlayerFocus(open && !!current, drawer && panelVisible && !viewing)
+  useLayoutEffect(() => {
+    if (viewing) {
+      returnFromCover.current = true
+      return
+    }
+    if (coverOpen) closeCover()
+    if (!returnFromCover.current) return
+    returnFromCover.current = false
+    const sheet = sheetRef.current
+    if (!sheet || !open) return
+    const selector = drawer && panelVisible ? '[data-close-side]' : '[data-open-art]:not(:disabled)'
+    const back = sheet.querySelector<HTMLElement>(selector) ?? sheet.querySelector<HTMLElement>('[data-collapse]')
+    back?.focus({ preventScroll: true })
+  }, [coverOpen, viewing, closeCover, open, drawer, panelVisible, sheetRef])
+
+  const queueAuto = useSettings(st => st.queueEffect === 'auto')
+  const [queueRoll, rollQueue] = useSongRoll<Concrete<QueueEffect>>(current?.key, queueAuto)
+  const [particleRoll, rollParticles] = useSongRoll<Concrete<ParticleStyle>>(current?.key, particleStyle === 'auto')
+  const autoParticles = !reduced && particlesOn && particleStyle === 'auto'
   const lyricsQuery = useQuery({
-    queryKey: ['lyrics', current?.key],
+    queryKey: lyricsQueryKey(current),
     queryFn: () => findLyrics(current!),
-    enabled: !!current && open && particleStyle === 'auto',
-    staleTime: Infinity,
+    enabled: !!current && open && autoParticles,
+    staleTime: query => query.state.data ? Infinity : 30_000,
+    gcTime: 3 * 60_000,
   })
   const autoMood = useMemo(
-    () => (lyricsQuery.data?.lines?.length ? analyzeLyricsOffline(lyricsQuery.data.lines).mood : null),
-    [lyricsQuery.data],
+    () => (autoParticles && lyricsQuery.data?.lines?.length ? analysisFor(lyricsQuery.data.lines).mood : null),
+    [autoParticles, lyricsQuery.data],
   )
-  const resolvedParticlePreset = resolveParticleStyle(
+  const resolvedParticlePreset = particleRoll ?? resolveParticleStyle(
     particleStyle,
     autoMood,
     Boolean(lyricsQuery.data?.instrumental),
+    current?.key,
   )
 
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.repeat && !e.defaultPrevented) {
         const { fullscreen: isFs, sideOpen: isSideOpen } = useUi.getState()
         if (isFs) {
           e.preventDefault()
           void useUi.getState().setFullscreen(false)
-        } else if (isSideOpen && window.matchMedia('(max-width: 1080px)').matches) {
+        } else if (isSideOpen && window.matchMedia(drawerQuery).matches) {
           e.preventDefault()
           useUi.getState().setSideOpen(false)
         } else {
@@ -479,11 +413,11 @@ export function NowPlaying() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open])
+  }, [open, drawerQuery])
 
   const setTab = (t: NowPlayingTab) => useUi.getState().setTab(t)
   const toggleSide = (t: NowPlayingTab) => {
-    if (sideOpen && tab === t) setSideOpen(false)
+    if (drawer && sideOpen && tab === t) setSideOpen(false)
     else {
       setTab(t)
       setSideOpen(true)
@@ -495,35 +429,38 @@ export function NowPlaying() {
   return (
     <motion.section
       key="now-playing"
+      ref={sheetRef}
+      tabIndex={-1}
+      role="dialog"
+      aria-modal={open || undefined}
+      data-now-playing=""
       className={s.sheet}
       data-closed={!open || undefined}
       data-hidden={(!open && sheetHidden) || undefined}
+      data-focus-scene={focusScene || undefined}
       data-fullscreen={fullscreen || undefined}
       data-video-theater={isVideoTheater || undefined}
       aria-label="Сейчас играет"
       aria-hidden={!open || undefined}
       inert={!open || undefined}
-      initial={reduced ? { opacity: 0, y: '0%' } : { opacity: 1, y: '100%' }}
-      animate={
-        reduced
-          ? { opacity: open ? 1 : 0, y: '0%' }
-          : { opacity: 1, y: open ? '0%' : '100%' }
-      }
-      transition={
-        reduced
-          ? { duration: 0.08 }
-          : { type: 'spring', stiffness: 280, damping: 33, mass: 0.85 }
-      }
+      {...playerSheetMotion(open, reduced)}
       onAnimationComplete={() => {
         if (!useUi.getState().nowPlaying) setSheetHidden(true)
       }}
     >
-      <NowPlayingBackdrop src={current.cover?.m || current.cover?.l || current.cover?.s} enabled={ambientBgOn} />
+      <NowPlayingBackdrop
+        src={current.cover?.m || current.cover?.l || current.cover?.s}
+        enabled={ambientBgOn}
+        animated={!reduced}
+        holdDrift={focusScene}
+        active={!viewing && (open || !sheetHidden)}
+      />
       <div className={s.scrim} />
       <ParticlesCanvas
         mode="ambient"
+        sampleFrame={monitorScene ? watchFrames : undefined}
         stylePreset={resolvedParticlePreset}
-        enabled={particlesOn && open}
+        enabled={particlesOn && open && !reduced && !viewing}
         playing={isPlaying && open}
         trackKey={current.key}
         duration={current.duration}
@@ -532,9 +469,14 @@ export function NowPlaying() {
       {!(isYouTube && fullscreen) && (
         <div className={s.chrome} data-tauri-drag-region>
           <div className={s.chromeLeft}>
-            <IconButton label="Свернуть" onClick={() => useUi.getState().closeNowPlaying()}>
+            <IconButton data-collapse label="Свернуть" onClick={() => useUi.getState().closeNowPlaying()}>
               <ChevronDown size={22} strokeWidth={2.2} />
             </IconButton>
+            {open && !isYouTube && !compactAudio && !viewing && (
+              <PlayerGuide trackKey={current.key} caption={[current.title, current.artist].filter(Boolean).join(' · ')}
+                playing={isPlaying || isLoading} lyrics={tab === 'lyrics'}
+                local={!controlledBy && !remoteName} />
+            )}
           </div>
           <WindowControls />
         </div>
@@ -542,24 +484,27 @@ export function NowPlaying() {
 
       <div
         className={s.layout}
+        data-viewing={viewing || undefined}
+        inert={viewing || undefined}
         data-video={isYouTube || undefined}
         data-video-theater={isVideoTheater || undefined}
         data-side-expanded={(isVideoTheater && videoSideExpanded) || undefined}
         data-theater={(!isVideoTheater && lyricsTheater) || undefined}
         data-fullscreen={fullscreen || undefined}
       >
-        <div className={s.stage}>
+        <div className={s.stage} data-player-stage data-behind-panel={compactAudio || undefined}>
           {isYouTube ? (
             <YouTubeVideoStage track={current} playing={isPlaying} />
           ) : (
-            <CoverArt track={current} playing={isPlaying} sheetOpen={open} />
+            <CoverArt track={current} playing={isPlaying} sheetOpen={open} fromCover={!sideOpen}
+              stageStyle={coverStyle} viewing={viewing || compactAudio} focusScene={focusScene} expand={() => setCoverOpen(true)} />
           )}
 
               <div className={s.controls}>
                 {remoteName && <div className={s.remoteNote}>Играет на устройстве «{remoteName}»</div>}
                 <div className={s.titleRow}>
-                  <div className={s.titleBlock}>
-                    <button type="button" className={`${s.title} ${s.copyTitle} truncate`} title="Нажмите, чтобы скопировать название" onClick={() => copyTrackName(current)}>
+                  <div className={s.titleBlock} key={current.key}>
+                    <button type="button" className={`${s.title} ${s.copyTitle} truncate`} title={`${current.title} — нажмите, чтобы скопировать`} onClick={() => copyTrackName(current)}>
                       {current.title}
                     </button>
                     <button
@@ -582,55 +527,52 @@ export function NowPlaying() {
                   </IconButton>
                 </div>
 
-                <BigScrubber compact={isVideoTheater} />
+                <BigScrubber compact={isVideoTheater} hidden={sheetHidden} covered={stageCovered} />
 
-                <div className={s.transport}>
-                  <IconButton size={40} plain active={shuffle} label="Перемешать" onClick={toggleShuffle} disabled={!!controlledBy}>
+                <div className={s.transport} data-transport>
+                  <IconButton size={40} plain active={shuffle} aria-pressed={shuffle} label="Перемешать"
+                    title={shuffle ? 'Восстановить порядок' : 'Перемешать очередь'} onClick={toggleShuffle} disabled={!!controlledBy}>
                     <IconShuffle size={21} />
                   </IconButton>
                   <IconButton size={56} plain label="Предыдущий" onClick={() => prev()} disabled={!!controlledBy}>
                     <IconBackward size={36} />
                   </IconButton>
-                  <IconButton className={s.big} size={64} plain label={isPlaying || isLoading ? 'Пауза' : 'Играть'} onClick={toggle}>
-                    {isLoading ? <Spinner size={30} /> : isPlaying ? <IconPause size={46} /> : <IconPlay size={46} />}
+                  <IconButton className={s.big} size={64} plain data-player-command="toggle" label={isPlaying || isLoading ? 'Пауза' : 'Играть'} onClick={toggle}>
+                    {isLoading ? <Spinner size={30} /> : (
+                      <span key={isPlaying ? 'pause' : 'play'} className={s.stateIcon}>
+                        {isPlaying ? <IconPause size={46} /> : <IconPlay size={46} />}
+                      </span>
+                    )}
                   </IconButton>
                   <IconButton size={56} plain label="Следующий" onClick={() => next(true)} disabled={!!controlledBy}>
                     <IconForward size={36} />
                   </IconButton>
-                  <IconButton size={40} plain active={repeat !== 'off'} label="Повтор" onClick={cycleRepeat} disabled={!!controlledBy}>
+                  <IconButton size={40} plain active={repeat !== 'off'} aria-pressed={repeat !== 'off'} label="Повтор"
+                    title={repeat === 'one' ? 'Повтор трека' : repeat === 'all' ? 'Повтор очереди' : 'Повтор выключен'} onClick={cycleRepeat} disabled={!!controlledBy}>
                     <IconRepeat size={21} one={repeat === 'one'} />
                   </IconButton>
                 </div>
 
                 <div className={s.volumeRow}>
-                  <IconSpeaker size={16} level={0} />
-                  <Slider size="sm" label="Громкость" value={muted ? 0 : volume} wheelStep={0.05} onChange={setVolume} onCommit={setVolume} />
-                  <IconSpeaker size={18} level={3} />
+                  <PlayerVolume />
                   <EqualizerButton plain />
-                  <IconButton size={32} plain active={sideOpen && tab === 'lyrics'} label="Текст" onClick={() => toggleSide('lyrics')}>
+                  <IconButton size={32} plain active={panelVisible && tab === 'lyrics'} label="Текст" onClick={() => toggleSide('lyrics')}>
                     <IconLyrics size={18} />
                   </IconButton>
-                  <IconButton size={32} plain active={sideOpen && tab === 'queue'} label="Очередь" onClick={() => toggleSide('queue')}>
+                  <IconButton size={32} plain active={panelVisible && tab === 'queue'} label="Очередь" onClick={() => toggleSide('queue')}>
                     <IconQueue size={18} />
                   </IconButton>
                 </div>
               </div>
             </div>
 
-            {sideOpen && <div className={s.sideBackdrop} aria-hidden="true" onClick={() => setSideOpen(false)} />}
+            {drawer && panelVisible && <div className={s.sideBackdrop} aria-hidden="true" onClick={() => setSideOpen(false)} />}
             <aside className={s.side} data-forced={sideOpen || undefined}>
               <div className={s.sideHeader}>
                 <div className={s.sideTopCapsule}>
-                  <Segmented
-                    id="np-tabs"
-                    value={tab}
-                    onChange={setTab}
-                    options={[
-                      { value: 'queue', label: 'Далее' },
-                      { value: 'lyrics', label: 'Текст' },
-                    ]}
-                  />
-                  <NowPlayingFxIcons resolvedPreset={resolvedParticlePreset} />
+                  <PlayerTabs id={panelId} tab={tab} select={setTab} />
+                  {tab === 'queue' && panelVisible && <QueueEffectPicker trackKey={current.key} still={reduced} choice={queueRoll} roll={rollQueue} />}
+                  {tab === 'lyrics' && panelVisible && <LyricsStudio resolvedPreset={resolvedParticlePreset} still={reduced} roll={rollParticles} />}
                 </div>
                 {isVideoTheater ? (
                   <IconButton
@@ -653,13 +595,23 @@ export function NowPlaying() {
                     {lyricsTheater ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
                   </IconButton>
                 )}
-                <IconButton size={32} className={s.sideCloseBtn} label="Закрыть панель" onClick={() => setSideOpen(false)}>
+                <IconButton data-close-side size={32} className={s.sideCloseBtn} label="Закрыть панель" onClick={() => setSideOpen(false)}>
                   <X size={16} />
                 </IconButton>
               </div>
-              <div className={s.sidePanel}>{tab === 'queue' ? <QueuePanel /> : <LyricsPanel theater={lyricsTheater} />}</div>
+              <div className={s.sidePanel} data-tab={tab} id={panelId} role="tabpanel" aria-labelledby={panelId + '-' + tab}>
+                <ArtworkOnly.Provider value={viewing}>
+                  {panelVisible && (tab === 'queue' ? <QueuePanel choice={queueRoll} /> : <LyricsPanel theater={lyricsTheater} />)}
+                </ArtworkOnly.Provider>
+              </div>
+              {compactAudio && <DrawerTransport track={current} cover={fullCover}
+                tint={ambientBgOn ? coverStyle : undefined} playing={isPlaying} loading={isLoading}
+                locked={!!controlledBy} remote={!!remoteName} close={() => setSideOpen(false)}
+                previous={() => prev()} toggle={toggle} next={() => next(true)} />}
             </aside>
           </div>
+      {viewing && fullCover && <CoverViewer key={current.key + ':' + coverOccurrence} src={fullCover} title={current.title} artist={current.artist}
+        tint={ambientBgOn ? coverStyle : undefined} alt={current.title + ' — ' + current.artist} onClose={closeCover} />}
     </motion.section>
   )
 }

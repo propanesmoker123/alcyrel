@@ -146,7 +146,7 @@ export async function startAlbumSync(o: Options = {}): Promise<void> {
     if (myGen !== syncGen) return
     const keys = await loadDeviceKeys()
     if (myGen !== syncGen) return
-    store = openRelayStore({ relays: ALBUM_RELAYS, WebSocketImpl: o.WebSocketImpl, keys, onRecord: (r) => void onRecord(r) })
+    store = openRelayStore({ relays: ALBUM_RELAYS, lazy: true, WebSocketImpl: o.WebSocketImpl, keys, onRecord: (r) => void onRecord(r) })
     await rebuild()
     if (myGen !== syncGen) return
     void publishAll()

@@ -37,11 +37,10 @@ export function PlaylistPage({ ownerId, id, accessKey }: { ownerId: number; id: 
       <div className={s.hero}>
         <Artwork className={s.heroArt} src={art.src} mosaic={art.mosaic} size={232} radius={14} seed={p?.title ?? String(id)} />
         <div style={{ minWidth: 0 }}>
-          <div className={s.heroKind}>{p?.type === 'album' ? 'Альбом' : 'Плейлист'}</div>
           <h1 className={s.heroTitle}>{p?.title ?? '…'}</h1>
           {p?.ownerName && <div className={s.heroOwner}>{p.ownerName}</div>}
           <div className={s.heroMeta}>
-            {[count ? `${count} ${pluralRu(count, 'трек', 'трека', 'треков')}` : null, totalSec ? formatLongDuration(totalSec) : null, p?.year ? String(p.year) : null, p?.plays ? formatPlays(p.plays) : null]
+            {[p?.type === 'album' ? 'Альбом' : 'Плейлист', count ? `${count} ${pluralRu(count, 'трек', 'трека', 'треков')}` : null, totalSec ? formatLongDuration(totalSec) : null, p?.year ? String(p.year) : null, p?.plays ? formatPlays(p.plays) : null]
               .filter(Boolean)
               .join(' · ')}
           </div>

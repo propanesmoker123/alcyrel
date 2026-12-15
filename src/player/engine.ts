@@ -3,6 +3,8 @@ import { journal } from '../lib/journal'
 import { invoke, isTauri } from '../lib/tauri'
 import {
   attachAudioToEqualizer,
+  measureVolume,
+  resetNormalization,
   isAudioCapturedByEq,
   resumeEqualizerContext,
   useEqualizer,
@@ -46,6 +48,30 @@ class Engine {
   private fullBufferEmitted = false
   private objectUrl: string | null = null
   private baseVolume = 0.8
+  private sleepGain = 1
+  private normalizeVolume = false
+  setNormalization(on: boolean) {
+    this.normalizeVolume = on
+    if (!on) resetNormalization()
+  }
+  private trimGain = 1
+  private get outputGain() {
+    return volumeToGain(this.baseVolume) * this.sleepGain * this.trimGain
+  }
+
+  /** Temporary and source-specific gains never change the user's volume slider. */
+  setSleepGain(value: number) {
+    this.sleepGain = Math.max(0, Math.min(1, value))
+    this.setVolume(this.baseVolume, this.isMuted)
+  }
+
+  setTrimDb(db: number) {
+    const next = 10 ** (Math.max(-12, Math.min(0, db)) / 20)
+    if (this.trimGain === next) return
+    this.trimGain = next
+    this.setVolume(this.baseVolume, this.isMuted)
+  }
+
   private isMuted = false
   private rate = 1
   private preFadeFactor = 1
@@ -169,6 +195,10 @@ class Engine {
   }
 
   private emit(ev: EngineEvent) {
+    if (ev === 'time' && this.normalizeVolume && this.playing && !this.fadingOut &&
+        !this.isMuted && this.sleepGain === 1 && !this.spotifyTrackId && isAudioCapturedByEq(this.audio)) {
+      measureVolume(this.outputGain)
+    }
     this.listeners.get(ev)?.forEach((fn) => fn())
   }
 
@@ -234,7 +264,7 @@ class Engine {
     if (Math.abs(clamped - this.preFadeFactor) < 1e-4) return
     this.preFadeFactor = clamped
     if (!this.fadeTimer && !this.fadingOut && !this.spotifyTrackId) {
-      this.audio.volume = volumeToGain(this.baseVolume) * this.preFadeFactor
+      this.audio.volume = this.outputGain * this.preFadeFactor
     }
   }
 
@@ -266,7 +296,7 @@ class Engine {
       old.audio.load()
     }
     if (restoreMainVolume) {
-      this.audio.volume = volumeToGain(this.baseVolume)
+      this.audio.volume = this.outputGain
       this.audio.muted = this.isMuted
     }
   }
@@ -282,7 +312,7 @@ class Engine {
     }
     const fading = this.fadingOut
     if (!fading) {
-      this.audio.volume = volumeToGain(this.baseVolume)
+      this.audio.volume = this.outputGain
       this.audio.muted = this.isMuted
       return
     }
@@ -301,7 +331,7 @@ class Engine {
       // Hermite S-curve (zero slope at start and end) so incoming audio enters imperceptibly
       const smooth = p * p * (3 - 2 * p)
       const outCurve = (1 - p) * (1 - smooth)
-      const targetGain = volumeToGain(this.baseVolume)
+      const targetGain = this.outputGain
       this.audio.volume = targetGain * smooth
       this.audio.muted = this.isMuted
       fading.audio.volume = Math.min(targetGain, startOutVol) * outCurve
@@ -367,7 +397,7 @@ class Engine {
 
     const canCrossfade = crossfadeSec > 0 && !keepSpotify && !this.spotifyTrackId && !this.audio.paused
     if (canCrossfade) {
-      const currentVol = this.audio.volume || volumeToGain(this.baseVolume)
+      const currentVol = this.audio.volume || this.outputGain
       this.stopCrossfade(false)
       this.fadingOut = { audio: this.audio, hls: this.hls, objectUrl: this.objectUrl, startVolume: currentVol }
       this.hls = null
@@ -433,7 +463,7 @@ class Engine {
       hls?.destroy()
       this.audio.removeAttribute('src')
       this.audio.load()
-      this.audio.volume = volumeToGain(this.baseVolume)
+      this.audio.volume = this.outputGain
       this.audio.muted = this.isMuted
     }
   }
@@ -967,9 +997,9 @@ class Engine {
     }
   }
 
-  private setEqMode(mode: EqMode) {
+  private setEqMode(mode: EqMode, attached: boolean | null = null) {
     this.currentEqMode = mode
-    useEqualizer.getState().setEqMode(mode)
+    useEqualizer.getState().setEqMode(mode, attached)
   }
 
   /** Loads a stream URL (HLS through the Rust proxy, Spotify via hidden webview, anything else directly). */
@@ -980,6 +1010,7 @@ class Engine {
     const fadeSec = !isSpotify && autoplay ? this.pendingCrossfadeSec : 0
     this.pendingCrossfadeSec = 0
     this.teardown(isSpotify, fadeSec)
+    if (this.normalizeVolume && !fadeSec) resetNormalization()
     this.recovered = false
     this.lastError = ''
     this.lastErrorKind = 'media'
@@ -1015,7 +1046,7 @@ class Engine {
       prev.load?.()
       const fresh = this.createAudio()
       fresh.muted = this.isMuted
-      fresh.volume = fadeSec > 0 && this.fadingOut ? 0 : volumeToGain(this.baseVolume)
+      fresh.volume = fadeSec > 0 && this.fadingOut ? 0 : this.outputGain
       this.audio = fresh
     }
     const load: AudioLoad = { autoplay, ready: true, pendingSeek: null }
@@ -1027,9 +1058,8 @@ class Engine {
         // EME protected audio must never attach to MediaElementAudioSourceNode
         if (isAudioCapturedByEq(this.audio)) replaceAudioElement()
       } else {
-        this.setEqMode('ready')
         this.audio.removeAttribute?.('crossorigin')
-        attachAudioToEqualizer(this.audio)
+        this.setEqMode('ready', attachAudioToEqualizer(this.audio))
       }
       const a = this.audio
       this.applyPlaybackRate(a)
@@ -1050,7 +1080,7 @@ class Engine {
       if (!options?.drm) {
         hls.on(Hls.Events.MEDIA_ATTACHED, () => {
           if (this.hls === hls && this.audioLoad === load) {
-            attachAudioToEqualizer(a)
+            this.setEqMode('ready', attachAudioToEqualizer(a))
           }
         })
       }
@@ -1093,7 +1123,6 @@ class Engine {
       const playUrl = blobUrl ?? url
       const corsSafe =
         playUrl.startsWith('blob:') || playUrl.startsWith('data:') || CORS_STREAM_RE.test(playUrl)
-      this.setEqMode('ready')
       if (!corsSafe && isAudioCapturedByEq(this.audio)) {
         replaceAudioElement()
       }
@@ -1104,9 +1133,9 @@ class Engine {
       } else {
         a.removeAttribute?.('crossorigin')
       }
-      if (corsSafe) {
-        attachAudioToEqualizer(a)
-      } else if (isTauri()) {
+      // Report the route actually taken. Being unprotected does not imply the stream is Web Audio compatible.
+      this.setEqMode('ready', corsSafe && attachAudioToEqualizer(a))
+      if (!corsSafe && isTauri()) {
         journal('player', 'equalizer: bypassed non-CORS direct audio stream')
       }
       this.onSource?.({ url: playUrl, rawUrl: options?.rawUrl ?? url, hls: null, ...options })
@@ -1122,6 +1151,7 @@ class Engine {
 
   stop() {
     this.teardown()
+    this.setEqMode('ready')
     clearWaveformCapture()
     this.emit('state')
   }
@@ -1148,6 +1178,9 @@ class Engine {
         this.spotifyPlayStartedAt = Date.now()
         this.emit('state')
         if (isTauri()) {
+          void invoke('spotify_status', {
+            request: { kind: 'volume', volume: this.outputGain, muted: this.isMuted },
+          }).catch(() => {})
           void invoke<boolean>('spotify_control', { action: 'play', value: null })
             .then((ok) => { if (!ok && this.spotifyPlayGen === gen) void this.startSpotifyTrack(id, this.spotifyPos) })
             .catch(() => {})
@@ -1174,6 +1207,10 @@ class Engine {
       if (this.spotifySeekTimer) {
         clearTimeout(this.spotifySeekTimer)
         this.spotifySeekTimer = null
+      }
+      if (this.spotifyVolumeTimer) {
+        clearTimeout(this.spotifyVolumeTimer)
+        this.spotifyVolumeTimer = null
       }
       this.spotifyPlaying = false
       this.spotifyWaiting = false
@@ -1243,7 +1280,7 @@ class Engine {
   setVolume(v: number, muted: boolean) {
     this.baseVolume = v
     this.isMuted = muted
-    const gain = volumeToGain(v)
+    const gain = this.outputGain
     if (!this.fadeTimer && !this.fadingOut) {
       this.audio.volume = gain * this.preFadeFactor
     }
@@ -1251,12 +1288,12 @@ class Engine {
     if (this.fadingOut) {
       this.fadingOut.audio.muted = muted
     }
-    if (this.spotifyTrackId && isTauri()) {
+    if (this.spotifyTrackId && isTauri() && !this.spotifyUserPaused) {
       const sendVolume = () => {
         this.spotifyVolumeTimer = null
         this.spotifyLastVolumeSentAt = Date.now()
         void invoke('spotify_status', {
-          request: { kind: 'volume', volume: volumeToGain(this.baseVolume), muted: this.isMuted },
+          request: { kind: 'volume', volume: this.outputGain, muted: this.isMuted },
         }).catch(() => {})
       }
       const elapsed = Date.now() - this.spotifyLastVolumeSentAt

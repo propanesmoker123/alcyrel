@@ -3,7 +3,8 @@ import { Search as SearchIcon } from 'lucide-react'
 import { useRouter } from '../../app/router'
 import { Artwork } from '../../components/Artwork'
 import { Carousel, EmptyState, PlaylistCard, Section, TrackListSkeleton } from '../../components/cards'
-import { PageHeader } from '../../components/PageHeader'
+import { SearchHeader, SearchPrompt, useResultScope } from '../../components/SearchResults'
+import { Button } from '../../components/controls'
 import { TrackList } from '../../components/TrackList'
 import { useDebounced } from '../../lib/hooks'
 import * as sc from '../../sc/api'
@@ -26,22 +27,28 @@ function SearchBody({ q }: { q: string }) {
   const push = useRouter((r) => r.push)
   const res = useQuery({ queryKey: scKeys.search(term), queryFn: () => sc.search(term), enabled })
 
+  const d = res.data
+  const scope = useResultScope(term, [
+    ['tracks', 'Треки', d?.tracks.length ?? 0],
+    ['users', 'Артисты', d?.users.length ?? 0],
+    ['lists', 'Подборки', d?.playlists.length ?? 0],
+  ])
   if (!enabled) {
     return (
       <>
-        <PageHeader title="Поиск" />
-        <EmptyState icon={<SearchIcon size={26} />} title="Что послушаем?" text="Ищите треки, артистов и плейлисты SoundCloud. Поле поиска — в левом верхнем углу, Ctrl+F." />
+        <SearchHeader service="SoundCloud" term="" />
+        <SearchPrompt short={!!term} text="Найдите трек, артиста или плейлист в SoundCloud." />
       </>
     )
   }
-  const d = res.data
   return (
     <>
-      <PageHeader title={`«${term}»`} subtitle="SoundCloud" />
+      <SearchHeader service="SoundCloud" term={term} />
+      {scope.buttons}
       {res.isLoading && <TrackListSkeleton />}
-      {res.isError && <EmptyState title="Поиск не удался" text={describeScError(res.error)} />}
-      {d && !d.tracks.length && !d.users.length && !d.playlists.length && <EmptyState title="Ничего не нашлось" text="Попробуйте другое написание или имя артиста." />}
-      {d && d.users.length > 0 && (
+      {res.isError && <EmptyState title="Поиск не удался" text={describeScError(res.error)} action={<Button onClick={() => void res.refetch()}>Повторить</Button>} />}
+      {d && !d.tracks.length && !d.users.length && !d.playlists.length && <EmptyState icon={<SearchIcon size={24} />} title="Ничего не нашлось" text="Попробуйте другое написание или имя артиста." />}
+      {scope.includes('users') && d && d.users.length > 0 && (
         <Section title="Артисты">
           <Carousel card={120}>
             {d.users.map((u) => (
@@ -53,16 +60,16 @@ function SearchBody({ q }: { q: string }) {
           </Carousel>
         </Section>
       )}
-      {d && d.playlists.length > 0 && (
+      {scope.includes('lists') && d && d.playlists.length > 0 && (
         <Section title="Плейлисты и альбомы">
           <Carousel>
             {d.playlists.map((p) => (
-              <PlaylistCard key={p.id} playlist={p} />
+              <PlaylistCard key={`${p.id}_${p.urn ?? ''}`} playlist={p} />
             ))}
           </Carousel>
         </Section>
       )}
-      {d && d.tracks.length > 0 && (
+      {scope.includes('tracks') && d && d.tracks.length > 0 && (
         <Section title="Треки">
           <TrackList tracks={d.tracks} showAlbum={false} />
         </Section>

@@ -4,8 +4,10 @@ After=network.target
 
 [Service]
 Type=simple
+DynamicUser=yes
 WorkingDirectory=/opt/nocturne-feedback
 StateDirectory=nocturne-feedback
+StateDirectoryMode=0700
 Environment=DATA_DIR=/var/lib/nocturne-feedback
 EnvironmentFile=/opt/nocturne-feedback/.env
 ExecStart=/usr/bin/node /opt/nocturne-feedback/server.mjs
@@ -13,6 +15,18 @@ Restart=always
 RestartSec=3
 NoNewPrivileges=yes
 PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryMax=128M
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
 
 [Install]
 WantedBy=multi-user.target

@@ -100,15 +100,15 @@ pub enum CallbackError {
 /// The code from the callback address, once `state` proves it answers this attempt.
 pub fn code_from_callback(url: &Url, nonce: &str) -> Result<String, CallbackError> {
     let param = |k: &str| url.query_pairs().find(|(name, _)| name == k).map(|(_, v)| v.into_owned());
-    if let Some(e) = param("error") {
-        return Err(if e == "cancelled" { CallbackError::Cancelled } else { CallbackError::Denied(e) });
-    }
     let state = param("state").ok_or(CallbackError::BadState)?;
     // base64 has no spaces: a `+` that reached us unescaped was read as one
     let decoded = STANDARD.decode(state.replace(' ', "+").as_bytes()).map_err(|_| CallbackError::BadState)?;
     let json: serde_json::Value = serde_json::from_slice(&decoded).map_err(|_| CallbackError::BadState)?;
     if json.get("nonce").and_then(|v| v.as_str()) != Some(nonce) {
         return Err(CallbackError::BadState);
+    }
+    if let Some(e) = param("error") {
+        return Err(if e == "cancelled" { CallbackError::Cancelled } else { CallbackError::Denied(e) });
     }
     param("code").filter(|c| !c.is_empty()).ok_or(CallbackError::Missing)
 }
@@ -177,12 +177,24 @@ pub fn jwt_client_id(token: &str) -> Option<String> {
 pub const INIT_SCRIPT: &str = r#"(() => {
   if (window.top !== window || location.hostname !== 'secure.soundcloud.com') return
   const CALLBACK = 'https://soundcloud.com/signin/callback'
+  const STATE_KEY = '__alcyrel_sc_state'
+  try {
+    const curState = new URLSearchParams(location.search).get('state')
+    if (curState) sessionStorage.setItem(STATE_KEY, curState)
+  } catch {}
+  const readState = () => {
+    try {
+      return new URLSearchParams(location.search).get('state') || sessionStorage.getItem(STATE_KEY) || ''
+    } catch {
+      return ''
+    }
+  }
   const orig = window.postMessage
   window.postMessage = function (data, ...rest) {
     try {
       const d = typeof data === 'string' ? JSON.parse(data) : data
       if (d && d.action === 'code' && typeof d.query === 'string') { location.href = CALLBACK + '?' + (d.query[0] === '?' ? d.query.slice(1) : d.query); return }
-      if (d && d.action === 'close') { location.href = CALLBACK + '?error=cancelled'; return }
+      if (d && d.action === 'close') { const st = readState(); location.href = CALLBACK + '?error=cancelled' + (st ? '&state=' + encodeURIComponent(st) : ''); return }
     } catch {}
     return orig.apply(this, [data, ...rest])
   }
@@ -302,9 +314,25 @@ mod tests {
     }
 
     #[test]
-    fn cancel_from_the_page_is_cancelled() {
-        assert_eq!(code_from_callback(&callback("error=cancelled"), "N"), Err(CallbackError::Cancelled));
-        assert_eq!(code_from_callback(&callback("error=access_denied"), "N"), Err(CallbackError::Denied("access_denied".to_string())));
+    fn cancel_from_the_page_is_cancelled_only_with_matching_state() {
+        let valid_raw = state_for("CID", "N");
+        let valid_state = urlencoding::encode(&valid_raw);
+        assert_eq!(
+            code_from_callback(&callback(&format!("error=cancelled&state={valid_state}")), "N"),
+            Err(CallbackError::Cancelled)
+        );
+        assert_eq!(
+            code_from_callback(&callback(&format!("error=access_denied&state={valid_state}")), "N"),
+            Err(CallbackError::Denied("access_denied".to_string()))
+        );
+        // Spoofed or missing state must not abort an active login attempt.
+        assert_eq!(code_from_callback(&callback("error=cancelled"), "N"), Err(CallbackError::BadState));
+        let bad_raw = state_for("CID", "OTHER");
+        let bad_state = urlencoding::encode(&bad_raw);
+        assert_eq!(
+            code_from_callback(&callback(&format!("error=access_denied&state={bad_state}")), "N"),
+            Err(CallbackError::BadState)
+        );
     }
 
     #[test]

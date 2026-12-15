@@ -16,8 +16,8 @@
   overflow: hidden;
   border-radius: 20px;
   background:
-    radial-gradient(110% 120% at 0% 0%, color-mix(in oklab, var(--accent) 15%, transparent), transparent 55%),
-    rgba(24, 24, 28, 0.97);
+    radial-gradient(ellipse 82% 260px at 0 0, color-mix(in oklab, var(--accent) 12%, transparent), transparent 68%),
+    radial-gradient(ellipse 68% 190px at 100% 0, #918aff14, transparent 75%), #14141bfc;
   box-shadow:
     0 28px 64px -18px rgba(0, 0, 0, 0.75),
     0 8px 22px rgba(0, 0, 0, 0.38),
@@ -34,7 +34,7 @@
   padding: 0 18px 0 20px;
 }
 .fieldIcon {
-  color: var(--label-2);
+  color: color-mix(in oklab, var(--accent) 48%, white);
 }
 .input {
   width: 100%;
@@ -77,13 +77,22 @@
   scrollbar-color: rgba(255, 255, 255, 0.22) transparent;
 }
 .header {
-  padding: 12px 12px 6px;
-  font: 600 11px/14px var(--font);
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: var(--label-3);
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 10px 7px;
+  color: #d9dae9;
+  font: 585 13px/18px var(--font);
 }
-
+.header svg { color: #cabaff; }
+.count {
+  padding: 2px 6px;
+  border-radius: 6px;
+  font: 555 11.5px/14px var(--font);
+  font-variant-numeric: tabular-nums;
+  color: #d5d5e2;
+  background: #ffffff10;
+}
 .row {
   display: grid;
   grid-template-columns: 40px minmax(0, 1fr) auto 40px;
@@ -94,10 +103,11 @@
   border-radius: 12px;
 }
 .row[data-selected] {
-  background: color-mix(in oklab, var(--accent) 22%, rgba(255, 255, 255, 0.05));
+  background: linear-gradient(100deg, color-mix(in oklab, var(--accent) 18%, #1d1d28), #ffffff0f);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab,var(--accent) 30%,transparent);
 }
 .row[data-disabled] {
-  opacity: 0.38;
+  opacity: .62;
 }
 .cover {
   position: relative;
@@ -123,7 +133,7 @@
   align-items: center;
   gap: 6px;
   min-width: 0;
-  font: 600 14px/18px var(--font);
+  font: var(--t-track);
   color: var(--label);
 }
 .subtitle {
@@ -131,7 +141,7 @@
   color: var(--label-3);
 }
 .artist {
-  font: 400 12.5px/16px var(--font);
+  font: var(--t-artist);
   color: var(--label-2);
 }
 .trunc {
@@ -155,7 +165,7 @@
   text-align: right;
   font: 500 12px/1 var(--font);
   font-variant-numeric: tabular-nums;
-  color: var(--label-3);
+  color: #bdbdcc;
 }
 .nextBtn {
   display: inline-flex;
@@ -179,19 +189,34 @@
   color: var(--accent-text);
 }
 
-.empty {
-  padding: 22px 20px 24px;
-  border-top: 0.5px solid rgba(255, 255, 255, 0.08);
-  text-align: center;
-  font: 400 13.5px/18px var(--font);
-  color: var(--label-2);
+.tools, .tools button, .empty, .note, .retry {
+  display: flex;
+  align-items: center;
+  gap: 8px;
 }
-.note {
-  padding: 10px 12px 2px;
-  font: 400 12px/16px var(--font);
-  color: var(--sys-orange);
+.tools button, .retry {
+  justify-content: center;
+  height: 28px;
+  border-radius: 9px;
+  background: #ffffff0c;
+  cursor: pointer;
+  color: #d7d7e5;
 }
-
+.tools button { width: 28px; }
+.retry { padding: 0 10px; font: 540 12px/15px var(--font); }
+.panel button:hover { background-color: #ffffff1a; }
+.panel button:focus-visible { outline: 2px solid #d1c7ff; outline-offset: 1px; }
+.empty, .note {
+  justify-content: center;
+  border-top: 1px solid #ffffff0e;
+  padding: 19px;
+  min-height: 66px;
+  color: #d1d1df;
+  font: 460 13.5px/19px var(--font);
+}
+.empty span, .note span { overflow-wrap: anywhere; max-height: 80px; overflow-y: auto; }
+.empty > :not(span), .note > :not(span) { flex: none; }
+.note { padding: 8px 16px; min-height: 46px; color: #f8d9c4; }
 .footer {
   flex: none;
   display: flex;
@@ -201,7 +226,7 @@
   padding: 0 20px;
   border-top: 0.5px solid rgba(255, 255, 255, 0.08);
   font: 500 11.5px/1 var(--font);
-  color: var(--label-3);
+  color: #b7b7c8;
   white-space: nowrap;
 }
 .footer > span {
@@ -218,3 +243,18 @@
 .footerEnd {
   margin-left: auto;
 }
+
+@media (max-width: 600px) {
+  .footer { gap: 8px; padding: 0 12px; }
+  .footer span:nth-child(3) { display: none; }
+  .row { gap: 8px; }
+}
+@media (max-width: 430px) {
+  .stage { padding: 10px; }
+  .footerEnd { display: none !important; }
+  .nextBtn, .queued { width: 29px; padding: 0; font-size: 0; justify-content: center; gap: 0; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .row[data-selected] .nextBtn { animation: reveal-next .14s ease-out; }
+}
+@keyframes reveal-next { from { opacity: .25; transform: translateX(3px); } }

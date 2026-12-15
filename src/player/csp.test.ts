@@ -22,4 +22,13 @@ describe('the release content policy', () => {
     const connect = directive('connect-src')
     expect(connect).toContain('blob:')
   })
+
+  test('disallows plugins, base overrides, framing, loopback HTTP, and wasm-unsafe-eval', () => {
+    expect(directive('object-src')).toEqual(["'none'"])
+    expect(directive('base-uri')).toEqual(["'none'"])
+    expect(directive('frame-ancestors')).toEqual(["'none'"])
+    expect(directive('script-src')).not.toContain("'wasm-unsafe-eval'")
+    expect(directive('media-src')).not.toContain('http://127.0.0.1:*')
+    expect(directive('connect-src')).not.toContain('http://127.0.0.1:*')
+  })
 })

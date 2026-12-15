@@ -1,6 +1,7 @@
 import { invoke, isTauri } from '../lib/tauri'
 import type { Lyrics, LyricsSource, Track } from '../vk/models'
-import { lyricsMatch, searchQueriesFor, searchQueryFor } from './match'
+import { lyricsMatch, lyricsMatchScore, searchQueriesFor, searchQueryFor } from './match'
+import { checkedLyrics, sameVerses } from './quality'
 import { decodeHtmlEntities, geniusLyricsFromHtml, isMetadataCreditLine, parseLrc, parseLrclibFile, parseNeteaseYrc } from './parse'
 
 export type LyricsFetcher = (url: string) => Promise<string>
@@ -73,6 +74,10 @@ interface LyricsOvhResponse {
   lyrics?: string
 }
 
+function distanceTo(target: number, duration?: number) {
+  return duration && target > 0 ? Math.abs(target - duration) : Infinity
+}
+
 function defaultFetcher(): LyricsFetcher | null {
   return isTauri() ? (url) => invoke<string>('lyrics_fetch', { url }) : null
 }
@@ -101,23 +106,21 @@ function hasWordTimings(l: Lyrics | null | undefined): boolean {
   return Boolean(l?.lines.some((line) => line.words && line.words.length > 0))
 }
 
-function recordToLyrics(rec: LrclibRecord): Lyrics | null {
-  if (typeof rec.lyricsfile === 'string' && rec.lyricsfile.trim()) {
-    const lines = parseLrclibFile(rec.lyricsfile)
-    if (lines.length) {
-      return { synced: true, source: 'lrclib', lines, credits: 'Текст: LRCLIB' }
-    }
-  }
-  if (typeof rec.syncedLyrics === 'string' && rec.syncedLyrics.trim()) {
-    const lines = parseLrc(rec.syncedLyrics)
-    if (lines.length) {
-      return { synced: true, source: 'lrclib', lines, credits: 'Текст: LRCLIB' }
-    }
+function recordToLyrics(rec: LrclibRecord, seconds: number): Lyrics | null {
+  let fallback: Lyrics | null = null
+  // The same response may carry an empty rich transcript, valid LRC and plain
+  // verses. A corrupt field must not hide its usable siblings.
+  for (const [raw, parse] of [[rec.lyricsfile, parseLrclibFile], [rec.syncedLyrics, parseLrc]] as const) {
+    if (typeof raw !== 'string' || !raw.trim()) continue
+    const parsed = checkedLyrics({ synced: true, source: 'lrclib', lines: parse(raw), credits: 'Текст: LRCLIB' }, seconds)
+    if (parsed?.synced) return parsed
+    if (parsed && (!fallback || parsed.lines.length > fallback.lines.length)) fallback = parsed
   }
   if (typeof rec.plainLyrics === 'string' && rec.plainLyrics.trim()) {
-    const plain = toPlainLyrics(rec.plainLyrics, 'lrclib', 'Текст: LRCLIB')
+    const plain = checkedLyrics(toPlainLyrics(rec.plainLyrics, 'lrclib', 'Текст: LRCLIB'))
     if (plain) return plain
   }
+  if (fallback) return fallback
   if (rec.instrumental) {
     return {
       synced: false,
@@ -151,27 +154,24 @@ export async function lrclibLyrics(
   if (track.duration > 0) getParams.push(`duration=${Math.round(track.duration)}`)
 
   let exactFallback: Lyrics | null = null
-  let shouldSearchUpgrade = true
   try {
     const rawGet = await fetcher(`https://lrclib.net/api/get?${getParams.join('&')}`)
     const rec = safeJsonParse<LrclibRecord>(rawGet)
-    const maxDiff = rec?.duration && track.duration > 0
-      ? Math.max(8, Math.round(Math.min(Math.round(rec.duration), track.duration) * 0.05))
-      : 8
-    if (rec && (!rec.duration || track.duration <= 0 || Math.abs(Math.round(rec.duration) - track.duration) <= maxDiff)) {
-      const parsed = recordToLyrics(rec)
+    // Even the single-result endpoint can return a neighbouring upload.
+    if (rec && lyricsMatch(track, {
+      artist: rec.artistName ?? '',
+      title: rec.trackName ?? '',
+      duration: rec.duration ?? 0,
+    })) {
+      const parsed = recordToLyrics(rec, track.duration)
       if (parsed?.instrumental || hasWordTimings(parsed)) return parsed
       if (parsed?.synced && rec.hasWordSync !== false) return parsed
       exactFallback = parsed
-      if (parsed?.synced && rec.hasWordSync === false) shouldSearchUpgrade = true
     }
   } catch {
     /* fall through to search */
   }
 
-  if (!shouldSearchUpgrade) return exactFallback
-
-  const refTrack = { artist, title, duration: track.duration }
   const searchUrls = [
     ...searchQueriesFor(track).slice(0, 2).map((q) => `https://lrclib.net/api/search?q=${encodeURIComponent(q)}`),
     `https://lrclib.net/api/search?artist_name=${encodeURIComponent(artist)}&track_name=${encodeURIComponent(title)}`,
@@ -184,29 +184,24 @@ export async function lrclibLyrics(
       const items = safeJsonParse<LrclibRecord[]>(rawSearch)
       if (!Array.isArray(items) || !items.length) continue
 
-      const candidates: Array<{ lyrics: Lyrics; diff: number; wordCount: number }> = []
+      const candidates: Array<{ lyrics: Lyrics; score: number; wordCount: number }> = []
       for (const item of items) {
-        const candDuration = typeof item.duration === 'number' && item.duration > 0 ? Math.round(item.duration) : track.duration
-        if (
-          !lyricsMatch(refTrack, {
-            artist: item.artistName ?? '',
-            title: item.trackName ?? '',
-            duration: candDuration,
-          })
-        ) {
-          continue
-        }
-        const parsed = recordToLyrics(item)
-        if (!parsed) continue
-        const diff = track.duration > 0 && item.duration ? Math.abs(item.duration - track.duration) : 0
-        candidates.push({ lyrics: parsed, diff, wordCount: hasWordTimings(parsed) ? 1 : 0 })
+        if (!item) continue
+        const score = lyricsMatchScore(track, {
+          artist: item.artistName ?? '', title: item.trackName ?? '', duration: item.duration ?? 0,
+        })
+        if (!score) continue
+        const parsed = recordToLyrics(item, track.duration)
+        if (!parsed || (exactFallback?.synced && !sameVerses(exactFallback, parsed))) continue
+        candidates.push({ lyrics: parsed, score, wordCount: hasWordTimings(parsed) ? 1 : 0 })
       }
 
       candidates.sort((a, b) => {
+        if (a.lyrics.synced && b.lyrics.synced && a.score !== b.score) return b.score - a.score
         if (a.wordCount !== b.wordCount) return b.wordCount - a.wordCount
         if (a.lyrics.synced !== b.lyrics.synced) return a.lyrics.synced ? -1 : 1
         if (Boolean(a.lyrics.lines.length) !== Boolean(b.lyrics.lines.length)) return a.lyrics.lines.length ? -1 : 1
-        return a.diff - b.diff
+        return b.score - a.score
       })
 
       const top = candidates[0]?.lyrics ?? null
@@ -229,7 +224,7 @@ export async function neteaseLyrics(
   if (!fetcher) return null
   const { artist, title } = searchQueryFor(track)
   if (!artist || !title) return null
-  const refTrack = { artist, title, duration: track.duration }
+  const refTrack = track
   let fallback: Lyrics | null = null
 
   for (const q of searchQueriesFor(track).slice(0, 2)) {
@@ -244,6 +239,7 @@ export async function neteaseLyrics(
           const durSec = typeof s.dt === 'number' && s.dt > 0 ? Math.round(s.dt / 1000) : 0
           return lyricsMatch(refTrack, { artist: ar, title: s.name, duration: durSec })
         })
+        .sort((a, b) => distanceTo(track.duration, (a.dt ?? 0) / 1000) - distanceTo(track.duration, (b.dt ?? 0) / 1000))
         .slice(0, 3)
 
       for (const match of matches) {
@@ -284,7 +280,7 @@ export async function qqLyrics(
   if (!fetcher) return null
   const { artist, title } = searchQueryFor(track)
   if (!artist || !title) return null
-  const refTrack = { artist, title, duration: track.duration }
+  const refTrack = track
   let fallback: Lyrics | null = null
 
   for (const q of searchQueriesFor(track).slice(0, 2)) {
@@ -299,6 +295,7 @@ export async function qqLyrics(
           const durSec = typeof s.interval === 'number' && s.interval > 0 ? Math.round(s.interval) : 0
           return lyricsMatch(refTrack, { artist: singer, title: s.songname, duration: durSec })
         })
+        .sort((a, b) => distanceTo(track.duration, a.interval) - distanceTo(track.duration, b.interval))
         .slice(0, 3)
 
       for (const match of matches) {
@@ -361,7 +358,7 @@ export async function kugouLyrics(
   if (!fetcher) return null
   const { artist, title } = searchQueryFor(track)
   if (!artist || !title) return null
-  const refTrack = { artist, title, duration: track.duration }
+  const refTrack = track
   let fallback: Lyrics | null = null
 
   for (const q of searchQueriesFor(track).slice(0, 2)) {
@@ -375,6 +372,7 @@ export async function kugouLyrics(
           const durSec = typeof s.duration === 'number' && s.duration > 0 ? Math.round(s.duration) : 0
           return lyricsMatch(refTrack, { artist: s.singername ?? '', title: s.songname, duration: durSec })
         })
+        .sort((a, b) => distanceTo(track.duration, a.duration) - distanceTo(track.duration, b.duration))
         .slice(0, 3)
 
       for (const match of matches) {
@@ -432,7 +430,7 @@ export async function geniusLyrics(
     const data = safeJsonParse<GeniusSearchResponse>(await fetcher(searchUrl))
     const hits = data?.response?.sections?.flatMap((s) => (Array.isArray(s?.hits) ? s.hits : [])) ?? []
 
-    const refTrack = { artist, title, duration: 0 }
+    const refTrack = { ...track, duration: 0 }
     const songHit = hits.find((hit) => {
       if (hit?.type !== 'song' || !hit.result?.url) return false
       if (!/^https:\/\/genius\.com\/[^/?#]+-lyrics$/i.test(hit.result.url)) return false

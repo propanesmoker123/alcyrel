@@ -1,7 +1,9 @@
 import type { EventCallback, UnlistenFn } from '@tauri-apps/api/event'
 
-/** True inside the Tauri webview, false in a plain browser (mock/dev mode). */
-export const isTauri = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+export const isNativeWindow = (): boolean => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+
+/** Browser demos and the separately compiled offline showcase have no app backend. */
+export const isTauri = (): boolean => import.meta.env.MODE !== 'offline-showcase' && isNativeWindow()
 
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const core = await import('@tauri-apps/api/core')

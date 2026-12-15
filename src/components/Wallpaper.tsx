@@ -1,5 +1,5 @@
-import { useReducedMotion } from 'motion/react'
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { useStill } from '../lib/useStill'
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { useService } from '../app/service'
 import { useUi } from '../app/ui'
 import { artworkPalette, paletteFromSeed, parseCssRgb, toCss, type MeshPalette } from '../lib/color'
@@ -21,10 +21,10 @@ export const PRESETS: Record<WallpaperPreset, { name: string; colors: [string, s
 }
 
 const SERVICE_MESH: Record<ServiceId, [string, string, string, string]> = {
-  vk: ['#0077ff', '#7c3aed', '#06b6d4', '#0b1838'],
-  sc: ['#ff5500', '#f59e0b', '#e11d48', '#331006'],
-  spotify: ['#1ed760', '#06b6d4', '#84cc16', '#062c1d'],
-  youtube: ['#ff0033', '#ec4899', '#6366f1', '#2b0610'],
+  vk: ['#366cba', '#614c9c', '#367796', '#10182e'],
+  sc: ['#af5144', '#985645', '#853955', '#2c161f'],
+  spotify: ['#34795a', '#306777', '#607841', '#10231e'],
+  youtube: ['#aa3c56', '#8b4266', '#514a87', '#291323'],
 }
 
 export interface WallpaperLook {
@@ -44,23 +44,27 @@ function presetMeshStrings(preset: WallpaperPreset): [string, string, string, st
 function MeshStage({
   colors,
   paused,
+  animated = true,
   coverSrc,
   coverMuted = false,
+  player = false,
   reactive = false,
 }: {
   colors: [string, string, string, string]
   paused: boolean
+  animated?: boolean
   coverSrc?: string
   coverMuted?: boolean
+  player?: boolean
   reactive?: boolean
 }) {
   const pulseRef = useRef<HTMLDivElement>(null)
-  const reduced = useReducedMotion()
+  const reduced = useStill()
   const playerPlaying = Boolean(usePlayer((p) => p?.isPlaying))
   const playerTrackKey = usePlayer((p) => p?.current?.key) ?? null
   const playerDuration = usePlayer((p) => p?.duration) ?? 0
   const spotifyPlaying = useSpotify((x) => x.owner && x.playing && x.track !== null)
-  const live = reactive && !paused && !reduced && (playerPlaying || spotifyPlaying)
+  const live = reactive && animated && !paused && !reduced && (playerPlaying || spotifyPlaying)
 
   const liveMetaRef = useRef({ playerPlaying, spotifyPlaying, playerTrackKey, playerDuration })
   liveMetaRef.current = { playerPlaying, spotifyPlaying, playerTrackKey, playerDuration }
@@ -68,7 +72,9 @@ function MeshStage({
   useEffect(() => {
     const el = pulseRef.current
     if (!el) return
-    if (!live) {
+    // The full-screen player uses its own drifting mesh and a local beat halo.
+    // Rescaling a second viewport-sized layer on every kick duplicates that work.
+    if (!live || player) {
       el.style.setProperty('--wp-kick', '0')
       el.style.setProperty('--wp-energy', '0')
       return
@@ -126,7 +132,7 @@ function MeshStage({
       el.style.setProperty('--wp-kick', '0')
       el.style.setProperty('--wp-energy', '0')
     }
-  }, [live])
+  }, [live, player])
 
   const style = {
     ['--c1' as string]: colors[0],
@@ -136,19 +142,34 @@ function MeshStage({
   } as CSSProperties
 
   return (
-    <div ref={pulseRef} className={s.pulseWrap} style={style} data-paused={paused || undefined} aria-hidden="true">
-      <div className={s.mesh}>
-        <i className={s.orb1} />
-        <i className={s.orb2} />
-        <i className={s.orb3} />
-        <i className={s.orb4} />
-      </div>
-      {coverSrc && (
-        <div className={s.coverWash} data-muted={coverMuted || undefined}>
-          <img key={`w-${coverSrc}`} src={coverSrc} alt="" referrerPolicy="no-referrer" />
-        </div>
+    <div
+      ref={pulseRef}
+      className={s.pulseWrap}
+      style={style}
+      data-paused={paused || undefined}
+      data-static={!animated || undefined}
+      data-cover={coverSrc ? true : undefined}
+      data-player={player || undefined}
+      aria-hidden="true"
+    >
+      {player ? (
+        <div className={s.playerMesh} data-resting={!live || undefined} />
+      ) : (
+        <>
+          <div className={s.mesh}>
+            <i className={s.orb1} />
+            <i className={s.orb2} />
+            <i className={s.orb3} />
+            <i className={s.orb4} />
+          </div>
+          {coverSrc && (
+            <div className={s.coverWash} data-muted={coverMuted || undefined}>
+              <img key={`w-${coverSrc}`} src={coverSrc} alt="" referrerPolicy="no-referrer" />
+            </div>
+          )}
+          <div className={s.kickBloom} />
+        </>
       )}
-      <div className={s.kickBloom} />
     </div>
   )
 }
@@ -161,52 +182,23 @@ export function useWallpaperMeshColors(fallbackCover?: string):
   | { kind: 'colors'; colors: [string, string, string, string]; coverSrc?: string; coverMuted: boolean }
   | { kind: 'glass' } {
   const wallpaper = useSettings((x) => x.wallpaper)
-  const playerCover = usePlayer((p) => p?.current?.cover?.m || p?.current?.cover?.l || p?.current?.cover?.s) ?? undefined
-  const spotifyCover = useSpotify((x) => (x.owner && x.track ? x.track.coverLarge || x.track.cover : undefined))
-  const src = spotifyCover ?? playerCover ?? fallbackCover
-  const service = useService((x) => x.current)
-  const customAccent = useSettings((x) => x.accent)
-
-  const [extracted, setExtracted] = useState<{ url: string; palette: MeshPalette | null } | null>(null)
-
-  useEffect(() => {
-    if (!src || wallpaper.kind !== 'dynamic') return
-    let alive = true
-    void artworkPalette(src).then((palette) => {
-      if (alive) setExtracted({ url: src, palette })
-    })
-    return () => {
-      alive = false
-    }
-  }, [src, wallpaper.kind])
-
+  const mesh = usePlaybackMesh({ enabled: wallpaper.kind === 'dynamic', fallbackCover })
   if (wallpaper.kind === 'preset') {
     return { kind: 'colors', colors: presetMeshStrings(wallpaper.preset), coverMuted: false }
   }
-  if (wallpaper.kind !== 'dynamic') {
-    return { kind: 'glass' }
-  }
-
-  const currentPalette = src && extracted?.url === src ? extracted.palette : null
-  const customRgb = customAccent !== 'auto' ? parseCssRgb(customAccent) : null
-
-  let colors: [string, string, string, string]
-  if (currentPalette) {
-    colors = toMeshStrings(currentPalette)
-  } else if (customRgb) {
-    colors = toMeshStrings(paletteFromSeed(customRgb))
-  } else {
-    colors = SERVICE_MESH[service] ?? SERVICE_MESH.vk
-  }
-
-  const coverMuted = Boolean(src && extracted?.url === src && currentPalette === null)
-  return { kind: 'colors', colors, coverSrc: src, coverMuted }
+  if (wallpaper.kind !== 'dynamic') return { kind: 'glass' }
+  return { kind: 'colors', ...mesh }
 }
 
-function DynamicArt({ active, overrideSrc }: { active: boolean; overrideSrc?: string }) {
+/** Now Playing and statistics use the same playing source, extraction cache and fallback colors. */
+export function usePlaybackMesh({ overrideSrc, fallbackCover, enabled = true }: {
+  overrideSrc?: string
+  fallbackCover?: string
+  enabled?: boolean
+} = {}) {
   const playerCover = usePlayer((p) => p?.current?.cover?.m || p?.current?.cover?.l || p?.current?.cover?.s) ?? undefined
   const spotifyCover = useSpotify((x) => (x.owner && x.track ? x.track.coverLarge || x.track.cover : undefined))
-  const src = overrideSrc ?? spotifyCover ?? playerCover
+  const src = enabled ? overrideSrc ?? spotifyCover ?? playerCover ?? fallbackCover : undefined
   const service = useService((x) => x.current)
   const customAccent = useSettings((x) => x.accent)
 
@@ -223,7 +215,8 @@ function DynamicArt({ active, overrideSrc }: { active: boolean; overrideSrc?: st
     }
   }, [src])
 
-  const currentPalette = src && extracted?.url === src ? extracted.palette : null
+  // Keep the last palette while the next cover decodes. The effect above drops stale results.
+  const currentPalette = src ? extracted?.palette : null
   const customRgb = customAccent !== 'auto' ? parseCssRgb(customAccent) : null
 
   let colors: [string, string, string, string]
@@ -236,26 +229,83 @@ function DynamicArt({ active, overrideSrc }: { active: boolean; overrideSrc?: st
   }
 
   // Grayscale/monochrome covers keep only a subtle texture shimmer while the chromatic mesh supplies color
-  const coverMuted = Boolean(src && extracted?.url === src && currentPalette === null)
+  const coverMuted = Boolean(src && extracted && currentPalette === null)
 
-  return <MeshStage colors={colors} paused={!active} coverSrc={src} coverMuted={coverMuted} reactive />
+  // Do not flash the next raw cover through the last track's palette while it is still decoding.
+  return { colors, coverSrc: src ? extracted?.url : undefined, coverMuted }
+}
+
+function DynamicArt({ active }: { active: boolean }) {
+  const mesh = usePlaybackMesh()
+  return <MeshStage {...mesh} paused={!active} reactive />
 }
 
 /** Animated multi-color mesh backdrop for the fullscreen Now Playing sheet. */
-export function NowPlayingBackdrop({ src, enabled = true }: { src?: string; enabled?: boolean }) {
+export function NowPlayingBackdrop({
+  src,
+  enabled = true,
+  active = true,
+  animated = true,
+  holdDrift = false,
+}: {
+  src?: string
+  enabled?: boolean
+  active?: boolean
+  animated?: boolean
+  holdDrift?: boolean
+}) {
   const visible = useWindowVisibility((state) => state.visible)
+  const { colors } = usePlaybackMesh({ overrideSrc: src, enabled })
+  const running = visible && active
+  const layer = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!holdDrift || !enabled || !animated) return
+    const mesh = layer.current?.querySelector<HTMLElement>('.' + s.playerMesh)
+    if (!mesh) return
+    // A paused CSS animation can still own a viewport-sized compositor layer.
+    // Keep the *exact* frame as a static matrix, not a snap to the first stop.
+    const transform = getComputedStyle(mesh).transform
+    const position = mesh.getAnimations()[0]?.currentTime
+    if (transform === 'none') return
+    mesh.style.transform = transform
+    mesh.style.animationName = 'none'
+    return () => {
+      mesh.style.removeProperty('animation-name')
+      mesh.style.removeProperty('transform')
+      const drift = mesh.getAnimations()[0]
+      if (drift && typeof position === 'number') drift.currentTime = position
+    }
+  }, [holdDrift, enabled, animated])
   if (!enabled) return null
   return (
-    <div className={s.npLayer} data-paused={!visible || undefined} aria-hidden="true">
-      <DynamicArt active={visible} overrideSrc={src} />
+    <div ref={layer} className={s.npLayer} data-paused={!running || undefined} aria-hidden="true">
+      <MeshStage colors={colors} paused={!running} animated={animated} player reactive />
       <div className={s.grain} />
     </div>
   )
 }
 
-export function PresetLayer({ preset, reactive = false }: { preset: WallpaperPreset; reactive?: boolean }) {
+export function PresetLayer({
+  preset,
+  reactive = false,
+  active = true,
+  animated = true,
+}: {
+  preset: WallpaperPreset
+  reactive?: boolean
+  active?: boolean
+  animated?: boolean
+}) {
   const visible = useWindowVisibility((state) => state.visible)
-  return <MeshStage colors={presetMeshStrings(preset)} paused={!visible} reactive={reactive} />
+  const running = visible && active
+  return (
+    <MeshStage
+      colors={presetMeshStrings(preset)}
+      paused={!running}
+      animated={animated}
+      reactive={reactive && running && animated}
+    />
+  )
 }
 
 /** Muted looping video that pauses while the window is hidden (saves GPU). */
@@ -272,13 +322,15 @@ function WallpaperVideo({ src, active }: { src: string; active: boolean }) {
 
 export function Wallpaper({ config, look }: { config: WallpaperConfig; look: WallpaperLook }) {
   const visible = useWindowVisibility((state) => state.visible)
+  const lowPower = useSettings((s) => s.lowPower)
   const coveredByNowPlaying = useUi((u) => u.nowPlaying)
+  if (lowPower) return <div className={s.layer} aria-hidden="true" style={{ background: 'radial-gradient(ellipse at 38% 0%, #171a24, #08090d 76%)' }} />
   const active = visible && !coveredByNowPlaying
   const vars = { ['--wp-blur' as string]: `${look.blur}px`, ['--wp-dim' as string]: String(look.dim) }
   return (
-    <div className={s.layer} style={vars} data-paused={!active || undefined} aria-hidden="true">
+    <div className={s.layer} style={vars} data-mesh={config.kind === 'dynamic' || config.kind === 'preset' || undefined} data-paused={!active || undefined} aria-hidden="true">
       {config.kind === 'dynamic' && <DynamicArt active={active} />}
-      {config.kind === 'preset' && <PresetLayer preset={config.preset} reactive={active} />}
+      {config.kind === 'preset' && <PresetLayer preset={config.preset} active={active} reactive={active} />}
       {config.kind === 'image' && <img className={s.media} src={wallpaperUrl(config.src)} alt="" />}
       {config.kind === 'video' && <WallpaperVideo src={wallpaperUrl(config.src)} active={active} />}
       {config.kind !== 'none' && <div className={s.grain} />}

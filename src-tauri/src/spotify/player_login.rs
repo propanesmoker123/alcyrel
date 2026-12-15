@@ -9,7 +9,7 @@ use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder, Windo
 use url::Url;
 
 use super::{
-    ensure_webview, eval, hidden_rect, rules, script_error, spotify_webview_profile, SpotifyState,
+    ensure_webview, eval, rules, script_error, spotify_webview_profile, SpotifyState,
 };
 
 const LABEL_PREFIX: &str = "spotify-sign-in-";
@@ -325,7 +325,7 @@ fn reload_player(app: &AppHandle, st: &SpotifyState) -> Result<(), String> {
     st.cookie_checked.store(false, Ordering::Relaxed);
     st.has_cookie.store(false, Ordering::Relaxed);
     let home = rules::target_url("home", None)?;
-    let (view, created) = ensure_webview(app, st, hidden_rect(), home.clone(), false, false)?;
+    let (view, created) = ensure_webview(app, st, home.clone())?;
     if !created {
         view.navigate(home).map_err(script_error)?;
     }

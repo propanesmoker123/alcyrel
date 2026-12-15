@@ -233,6 +233,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   const { toggle, next, prev, seek, setVolume, toggleMute } = usePlayer.getState()
 
   const ambientBg = useSettings((st) => st.lyrics.ambientBg)
+  const lowPower = useSettings((st) => st.lowPower)
   const effectsOn = useSettings((st) => st.lyrics.effects)
   const updateLyrics = useSettings((st) => st.updateLyrics)
   const reduced = useReducedMotion()
@@ -349,7 +350,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        e.stopPropagation()
+        e.stopImmediatePropagation()
         e.preventDefault()
         setMenuOpen(false)
         setMenuScreen('main')
@@ -421,12 +422,12 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     }
   }, [videoUrl, playing, activeVisible, track.key])
 
-  // Beat-reactive Cinema Ambilight envelope (paused in `audioOnly` mode to eliminate 60fps GPU/CPU work)
-  const reactive = ambientBg && effectsOn && !reduced && !audioOnly
+  // Beat-reactive Cinema Ambilight envelope (paused in `audioOnly` mode or while paused to eliminate idle GPU/CPU work)
+  const reactive = ambientBg && effectsOn && !reduced && !lowPower && !audioOnly
   useEffect(() => {
     const el = stageRef.current
     if (!el) return
-    if (!reactive || !activeVisible || fullscreen) {
+    if (!reactive || !activeVisible || fullscreen || !playing) {
       el.style.setProperty('--yt-kick', '0')
       el.style.setProperty('--yt-vocal', '0')
       return
@@ -466,6 +467,8 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     return () => {
       disposed = true
       cancelAnimationFrame(raf)
+      el.style.setProperty('--yt-kick', '0')
+      el.style.setProperty('--yt-vocal', '0')
     }
   }, [playing, reactive, activeVisible, fullscreen, track.key, track.duration])
 
@@ -527,7 +530,14 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   useEffect(() => {
     if (!nowPlaying) return
     const onKey = (e: KeyboardEvent) => {
+      const sheet = stageRef.current?.closest('[aria-modal="true"]') ?? null
+      if (typeof document !== 'undefined') {
+        const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
+        if (modals.some((el) => el !== sheet && !(el instanceof HTMLElement && el.inert))) return
+      }
       const target = e.target as HTMLElement | null
+      const overlay = target?.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]') ?? null
+      if (overlay && overlay !== sheet) return
       const action = resolveVideoStageKeyAction({
         key: e.key,
         ctrlKey: e.ctrlKey,
@@ -996,7 +1006,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       ref={stageRef}
       className={s.videoStage}
       style={stageStyle}
-      data-reactive={ambientBg && !fullscreen ? 'true' : 'false'}
+      data-reactive={ambientBg && !lowPower && !fullscreen ? 'true' : 'false'}
       data-theater={(!fullscreen && videoTheater) || undefined}
       data-fullscreen={fullscreen || undefined}
     >

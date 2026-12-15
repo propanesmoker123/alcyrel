@@ -1,8 +1,12 @@
 import { create } from 'zustand'
 import type { FeedbackKind } from '../lib/feedback'
 import type { Playlist, Track } from '../vk/models'
+import type { Report } from '../player/listeningReport'
+import type { ListeningPalette } from '../pages/listeningArt'
 
 export type SheetRequest =
+  | { kind: 'share-stats'; report: Report; palette: ListeningPalette }
+  | { kind: 'save-queue'; tracks: Track[] }
   | { kind: 'playlist-create'; addTracks?: Track[] }
   | { kind: 'playlist-edit'; playlist: Playlist }
   | { kind: 'confirm'; title: string; message: string; confirmLabel: string; danger?: boolean; onConfirm: () => void | Promise<void> }

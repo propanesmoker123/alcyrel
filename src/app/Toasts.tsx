@@ -1,5 +1,5 @@
 import { AlertTriangle, Info, ListPlus, Minus } from 'lucide-react'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { IconCheck } from '../components/Icons'
 import s from './overlays.module.css'
 import { useToasts, type ToastIcon } from './toast'
@@ -23,19 +23,20 @@ function Glyph({ kind }: { kind: ToastIcon }) {
 export function Toasts() {
   const toasts = useToasts((t) => t.toasts)
   const dismiss = useToasts((t) => t.dismiss)
+  const reduced = Boolean(useReducedMotion())
   return (
     <div className={s.toasts} role="status" aria-live="polite">
       <AnimatePresence initial={false}>
         {toasts.map((t) => (
           <motion.div
             key={t.id}
-            layout
+            layout={!reduced}
             className={s.toast}
             data-plain={!t.action || undefined}
-            initial={{ opacity: 0, y: 16, scale: 0.94, filter: 'blur(6px)' }}
-            animate={{ opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
-            exit={{ opacity: 0, y: 8, scale: 0.96, filter: 'blur(4px)' }}
-            transition={{ type: 'spring', stiffness: 460, damping: 34 }}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 16, scale: 0.94, filter: 'blur(6px)' }}
+            animate={reduced ? { opacity: 1 } : { opacity: 1, y: 0, scale: 1, filter: 'blur(0px)' }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.96, filter: 'blur(4px)' }}
+            transition={reduced ? { duration: 0.01 } : { type: 'spring', stiffness: 460, damping: 34 }}
           >
             <span className={s.toastIcon} data-kind={t.icon}>
               <Glyph kind={t.icon} />

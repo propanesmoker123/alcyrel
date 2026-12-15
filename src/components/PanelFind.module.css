@@ -1,0 +1,106 @@
+.trigger, .bar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #ffffff10;
+  box-shadow: inset 0 0 0 1px #ffffff0f;
+  color: #ffffffe0;
+}
+.trigger, .bar button:not(:disabled) { cursor: pointer; }
+.trigger:hover, .bar button:not(:disabled):hover { background: #ffffff20; color: #fff; }
+.bar button:disabled { opacity: .38; cursor: default; }
+.bar {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  gap: 1px;
+  container-type: inline-size;
+}
+.bar button {
+  width: 30px;
+  height: 31px;
+  border-radius: 9px;
+  box-shadow: none;
+  background: transparent;
+}
+.bar .go:not(:disabled) { background: var(--accent-soft); color: var(--accent-text); }
+.bar .go:not(:disabled):hover { background: var(--action-bg); color: var(--action-ink); }
+.field {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 8px;
+  margin-right: 5px;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: 11px;
+  background-color: #ffffff0b;
+  color: var(--label-2);
+  box-shadow: inset 0 0 0 1px #ffffff20;
+}
+.field:focus-within {
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--accent-text) 68%, #ffffff12);
+  background-color: color-mix(in oklab, var(--accent-base) 7%, #1b1b22);
+  color: var(--accent-text);
+}
+.field svg { flex: 0 0 auto; }
+.field input {
+  min-width: 0;
+  width: 100%;
+  flex: 1;
+  padding: 0;
+  color: var(--label);
+  border: none;
+  background: transparent;
+  font: 510 13px/18px var(--font);
+  outline: none;
+  user-select: text;
+}
+.field input::placeholder { color: var(--label-2); opacity: .92; }
+.field input::selection { color: white; }
+.counter {
+  flex: none;
+  font: 545 11px/15px var(--font);
+  font-variant-numeric: tabular-nums;
+  color: var(--label-2);
+  white-space: nowrap;
+}
+.field[data-missing] .counter { color: #edc3b4; }
+.sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@container (max-width: 310px) {
+  .field { padding: 0 7px; gap: 5px; margin-right: 2px; }
+  .field svg { display: none; }
+  .bar button { width: 27px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .field { animation: unfurl .18s var(--ease-out) both; }
+}
+@keyframes unfurl {
+  from { opacity: .55; transform: translateX(4px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@media (forced-colors: active) {
+  .field { outline: 1px solid CanvasText; outline-offset: -1px; }
+  .field:focus-within, .trigger:focus-visible, .bar button:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .field[data-missing] .counter { text-decoration: underline; }
+  .bar button:disabled { color: GrayText; opacity: 1; }
+}

@@ -32,7 +32,6 @@ export function Artist({ id, name }: { id?: string; name: string }) {
     <>
       <PageHeader
         title={name}
-        subtitle="Исполнитель"
         actions={
           <>
             <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false })}>
@@ -55,7 +54,7 @@ export function Artist({ id, name }: { id?: string; name: string }) {
       )}
       <Section title="Популярные треки">
         {loading && <TrackListSkeleton />}
-        {!loading && bySearch.isError && <EmptyState title="Треки не загрузились" text={describeError(bySearch.error)} />}
+        {!loading && bySearch.isError && <EmptyState title="Треки не загрузились" text={describeError(bySearch.error)} action={<Button onClick={() => void bySearch.refetch()}>Повторить</Button>} />}
         {!loading && tracks.length === 0 && !bySearch.isError && (
           <EmptyState icon={<Mic2 size={26} />} title="Треков не нашлось" text="VK не вернул треки этого исполнителя." />
         )}

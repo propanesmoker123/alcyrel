@@ -16,11 +16,30 @@ const isTyping = (t: EventTarget | null) => {
   return Boolean(el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'))
 }
 
+const isNowPlayingEl = (el: Element | null) =>
+  Boolean(el && typeof (el as Element).hasAttribute === 'function' && el.hasAttribute('data-now-playing'))
+
+const hasObstructingModal = () => {
+  if (typeof document === 'undefined') return false
+  if (typeof document.querySelectorAll === 'function') {
+    return Array.from(document.querySelectorAll('[aria-modal="true"]')).some(
+      (el) => !isNowPlayingEl(el) && !(el instanceof HTMLElement && el.inert),
+    )
+  }
+  const found = document.querySelector?.('[aria-modal="true"]') ?? null
+  return Boolean(found && !isNowPlayingEl(found))
+}
+
+const insideObstructingDialog = (el: Element | null) => {
+  const dlg = el?.closest('[role="dialog"], [aria-modal="true"]') ?? null
+  return Boolean(dlg && !isNowPlayingEl(dlg))
+}
+
 /** True when focus sits on an interactive widget (button, switch, tab, slider) or inside an open modal/menu. */
 export const shouldIgnorePlaybackShortcut = (t: EventTarget | null) => {
   const el = t instanceof Element ? t : t instanceof Node ? t.parentElement : null
   if (!el) return false
-  if (el.closest('[role="dialog"], [aria-modal="true"], [role="menu"], [role="listbox"]')) return true
+  if (insideObstructingDialog(el) || el.closest('[role="menu"], [role="listbox"]')) return true
   return Boolean(
     el.closest(
       'button, a[href], summary, [role="button"], [role="switch"], [role="tab"], [role="checkbox"], [role="radio"], [role="slider"], [role="menuitem"]',
@@ -37,15 +56,16 @@ export function handleShortcutKeydown(e: KeyboardEvent): void {
     return
   }
   const ctrl = e.ctrlKey || e.metaKey
+  const hasOpenModal = hasObstructingModal()
   if (ctrl && !e.altKey && e.code === 'KeyF') {
-    if (useSheet.getState().sheet) return
+    if (useSheet.getState().sheet || hasOpenModal) return
     e.preventDefault()
     if (useUi.getState().nowPlaying) useUi.getState().closeNowPlaying?.()
     document.getElementById('global-search')?.focus()
     return
   }
   if (ctrl && e.code === 'Comma') {
-    if (useSheet.getState().sheet) return
+    if (useSheet.getState().sheet || hasOpenModal) return
     e.preventDefault()
     if (useUi.getState().nowPlaying) useUi.getState().closeNowPlaying?.()
     useRouter.getState().push({ name: 'settings' })
@@ -53,7 +73,7 @@ export function handleShortcutKeydown(e: KeyboardEvent): void {
   }
   if (isTyping(e.target)) return
   const targetEl = e.target instanceof Element ? e.target : null
-  const inModal = Boolean(targetEl?.closest('[role="dialog"], [aria-modal="true"]'))
+  const inModal = hasOpenModal || insideObstructingDialog(targetEl)
   if (inModal) return
   if (e.altKey && e.key === 'ArrowLeft') return useRouter.getState().back()
   if (e.altKey && e.key === 'ArrowRight') return useRouter.getState().forward()
@@ -101,6 +121,11 @@ export function handleShortcutKeydown(e: KeyboardEvent): void {
 
 /** In-window keyboard shortcuts (global ones are registered separately). */
 export function installShortcuts() {
+  // Mouse clicks leave Space available for pause. Keyboard activation keeps focus.
+  window.addEventListener('click', (e) => {
+    const target = e.target instanceof Element ? e.target.closest('[data-transport] button') : null
+    if (e.detail > 0 && target instanceof HTMLElement && document.activeElement === target) target.blur()
+  })
   window.addEventListener('keydown', handleShortcutKeydown)
   window.addEventListener('mouseup', (e) => {
     if (e.button === 3) useRouter.getState().back()

@@ -196,6 +196,14 @@ describe('normalizeFriend / normalizeUser', () => {
 })
 
 describe('normalizeLyrics', () => {
+  test('keeps plain text when timestamps contain only placeholders', () => {
+    const result = normalizeLyrics({ lyrics: {
+      timestamps: [{ line: '♪', begin: 0 }, { line: '', begin: 2000 }],
+      text: ['First verse', 'Second verse'],
+    } })
+    expect(result).toMatchObject({ synced: false, lines: [{ text: 'First verse' }, { text: 'Second verse' }] })
+  })
+
   test('preserves valid end timestamps, skips interludes and decodes entities', () => {
     const res = normalizeLyrics({
       credits: 'Label &amp; Co',

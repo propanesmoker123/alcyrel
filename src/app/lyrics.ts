@@ -1,7 +1,8 @@
 import { getSessionPhases } from '../lib/sessionPhases'
 import { invoke, isTauri } from '../lib/tauri'
-import { readCachedLyrics, writeCachedLyrics } from '../lyrics/cache'
-import { lyricsMatch, searchQueriesFor } from '../lyrics/match'
+import { readCachedLyrics, recordingKey, writeCachedLyrics } from '../lyrics/cache'
+import { lyricsMatch, lyricsMatchScore, searchQueriesFor } from '../lyrics/match'
+import { checkedLyrics, sameVerses } from '../lyrics/quality'
 import {
   geniusLyrics,
   kugouLyrics,
@@ -96,7 +97,7 @@ async function vkFallbackLyrics(t: Track, health: ProviderHealth): Promise<Lyric
       .sort((a, b) => {
         const scoreA = (a.ownerId < 0 ? 2 : 0) + (a.album ? 1 : 0)
         const scoreB = (b.ownerId < 0 ? 2 : 0) + (b.album ? 1 : 0)
-        return scoreB - scoreA
+        return lyricsMatchScore(t, b) - lyricsMatchScore(t, a) || scoreB - scoreA
       })
       .slice(0, 3)
 
@@ -109,7 +110,7 @@ async function vkFallbackLyrics(t: Track, health: ProviderHealth): Promise<Lyric
         source: res.source ?? 'vk',
         credits: res.credits?.trim() || 'Текст: ВКонтакте',
       }
-      fallback = preferBetter(fallback, normalized)
+      fallback = preferBetter(fallback, checkedLyrics(normalized, t.duration))
       if (fallback?.synced && fallback.lines.length) return fallback
     }
   }
@@ -126,7 +127,9 @@ async function spotifyFallbackLyrics(t: Track, health: ProviderHealth): Promise<
 
   for (const query of queries) {
     const found = await trackCall(sp.search(query), health)
-    const hits = (found?.tracks ?? []).filter((c) => c.spotifyId && !seen.has(c.spotifyId) && lyricsMatch(t, c)).slice(0, 2)
+    const hits = (found?.tracks ?? [])
+      .filter((c) => c.spotifyId && !seen.has(c.spotifyId) && lyricsMatch(t, c))
+      .sort((a, b) => lyricsMatchScore(t, b) - lyricsMatchScore(t, a)).slice(0, 2)
     for (const hit of hits) {
       if (!hit.spotifyId) continue
       seen.add(hit.spotifyId)
@@ -136,14 +139,18 @@ async function spotifyFallbackLyrics(t: Track, health: ProviderHealth): Promise<
         ...res,
         source: res.source ?? 'spotify',
       }
-      fallback = preferBetter(fallback, normalized)
+      fallback = preferBetter(fallback, checkedLyrics(normalized, t.duration))
       if (fallback?.synced && fallback.lines.length) return fallback
     }
   }
   return fallback
 }
 
-const inflight = new Map<string, Promise<Lyrics | null>>()
+const inflight = new Map<string, { recording: string; task: Promise<Lyrics | null> }>()
+const lookupProblems = new Map<string, 'unavailable' | 'partial'>()
+export function lyricsProblem(key: string) {
+  return lookupProblems.get(key)
+}
 
 /** Warm lyrics for `t` in the background (idempotent and deduplicated per track key). */
 export function prefetchLyrics(t: Track | null | undefined): Promise<Lyrics | null> {
@@ -152,17 +159,34 @@ export function prefetchLyrics(t: Track | null | undefined): Promise<Lyrics | nu
 }
 
 export async function findLyrics(t: Track, opts?: { force?: boolean }): Promise<Lyrics | null> {
-  if (!opts?.force) {
-    const cached = readCachedLyrics(t.key)
-    if (cached !== undefined) return cached
-    const pending = inflight.get(t.key)
-    if (pending) return pending
-  }
+  const recording = recordingKey(t)
+  const pending = inflight.get(t.key)
+  if (pending?.recording === recording) return pending.task
+  const cached = readCachedLyrics(t.key, t)
+  const trusted = checkedLyrics(cached, t.duration)
+  if (!opts?.force && cached !== undefined && (trusted || cached === null)) return trusted
 
-  const task = resolveLyrics(t).finally(() => {
-    if (inflight.get(t.key) === task) inflight.delete(t.key)
+  const health: ProviderHealth = { cleanResponses: 0, transportErrors: 0 }
+  const task = resolveLyrics(t, health).then(result => {
+    if (inflight.get(t.key)?.task !== task) return result
+    lookupProblems.delete(t.key)
+    if (!result && health.transportErrors) {
+      lookupProblems.set(t.key, health.cleanResponses ? 'partial' : 'unavailable')
+      if (lookupProblems.size > 64) lookupProblems.delete(lookupProblems.keys().next().value!)
+    }
+    // A refresh may time out, return only a negative response, or lose word sync.
+    // Keep the last verified version rather than replacing it with a failed lookup.
+    const next = trusted && (!result || lyricsRank(trusted) > lyricsRank(result)) ? trusted : result
+    if (next && next !== trusted) {
+      writeCachedLyrics(t.key, next, t)
+    } else if (!next && health.cleanResponses > 0 && !health.transportErrors) {
+      writeCachedLyrics(t.key, null, t)
+    }
+    return next
+  }).finally(() => {
+    if (inflight.get(t.key)?.task === task) inflight.delete(t.key)
   })
-  if (!opts?.force) inflight.set(t.key, task)
+  inflight.set(t.key, { recording, task })
   return task
 }
 
@@ -178,25 +202,23 @@ export function normalizeTrackForSongLyrics(t: Track): Track {
   return { ...t, artist: cleanedArtist, title: cleanedTitle }
 }
 
-async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
+async function resolveLyrics(rawTrack: Track, health: ProviderHealth): Promise<Lyrics | null> {
   const t = normalizeTrackForSongLyrics(rawTrack)
   let best: Lyrics | null = null
   let instrumentalHint: Lyrics | null = null
-  const health: ProviderHealth = { cleanResponses: 0, transportErrors: 0 }
   const fetcher = makeTrackedFetcher(health)
 
   if (t.service === 'spotify' && t.spotifyId && canUseSpotifyNativeLyrics()) {
-    const native = await trackCall(sp.getSpotifyLyrics(t.spotifyId, t.cover?.l ?? t.cover?.m ?? t.cover?.s), health)
+    const native = checkedLyrics(await trackCall(sp.getSpotifyLyrics(t.spotifyId, t.cover?.l ?? t.cover?.m ?? t.cover?.s), health), t.duration)
     if (native) {
       best = preferBetter(best, { ...native, source: native.source ?? 'spotify' })
       if (best?.synced && best.lines.length && lyricsRank(best) >= 3) {
-        writeCachedLyrics(t.key, best)
         return best
       }
     }
   } else if ((!t.service || t.service === 'vk') && canUseVkLyrics()) {
     if (t.hasLyrics) {
-      const native = await trackCall(vk.getLyrics(t), health)
+      const native = checkedLyrics(await trackCall(vk.getLyrics(t), health), t.duration)
       if (native) {
         best = preferBetter(best, {
           ...native,
@@ -204,7 +226,6 @@ async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
           credits: native.credits?.trim() || 'Текст: ВКонтакте',
         })
         if (best?.synced && best.lines.length && lyricsRank(best) >= 3) {
-          writeCachedLyrics(t.key, best)
           return best
         }
       }
@@ -214,10 +235,10 @@ async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
       const relOwner = Number(parts[0])
       const relId = Number(parts[1])
       if (Number.isFinite(relOwner) && Number.isFinite(relId) && `${relOwner}_${relId}` !== t.key) {
-        const relNative = await trackCall(
+        const relNative = checkedLyrics(await trackCall(
           vk.getLyrics({ ...t, ownerId: relOwner, id: relId, key: `${relOwner}_${relId}`, accessKey: parts[2] || t.accessKey }),
           health,
-        )
+        ), t.duration)
         if (relNative) {
           best = preferBetter(best, {
             ...relNative,
@@ -225,7 +246,6 @@ async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
             credits: relNative.credits?.trim() || 'Текст: ВКонтакте',
           })
           if (best?.synced && best.lines.length && lyricsRank(best) >= 3) {
-            writeCachedLyrics(t.key, best)
             return best
           }
         }
@@ -242,18 +262,19 @@ async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
       wordTasks.push(spotifyFallbackLyrics(t, health).catch(() => null))
     }
     const upgraded = await Promise.all(wordTasks)
-    for (const r of upgraded) {
-      if (r && lyricsRank(r) >= 3) {
+    for (const raw of upgraded) {
+      const r = checkedLyrics(raw, t.duration)
+      if (r && lyricsRank(r) >= 3 && best && sameVerses(best, r)) {
         best = preferBetter(best, r)
       }
     }
     if (best?.lines.length) {
-      writeCachedLyrics(t.key, best)
       return best
     }
   }
 
   if (!best?.synced) {
+    const transcript = best && best.lines.length >= 3 ? best : null
     const syncedTasks: Promise<Lyrics | null>[] = [
       lrclibLyrics(t, fetcher).catch(() => null),
       kugouLyrics(t, fetcher).catch(() => null),
@@ -266,8 +287,9 @@ async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
     }
 
     const results = await Promise.all(syncedTasks)
-    for (const r of results) {
-      if (!r) continue
+    for (const raw of results) {
+      const r = checkedLyrics(raw, t.duration)
+      if (!r || (transcript && !sameVerses(transcript, r))) continue
       if (r.instrumental && !r.lines.length) {
         instrumentalHint ??= r
         continue
@@ -276,7 +298,6 @@ async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
     }
 
     if (best?.synced && best.lines.length) {
-      writeCachedLyrics(t.key, best)
       return best
     }
   }
@@ -288,14 +309,9 @@ async function resolveLyrics(rawTrack: Track): Promise<Lyrics | null> {
     ]
     const fallbacks = await Promise.all(fallbackTasks)
     for (const r of fallbacks) {
-      best = preferBetter(best, r)
+      best = preferBetter(best, checkedLyrics(r, t.duration))
     }
   }
 
-  const finalResult = best ?? instrumentalHint
-  // Never poison the 24h negative cache when every attempted provider failed with a transport error (e.g. offline).
-  if (finalResult !== null || health.cleanResponses > 0 || health.transportErrors === 0) {
-    writeCachedLyrics(t.key, finalResult)
-  }
-  return finalResult
+  return best ?? instrumentalHint
 }

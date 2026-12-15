@@ -20,25 +20,24 @@ pub fn is_google_login(url: &Url) -> bool {
 /// (email/password/challenges, Apple Sign-In, and Facebook Login). Google is handled separately
 /// because Google blocks embedded WebView2 sessions (`disallowed_useragent`).
 pub fn player_login_allowed_navigation(url: &Url) -> bool {
-    clean_https_origin(url)
-        && matches!(
-            url.host_str(),
-            Some(
-                "open.spotify.com"
-                    | "accounts.spotify.com"
-                    | "www.spotify.com"
-                    | "challenge.spotify.com"
-                    | "login.spotify.com"
-                    | "login5.spotify.com"
-                    | "appleid.apple.com"
-                    | "idmsa.apple.com"
-                    | "appleid.cdn-apple.com"
-                    | "facebook.com"
-                    | "www.facebook.com"
-                    | "m.facebook.com"
-                    | "web.facebook.com"
-                    | "mbasic.facebook.com"
-            )
+    if !clean_https_origin(url) {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    host == "spotify.com"
+        || host.ends_with(".spotify.com")
+        || matches!(
+            host,
+            "appleid.apple.com"
+                | "idmsa.apple.com"
+                | "appleid.cdn-apple.com"
+                | "facebook.com"
+                | "www.facebook.com"
+                | "m.facebook.com"
+                | "web.facebook.com"
+                | "mbasic.facebook.com"
         )
 }
 
@@ -70,12 +69,6 @@ pub fn target_url(page: &str, value: Option<&str>) -> Result<Url, String> {
         _ => return Err("Неизвестный раздел Spotify".into()),
     }
     Ok(url)
-}
-
-pub fn valid_bounds(x: f64, y: f64, width: f64, height: f64, outer_width: f64, outer_height: f64) -> bool {
-    [x,y,width,height,outer_width,outer_height].iter().all(|v| v.is_finite())
-        && x >= 0.0 && y >= 0.0 && width >= 100.0 && height >= 100.0
-        && x + width <= outer_width + 1.0 && y + height <= outer_height + 1.0
 }
 
 /// Buttons take no value; seek is seconds into a track (under a day), volume is 0..1.
@@ -187,6 +180,7 @@ mod tests {
             "https://open.spotify.com/",
             "https://accounts.spotify.com/login",
             "https://challenge.spotify.com/c/123",
+            "https://auth.spotify.com/login",
             "https://appleid.apple.com/auth/authorize",
             "https://idmsa.apple.com/appleauth/auth/signin",
             "https://www.facebook.com/v20.0/dialog/oauth",
@@ -213,6 +207,8 @@ mod tests {
             "https://accounts.google.com:8443/",
             "http://appleid.apple.com/auth/authorize",
             "https://www.facebook.com.evil.test/",
+            "https://evilspotify.com/",
+            "https://spotify.com.evil.test/",
             "https://evil.test/",
         ] {
             let parsed = Url::parse(url).unwrap();
@@ -232,13 +228,6 @@ mod tests {
         assert!(target_url("search", Some(&"x".repeat(501))).is_err());
         assert!(target_url("arbitrary", None).is_err());
         assert!(target_url("login", None).is_err());
-    }
-    #[test]
-    fn child_bounds_are_finite_and_inside_the_main_window() {
-        assert!(valid_bounds(10.0, 30.0, 900.0, 500.0, 1240.0, 800.0));
-        for (x,y,w,h) in [(f64::NAN,0.0,900.0,500.0),(-1.0,0.0,900.0,500.0),(0.0,0.0,0.0,500.0),(10.0,30.0,1500.0,500.0),(0.0,0.0,900.0,f64::INFINITY)] {
-            assert!(!valid_bounds(x,y,w,h,1240.0,800.0));
-        }
     }
     #[test]
     fn controls_are_a_fixed_list_with_bounded_values() {

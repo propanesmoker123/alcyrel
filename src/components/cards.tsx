@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Headphones, Plus } from 'lucide-react'
+import { useStill } from '../lib/useStill'
+import { ChevronRight, Disc3, Headphones, Plus } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { showMenu } from '../app/menu'
 import { useRouter } from '../app/router'
@@ -8,8 +9,8 @@ import { useUi } from '../app/ui'
 import { isAlgorithmicVkPlaylist, needsDerivedPlaylistCovers, pickRealTrackCovers } from '../lib/covers'
 import { formatPlays, formatPlaysShort, formatTime, pluralRu } from '../lib/format'
 import { useWindowVisibility } from '../lib/windowVisibility'
-import { upcoming } from '../player/queue'
-import { usePlayer } from '../player/store'
+import { next as nextTrack, type QueueState } from '../player/queue'
+import { playScFeature, usePlayer, type ScFeature } from '../player/store'
 import * as sc from '../sc/api'
 import { describeScError } from '../sc/errors'
 import * as spotify from '../spotify/api'
@@ -19,7 +20,7 @@ import { describeError } from '../vk/errors'
 import type { Playlist, RecommendedPlaylist, Track } from '../vk/models'
 import { toast } from '../app/toast'
 import { Artwork } from './Artwork'
-import { EqualizerBars, Spinner } from './controls'
+import { EqualizerBars, IconButton, Spinner } from './controls'
 import { EdgeArrows, useHorizontalScroll } from './HScroll'
 import { IconForward, IconMore, IconPause, IconPlay } from './Icons'
 import s from './cards.module.css'
@@ -43,7 +44,6 @@ export function Section({
     <section className={s.section}>
       <div className={s.sectionHead}>
         <div className={s.sectionHeadText}>
-          {subtitle && <div className={s.sectionSubtitle}>{subtitle}</div>}
           <h2 className={s.sectionTitle}>
             {onOpen ? (
               <button type="button" className={s.sectionLink} onClick={onOpen} title="Показать все">
@@ -54,6 +54,7 @@ export function Section({
               title
             )}
           </h2>
+          {subtitle && <div className={s.sectionSubtitle}>{subtitle}</div>}
         </div>
         {action && (
           <button type="button" className={s.sectionAction} onClick={action.onClick}>
@@ -68,12 +69,12 @@ export function Section({
 
 export function Carousel({ children, card = 176 }: { children: ReactNode; card?: number }) {
   const ref = useRef<HTMLDivElement>(null)
-  const scroll = useHorizontalScroll(ref)
+  const scroll = useHorizontalScroll(ref, card)
   const { refresh } = scroll
   useEffect(refresh, [children, refresh])
   return (
     <div className={s.carousel} style={{ ['--card' as string]: `${card}px` } as CSSProperties}>
-      <div ref={ref} className={s.track}>
+      <div ref={ref} className={s.track} data-fluid>
         {children}
       </div>
       <EdgeArrows scroll={scroll} />
@@ -183,9 +184,12 @@ export function PlaylistCard({ playlist: p, note }: { playlist: Playlist; note?:
       <div
         className={s.cover}
         role="link"
+        aria-label={`Открыть «${p.title}»`}
         tabIndex={0}
         onClick={open}
-        onKeyDown={(e) => e.key === 'Enter' && open()}
+        onKeyDown={(e) => {
+          if (e.target === e.currentTarget && e.key === 'Enter') open()
+        }}
         onContextMenu={(e) => {
           e.preventDefault()
           showMenu(e, playlistMenuItems(p, undefined))
@@ -196,6 +200,7 @@ export function PlaylistCard({ playlist: p, note }: { playlist: Playlist; note?:
           <button
             type="button"
             className={s.coverBtn}
+            disabled={busy}
             aria-label={`Играть «${p.title}»`}
             onClick={async (e) => {
               e.stopPropagation()
@@ -279,9 +284,12 @@ export function RecommendedCard({ item }: { item: RecommendedPlaylist }) {
       <div
         className={s.recHead}
         role="link"
+        aria-label={`Открыть «${p.title}»`}
         tabIndex={0}
         onClick={open}
-        onKeyDown={(e) => e.key === 'Enter' && open()}
+        onKeyDown={(e) => {
+          if (e.target === e.currentTarget && e.key === 'Enter') open()
+        }}
         onContextMenu={(e) => {
           e.preventDefault()
           showMenu(e, playlistMenuItems(resolved, undefined))
@@ -296,6 +304,7 @@ export function RecommendedCard({ item }: { item: RecommendedPlaylist }) {
           <button
             type="button"
             className={`${s.coverBtn} ${s.recPlay}`}
+            disabled={busy}
             aria-label={`Играть «${p.title}»`}
             onClick={async (e) => {
               e.stopPropagation()
@@ -344,7 +353,12 @@ export function RecommendedCard({ item }: { item: RecommendedPlaylist }) {
               aria-disabled={!t.playable || undefined}
               data-current={current || undefined}
               onClick={() => play(i)}
-              onKeyDown={(e) => e.key === 'Enter' && play(i)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  play(i)
+                }
+              }}
               onContextMenu={(e) => openTrackMenu(e, t, { list: tracks, index: i })}
             >
               <div className={s.recArt}>
@@ -386,8 +400,8 @@ export function PlaylistGrid({ children }: { children: ReactNode }) {
 
 export function EmptyState({ icon, title, text, action }: { icon?: ReactNode; title: string; text?: string; action?: ReactNode }) {
   return (
-    <div className={s.state}>
-      {icon && <div className={s.stateIcon}>{icon}</div>}
+    <div className={s.state} role="status">
+      <div className={s.stateIcon} aria-hidden="true">{icon ?? <Disc3 size={26} />}</div>
       <h3 className={s.stateTitle}>{title}</h3>
       {text && <p className={s.stateText}>{text}</p>}
       {action}
@@ -397,7 +411,7 @@ export function EmptyState({ icon, title, text, action }: { icon?: ReactNode; ti
 
 export function TrackListSkeleton({ rows = 8 }: { rows?: number }) {
   return (
-    <div aria-busy="true" aria-label="Загрузка">
+    <div role="status" aria-busy="true" aria-label="Загружаем треки">
       {Array.from({ length: rows }, (_, i) => (
         <div key={i} className={s.skRow} style={{ opacity: 1 - i * 0.09 }}>
           <span className={s.skeleton} style={{ width: 16, height: 12, justifySelf: 'center' }} />
@@ -415,7 +429,7 @@ export function TrackListSkeleton({ rows = 8 }: { rows?: number }) {
 
 export function CardsSkeleton({ count = 6 }: { count?: number }) {
   return (
-    <div className={s.track} style={{ ['--card' as string]: '176px', overflow: 'hidden' } as CSSProperties} aria-busy="true">
+    <div className={s.track} style={{ ['--card' as string]: '176px', overflow: 'hidden' } as CSSProperties} role="status" aria-label="Загружаем подборки" aria-busy="true">
       {Array.from({ length: count }, (_, i) => (
         <div key={i} style={{ display: 'grid', gap: 8 }}>
           <span className={s.skeleton} style={{ aspectRatio: '1', borderRadius: 12 }} />
@@ -427,12 +441,42 @@ export function CardsSkeleton({ count = 6 }: { count?: number }) {
   )
 }
 
+// The two contour fans share two narrow crossing points, like an oscillating string.
+// Shapes stay fixed: only whole SVG layers move, never the artwork or the player clock.
+const mixContours = (
+  <div className={s.mixContours} aria-hidden="true">
+    {[0, 1].map((band) => (
+      <svg key={band} viewBox="0 -12 800 234" preserveAspectRatio="none">
+        {Array.from({ length: 14 }, (_, i) => {
+          const u = i / 13
+          const d = band
+            ? `M-60,93 C78,189 132,${49 + 65*u} 229,102
+                C289,${122 - 49*u} 333,${230 - 87*u} 412,116
+                S518,${-23 + 92*u} 634,104 S766,${192 - 63*u} 860,87`
+            : `M-60,124 C63,${155 - 74*u} 114,${35 + 84*u} 219,101
+                C325,${180 - 50*u} 337,${-92 + 211*u} 436,${79 + 27*u}
+                S536,${234 - 128*u} 645,106 S795,${-14 + 108*u} 860,118`
+          return <path key={i} d={d} opacity={.25 + .48*(1-u)} strokeWidth={i === 0 ? 1.75 : .88} />
+        })}
+      </svg>
+    ))}
+  </div>
+)
+
+/** Visit upcoming tracks first, then previous artwork, without copying a long queue into the hero. */
+function* mixCoverCandidates(q: QueueState<Track>) {
+  for (let i = q.pos + 1; i < q.order.length; i++) yield q.items[q.order[i]]
+  for (let i = 0; i <= q.pos && i < q.order.length; i++) yield q.items[q.order[i]]
+}
+
 export function MixHero({
   title,
   covers = [],
+  feature,
 }: {
   title: string
   covers?: string[]
+  feature?: ScFeature & { playlist?: Playlist; subtitle?: string }
 }) {
   const source = usePlayer((p) => p.source)
   const isPlaying = usePlayer((p) => p.isPlaying)
@@ -441,13 +485,28 @@ export function MixHero({
   const [busy, setBusy] = useState(false)
   const visible = useWindowVisibility((x) => x.visible)
   const nowPlaying = useUi((u) => u.nowPlaying)
-  const playingMix = source?.kind === 'mix' && (source.service ?? 'vk') === 'vk'
-  const live = playingMix && current ? current : null
+  const still = useStill()
+  const loading = usePlayer((p) => p.isLoading)
+  const playingMix = feature
+    ? source?.kind === 'list' && source.service === 'sc' && source.featureId === feature.id
+    : source?.kind === 'mix' && (source.service ?? 'vk') === 'vk'
+  const live = playingMix ? current : null
+  const buffering = !!live && loading
+  const running = !!live && (isPlaying || buffering)
+  const freeze = still || !visible || nowPlaying || (!!live && !running)
+  const atEnd = !!live && !!feature && !!queue && !nextTrack(queue, t => t.playable, true)
+  const playlist = feature?.playlist
+  const open = playlist ? () => useRouter.getState().push({
+    name: 'sc-playlist', id: playlist.id, urn: playlist.urn, title: playlist.title,
+  }) : undefined
+  const subtitle = live ? `${live.artist} · ${live.title}` : feature?.subtitle ?? feature?.label
   // Front card first: only real track covers from what plays now / comes next, topped up from the catalog.
   const stack: string[] = []
   if (live) {
-    const fromQueue = pickRealTrackCovers([live, ...(queue ? upcoming(queue) : []), ...(queue ? queue.items : [])], 3)
-    for (const c of fromQueue) if (!stack.includes(c)) stack.push(c)
+    // A current track without album metadata must still precede future, verified album covers.
+    stack.push(...pickRealTrackCovers([live], 1))
+    const fromQueue = queue ? pickRealTrackCovers(mixCoverCandidates(queue), 3) : []
+    for (const c of fromQueue) if (stack.length < 3 && !stack.includes(c)) stack.push(c)
   }
   for (const c of covers) {
     if (stack.length >= 3) break
@@ -458,16 +517,21 @@ export function MixHero({
     <section
       className={s.mix}
       aria-label={title.replace(/^Слушать\s+/i, '')}
-      data-live={(playingMix && isPlaying) || undefined}
-      data-paused={!visible || nowPlaying || undefined}
+      data-service={feature ? 'sc' : 'vk'}
+      data-live={(running && !buffering) || undefined}
+      data-paused={freeze || undefined}
+      onContextMenu={playlist ? (e) => {
+        e.preventDefault()
+        showMenu(e, playlistMenuItems(playlist, undefined))
+      } : undefined}
       data-aura={aura.kind}
       style={
         aura.kind === 'colors'
           ? ({
-              ['--aura-1' as string]: aura.colors[0],
-              ['--aura-2' as string]: aura.colors[1],
-              ['--aura-3' as string]: aura.colors[2],
-              ['--aura-4' as string]: aura.colors[3],
+              ['--c1' as string]: aura.colors[0],
+              ['--c2' as string]: aura.colors[1],
+              ['--c3' as string]: aura.colors[2],
+              ['--c4' as string]: aura.colors[3],
             } as CSSProperties)
           : undefined
       }
@@ -477,47 +541,63 @@ export function MixHero({
         <i />
         <i />
       </div>
+      {mixContours}
       <div className={s.mixBody}>
         <h2 className={s.mixTitle}>{title.replace(/^Слушать\s+/i, '')}</h2>
+        {(live || open) && <div className={s.mixContext}>
+          {buffering ? <Spinner size={15} /> : running ? <EqualizerBars playing={!freeze} height={15} color="currentColor" /> : null}
+          {open && !live ? (
+            <button type="button" className={s.mixLink} title={feature?.label} onClick={open}>
+              <span className="truncate">{subtitle}</span><ChevronRight size={14} />
+            </button>
+          ) : <span className="truncate" title={subtitle}>{subtitle}</span>}
+        </div>}
         <div className={s.mixActions}>
           <button
             type="button"
             className={s.mixPlay}
+            aria-busy={busy || buffering || undefined}
+            disabled={busy}
+            title={buffering ? 'Пауза во время загрузки' : undefined}
             onClick={async () => {
-              if (playingMix) {
+              if (live) {
                 usePlayer.getState().toggle()
                 return
               }
               if (busy) return
               setBusy(true)
               try {
-                await usePlayer.getState().playMix()
+                if (feature) await playScFeature(feature)
+                else await usePlayer.getState().playMix()
               } finally {
                 setBusy(false)
               }
             }}
           >
-            {busy ? <Spinner size={18} /> : playingMix && isPlaying ? <IconPause size={18} /> : <IconPlay size={18} />}
-            {playingMix && isPlaying ? 'Пауза' : playingMix ? 'Продолжить' : 'Слушать'}
+            {busy ? <Spinner size={18} /> : running ? <IconPause size={18} /> : <IconPlay size={18} />}
+            {busy ? 'Загрузка…' : running ? 'Пауза' : live ? 'Продолжить' : 'Слушать'}
           </button>
-          {playingMix && (
-            <button type="button" className={s.mixNext} onClick={() => usePlayer.getState().next(true)}>
-              <IconForward size={16} /> Дальше
+          {live && (
+            <button type="button" className={s.mixNext} aria-label="Дальше" disabled={atEnd}
+              title={atEnd ? 'Конец подборки' : 'Дальше'} onClick={() => usePlayer.getState().next(true)}>
+              <IconForward size={16} /><span>Дальше</span>
             </button>
+          )}
+          {playlist && (
+            <IconButton className={s.mixMore} size={40} label="Ещё" onClick={(e) => showMenu(e, playlistMenuItems(playlist, undefined))}>
+              <IconMore size={19} />
+            </IconButton>
           )}
         </div>
       </div>
-      <div className={s.mixStack} aria-hidden="true">
+      <div className={s.mixStack}>
+        <div className={s.mixVinyl} />
         {[2, 1, 0].filter((i) => !!stack[i]).map((i) => (
           <div key={i} className={s.mixCover} data-i={i}>
-            <Artwork src={stack[i]} size="100%" radius={14} seed={`mix-${i}`} style={{ aspectRatio: '1', height: 'auto' }} />
-            {i === 0 && playingMix && isPlaying && (
-              <span className={s.mixEq}>
-                <EqualizerBars playing height={14} color="#fff" />
-              </span>
-            )}
+            <Artwork src={stack[i]} crossfade={!still} size="100%" radius={14} seed={i === 0 ? live?.key ?? feature?.label ?? stack[i] : stack[i]} style={{ aspectRatio: '1', height: 'auto' }} />
           </div>
         ))}
+        {playlist && <button type="button" className={s.mixOpen} aria-label={`Открыть «${playlist.title}»`} title={playlist.title} onClick={open} />}
       </div>
     </section>
   )

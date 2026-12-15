@@ -9,6 +9,7 @@ import {
   findInterludeGaps,
   lineSeekSeconds,
   sampleInterludeProgress,
+  wordProgressAt,
 } from './timing'
 
 describe('lyrics timing', () => {
@@ -59,6 +60,12 @@ describe('lyrics timing', () => {
     expect(findActiveLineIndex(lines, 2500)).toBe(1)
     expect(findActiveLineIndex(lines, 99999)).toBe(2)
     expect(findActiveLineIndex([{ text: 'Plain' }], 1000)).toBe(-1)
+  })
+
+  test('single-word lookup is stateless for backwards seeks and invalid timing', () => {
+    const word = { text: 'миг', begin: 1500, end: 2100 }
+    expect([2100, 1800, 1500, 1000].map(ms => wordProgressAt(word, ms))).toEqual([1, 0.5, 0, 0])
+    expect(wordProgressAt({ ...word, end: 1000 }, 2200)).toBe(0)
   })
 
   test('computes per-word progress in [0, 1]', () => {
@@ -146,6 +153,10 @@ describe('lyrics timing', () => {
     expect(midCountdown!.dots[0]).toBe(1)
     expect(midCountdown!.dots[1]).toBeGreaterThan(0.4)
     expect(midCountdown!.dots[2]).toBeLessThan(0.5)
+
+    // No one-frame reactivation of the previous line before the next lyric arrives.
+    expect(sampleInterludeProgress(gaps, 16999)?.active.afterLine).toBe(1)
+    expect(sampleInterludeProgress(gaps, 17000)).toBeNull()
 
     const almostIn = sampleInterludeProgress(gaps, 6100)
     expect(almostIn!.dots[0]).toBe(1)

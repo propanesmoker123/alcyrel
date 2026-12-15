@@ -1,4 +1,14 @@
-import type { Lyrics } from '../vk/models'
+import type { Lyrics, Track } from '../vk/models'
+
+// A service may keep its opaque track ID after a metadata correction. Bind both caches
+// to the recording without serializing the track object or any playback URL.
+export function recordingKey(track: Track) {
+  return JSON.stringify([track.service ?? 'vk', track.artist, track.title, track.subtitle ?? '',
+    Math.round(track.duration || 0), Boolean(track.hasLyrics)])
+}
+export function lyricsQueryKey(track?: Track | null) {
+  return ['lyrics', track?.key, track && recordingKey(track)] as const
+}
 
 const STORAGE_KEY = 'nocturne:lyrics:v4'
 const HIT_TTL_MS = 30 * 24 * 60 * 60 * 1000
@@ -9,6 +19,7 @@ const FLUSH_DEBOUNCE_MS = 500
 interface CacheRecord {
   at: number
   lyrics: Lyrics | null
+  recording?: string
 }
 
 type CacheStore = Record<string, CacheRecord>
@@ -44,9 +55,11 @@ function parseFromStorage(ls: Storage, now: number): CacheStore {
       const rec = val as Partial<CacheRecord>
       if (typeof rec.at !== 'number' || !Number.isFinite(rec.at)) continue
       if (rec.lyrics !== null && (typeof rec.lyrics !== 'object' || !Array.isArray(rec.lyrics.lines))) continue
-      const normalized: CacheRecord = { at: rec.at, lyrics: rec.lyrics ?? null }
-      if (!isExpired(normalized, now)) clean[key] = normalized
+      const normalized: CacheRecord = { at: rec.at, lyrics: rec.lyrics ?? null,
+          recording: typeof rec.recording === 'string' ? rec.recording : undefined }
+      if (normalized.at <= now && !isExpired(normalized, now)) clean[key] = normalized
     }
+    trimStore(clean, now)
     return clean
   } catch {
     return {}
@@ -129,7 +142,7 @@ function scheduleFlush(): void {
   flushTimer = setTimeout(flushLyricsCache, FLUSH_DEBOUNCE_MS)
 }
 
-export function readCachedLyrics(key: string): Lyrics | null | undefined {
+export function readCachedLyrics(key: string, track?: Track): Lyrics | null | undefined {
   if (!key) return undefined
   const now = Date.now()
   const store = getStore(now)
@@ -140,15 +153,21 @@ export function readCachedLyrics(key: string): Lyrics | null | undefined {
     scheduleFlush()
     return undefined
   }
+  if (track) {
+    if (rec.recording && rec.recording !== recordingKey(track)) return undefined
+    // Keep direct native hits from old builds. Re-evaluate unbound cross-catalogue
+    // results and negative entries instead of trusting a guess for another 30 days.
+    if (!rec.recording && (!rec.lyrics || rec.lyrics.source !== (track.service ?? 'vk'))) return undefined
+  }
   return rec.lyrics
 }
 
-export function writeCachedLyrics(key: string, lyrics: Lyrics | null): void {
+export function writeCachedLyrics(key: string, lyrics: Lyrics | null, track?: Track): void {
   if (!key) return
   const now = Date.now()
   const store = getStore(now)
   if (!store) return
-  store[key] = { at: now, lyrics }
+  store[key] = { at: now, lyrics, recording: track && recordingKey(track) }
   if (Object.keys(store).length > MAX_ENTRIES) {
     trimStore(store, now)
   }

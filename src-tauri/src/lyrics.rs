@@ -5,11 +5,8 @@ use tauri::State;
 use crate::http::Http;
 
 const MAX_BYTES: usize = 3 * 1024 * 1024;
-const MAX_AI_BYTES: usize = 256 * 1024;
-const MAX_AI_PROMPT_BYTES: usize = 32 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
-const GEMINI_ENDPOINT: &str = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent";
 const LYRICS_UA: &str = concat!("Alcyrel/", env!("CARGO_PKG_VERSION"), " (lyrics)");
 
 fn has_encoded_traversal(s: &str) -> bool {
@@ -35,7 +32,11 @@ fn raw_path_part(url: &str) -> &str {
 }
 
 pub fn lyrics_url_allowed(url: &str) -> bool {
-    if has_encoded_traversal(raw_path_part(url)) {
+    let authority_has_at = url
+        .trim()
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
+    if authority_has_at || has_encoded_traversal(raw_path_part(url)) {
         return false;
     }
     let Ok(u) = url::Url::parse(url) else {
@@ -124,65 +125,6 @@ pub async fn lyrics_fetch(http: State<'_, Http>, url: String) -> Result<String, 
     Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
-pub fn validate_gemini_key(raw: &str) -> Result<&str, String> {
-    let key = raw.trim();
-    if key.is_empty() || key.len() > 256 || !key.chars().all(|c| c.is_ascii_graphic()) {
-        return Err("invalid api key".into());
-    }
-    Ok(key)
-}
-
-#[tauri::command]
-pub async fn lyrics_ai(http: State<'_, Http>, api_key: String, prompt: String) -> Result<String, String> {
-    let key = validate_gemini_key(&api_key)?;
-    let trimmed_prompt = prompt.trim();
-    if trimmed_prompt.is_empty() || trimmed_prompt.len() > MAX_AI_PROMPT_BYTES {
-        return Err("invalid prompt length".into());
-    }
-
-    let body = serde_json::json!({
-        "contents": [{ "role": "user", "parts": [{ "text": trimmed_prompt }] }],
-        "generationConfig": {
-            "responseMimeType": "application/json",
-            "temperature": 0.4,
-            "maxOutputTokens": 2048
-        }
-    });
-
-    let mut resp = http
-        .client
-        .post(GEMINI_ENDPOINT)
-        .timeout(std::time::Duration::from_secs(12))
-        .header("x-goog-api-key", key)
-        .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&body)
-        .send()
-        .await
-        .map_err(|e| format!("network: {}", e.without_url()))?;
-
-    let status = resp.status();
-    if !status.is_success() {
-        return Err(format!("HTTP {}", status.as_u16()));
-    }
-    if resp.content_length().is_some_and(|n| n > MAX_AI_BYTES as u64) {
-        return Err("response too large".into());
-    }
-
-    let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("network: {}", e.without_url()))? {
-        if buf.len() + chunk.len() > MAX_AI_BYTES {
-            return Err("response too large".into());
-        }
-        buf.extend_from_slice(&chunk);
-    }
-
-    let v: serde_json::Value = serde_json::from_slice(&buf).map_err(|e| format!("json: {e}"))?;
-    v.pointer("/candidates/0/content/parts/0/text")
-        .and_then(|x| x.as_str())
-        .map(str::to_owned)
-        .ok_or_else(|| "empty AI response".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +154,8 @@ mod tests {
         assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v2/artist/title"));
         assert!(!lyrics_url_allowed("https://evil.com/api/get"));
         assert!(!lyrics_url_allowed("https://user@lrclib.net/api/get"));
+        assert!(!lyrics_url_allowed("https://@lrclib.net/api/get"));
+        assert!(!lyrics_url_allowed("https://:@lrclib.net/api/get"));
         assert!(!lyrics_url_allowed("https://lrclib.net:8443/api/get"));
         assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v1/artist/%2e%2e/secret"));
         assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v1/artist/%2E%2E/secret"));
@@ -219,14 +163,5 @@ mod tests {
         assert!(!lyrics_url_allowed("https://genius.com/foo%2Fbar-lyrics"));
         assert!(!lyrics_url_allowed("https://genius.com/foo%5cbar-lyrics"));
         assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v1/a%5Cb"));
-    }
-
-    #[test]
-    fn validates_gemini_key_strictly() {
-        assert_eq!(validate_gemini_key("  AIzaSyTest123-_  ").unwrap(), "AIzaSyTest123-_");
-        assert!(validate_gemini_key("").is_err());
-        assert!(validate_gemini_key("AIza bad space").is_err());
-        assert!(validate_gemini_key("AIza\nheader-inject").is_err());
-        assert!(validate_gemini_key(&"x".repeat(300)).is_err());
     }
 }

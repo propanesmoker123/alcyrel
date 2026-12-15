@@ -3,6 +3,7 @@ import { create } from 'zustand'
 
 export interface MenuItem {
   label?: string
+  shortcut?: string
   icon?: ReactNode
   danger?: boolean
   disabled?: boolean

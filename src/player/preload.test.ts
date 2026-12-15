@@ -123,6 +123,7 @@ vi.mock('../app/lyrics', () => ({
 }))
 
 const { queryClient } = await import('../app/queryClient')
+const { lyricsQueryKey } = await import('../lyrics/cache')
 
 const {
   MAX_PRELOAD_BYTES,
@@ -388,17 +389,18 @@ describe('preload', () => {
     queryClient.clear()
 
     // Spotify next track preloads lyrics alongside waveform and metadata
-    syncNextPreload({
+    const next: Track = {
       ...vkTrack(30),
       service: 'spotify',
       key: 'sp_4cOdK2wGLETKBW3PvgPWqT',
       spotifyId: '4cOdK2wGLETKBW3PvgPWqT',
       url: 'spotify:track:4cOdK2wGLETKBW3PvgPWqT',
       title: 'Spotify Next',
-    })
+    }
+    syncNextPreload(next)
     await flush()
     expect(lyricsMock.calls).toContain('sp_4cOdK2wGLETKBW3PvgPWqT')
-    expect(queryClient.getQueryData(['lyrics', 'sp_4cOdK2wGLETKBW3PvgPWqT'])).toEqual({
+    expect(queryClient.getQueryData(lyricsQueryKey(next))).toEqual({
       synced: true,
       lines: [{ text: 'Lyrics for Spotify Next' }],
     })
@@ -420,8 +422,8 @@ describe('preload', () => {
     resolveSlow({ synced: true, lines: [{ text: 'Stale 31' }] })
     await flush()
 
-    expect(queryClient.getQueryData(['lyrics', '1_31'])).toBeUndefined()
-    expect(queryClient.getQueryData(['lyrics', '1_32'])).toEqual({
+    expect(queryClient.getQueryData(lyricsQueryKey(vkTrack(31)))).toBeUndefined()
+    expect(queryClient.getQueryData(lyricsQueryKey(vkTrack(32)))).toEqual({
       synced: true,
       lines: [{ text: 'Lyrics for Track 32' }],
     })

@@ -1,14 +1,16 @@
 import type { Track } from '../vk/models'
 
-const VERSION_SIDE_RE =
-  /^(remix|edit|live|acoustic|instrumental|slowed|reverb|sped|nightcore|radio|explicit|clean|demo|mix|vip|version|cover|remaster(?:ed)?)\b/i
+type Song = Pick<Track, 'artist' | 'title' | 'subtitle'>
+type Recording = Song & { duration: number }
+
+// Keep version information in the comparison even when a provider needs a shorter query.
+const VERSION_SIDE_RE = /^(?:remix|edit|live|acoustic|instrumental|slowed|reverb|sped|nightcore|radio|explicit|clean|demo|mix|vip|version|cover|remaster(?:ed)?|ремикс|кавер|лайв|акустик\p{L}*|акустическ\p{L}*|концерт\p{L}*|инструментал|ускоренн\p{L}*|замедленн\p{L}*|версия|демо)(?=$|[^\p{L}\p{N}])|(?:^|\s)(?:remix|mix|edit|version|ремикс|версия|remaster(?:ed)?(?:\s+\d{4})?)$/iu
 
 export function bareTitle(title: string): string {
   return title
-    .replace(/\s*[\[(]\s*(?:feat|ft|featuring|prod|official(?:\s+(?:audio|video|lyrics?|visualizer|music\s+video))?|lyric\s+video|explicit|clean)[^\])]*[\])]/gi, ' ')
+    .replace(/\s*[\[(]\s*(?:(?:feat(?:uring)?|ft|prod)\.?\s+[^)\]]+|explicit|official(?:\s+(?:audio|video|lyrics?|visualizer|music\s+video))?|lyric(?:s)?\s+video|официальн(?:ый|ое)\s+(?:клип|видео|аудио))\s*[\])]/gi, ' ')
     .replace(/\s+(?:feat|ft|featuring)\.?\s+[^(\[\-–—]+$/i, '')
-    .replace(/\s+/g, ' ')
-    .trim()
+    .replace(/\s+/g, ' ').trim()
 }
 
 export function splitUpload(artist: string, title: string): { artist: string; title: string } {
@@ -16,7 +18,7 @@ export function splitUpload(artist: string, title: string): { artist: string; ti
   if (m) {
     const left = m[1].trim()
     const right = m[2].trim()
-    if (left && right && !VERSION_SIDE_RE.test(right)) {
+    if (left && right && (!VERSION_SIDE_RE.test(right) || normStr(left) === normStr(artist))) {
       return { artist: left, title: right }
     }
   }
@@ -24,15 +26,35 @@ export function splitUpload(artist: string, title: string): { artist: string; ti
 }
 
 function normStr(s: string): string {
-  return s
-    .toLowerCase()
-    .replace(/ё/g, 'е')
-    .replace(/[^\p{L}\p{N}\s]+/gu, ' ')
-    .replace(/\s+/g, ' ')
+  return s.normalize('NFKC').toLowerCase()
+    .replace(/ё/g, 'е').replace(/['’ʼ]/gu, '')
+    .replace(/[^\p{L}\p{N}\s]+/gu, ' ').replace(/\s+/g, ' ').trim()
+}
+
+function titleKey(title: string): string {
+  return normStr(bareTitle(title))
+    .replace(/(?:^| )(?:акустическая версия|акустика|acoustic version)$/u, ' acoustic')
+    .replace(/(?:^| )(?:ремикс|remix version)$/u, ' remix')
+    .replace(/(?:^| )(?:лайв|концертная версия|live version)$/u, ' live')
+    .replace(/(?:^| )(?:кавер|cover version)$/u, ' cover')
+    .replace(/(?:^| )(?:инструментал|instrumental version)$/u, ' instrumental')
+    .replace(/(?:^| )(?:замедленная версия|slowed version)$/u, ' slowed')
+    .replace(/(?:^| )(?:ускоренная версия|sped up version)$/u, ' sped up')
     .trim()
 }
 
-const ARTIST_SEP_RE = /[,;&+\/×]|\bx\b|\bfeat\.?\b|\bft\.?\b|\bfeaturing\b|\bwith\b|\s+и\s+/gi
+function songParts(song: Song) {
+  const { artist, title } = splitUpload(song.artist, song.title)
+  const version = song.subtitle?.trim() ?? ''
+  // A VK subtitle often holds the remix which other catalogues put in parentheses.
+  if (version && VERSION_SIDE_RE.test(version) && !titleKey(title).endsWith(' ' + titleKey(version))) {
+    return { artist, title: title + ' (' + version + ')' }
+  }
+  return { artist, title }
+}
+
+// Slash or ampersand inside a name is not necessarily a collaboration (AC/DC, R&B).
+const ARTIST_SEP_RE = /[,;×]|\s+(?:x|и|[&+/]|feat\.?|ft\.?|featuring|with)\s+/gi
 const SEARCH_NOISE_TAGS_RE =
   /\s*[\[(]\s*(?:slowed(?:\s*[+&]\s*reverb)?|reverb|sped\s*up|nightcore|bass\s*boost(?:ed)?|tiktok(?:\s+version)?|8d(?:\s+audio)?|(?:vk\.com|t\.me)\/\S+|prod\.?\s+by[^)\]]*|remix|edit|explicit|clean|demo|remaster(?:ed)?(?:\s+\d{4})?)[^\])]*[\])]/gi
 
@@ -40,15 +62,13 @@ function stripLeadingQueryPunct(s: string): string {
   return s.replace(/^[!#*~•?._\-–—\s]+/, '').replace(/\s+/g, ' ').trim()
 }
 
-function artistTokens(artist: string): string[] {
-  return artist.split(ARTIST_SEP_RE).map(normStr).filter(Boolean)
+function rawArtistParts(artist: string): string[] {
+  return artist.split(ARTIST_SEP_RE).map(p => p.trim()).filter(Boolean)
 }
 
-function rawArtistParts(artist: string): string[] {
-  return artist
-    .split(ARTIST_SEP_RE)
-    .map((p) => p.trim())
-    .filter(Boolean)
+function participants(song: Song) {
+  const guest = song.title.match(/(?:^|[\s[(])(?:feat(?:uring)?|ft)\.?\s+([^)\]]+)/i)?.[1]
+  return guest ? song.artist + ', ' + guest : song.artist
 }
 
 export function sameArtist(a: string, b: string): boolean {
@@ -56,39 +76,45 @@ export function sameArtist(a: string, b: string): boolean {
   const nb = normStr(b)
   if (!na || !nb) return false
   if (na === nb) return true
-  const ta = artistTokens(a)
-  const tb = new Set(artistTokens(b))
-  return ta.some((tok) => tb.has(tok))
+  const left = [...new Set(rawArtistParts(a).map(normStr).filter(Boolean))]
+  const right = [...new Set(rawArtistParts(b).map(normStr).filter(Boolean))]
+  if (!left.length || !right.length) return false
+  // A missing guest is common. A shared guest alone must not identify the song.
+  if (left.length === 1 || right.length === 1) return left[0] === right[0]
+  return left.length === right.length && left.every(name => right.includes(name))
 }
 
-export function lyricsMatch(t: Pick<Track, 'artist' | 'title' | 'duration'>, candidate: Pick<Track, 'artist' | 'title' | 'duration'>): boolean {
-  if (t.duration > 0 && candidate.duration > 0) {
-    const maxDiff = Math.max(8, Math.round(Math.min(t.duration, candidate.duration) * 0.05))
-    if (Math.abs(t.duration - candidate.duration) > maxDiff) return false
+/** Score only compatible recordings. Unknown duration never beats an otherwise equal measured match. */
+export function lyricsMatchScore(t: Recording, candidate: Recording): number {
+  const known = t.duration > 0 && candidate.duration > 0
+  const difference = known ? Math.abs(t.duration - candidate.duration) : 0
+  const tolerance = Math.min(5, Math.max(2, Math.round(Math.min(t.duration, candidate.duration) * .03)))
+  if (known && difference > tolerance) return 0
+  const a = songParts(t)
+  const b = songParts(candidate)
+  const wantedTitle = titleKey(a.title)
+  if (!wantedTitle) return 0
+  const artist = participants(a)
+  const score = (known ? 20 - difference * 2 : 6)
+  if (wantedTitle === titleKey(b.title) && sameArtist(artist, participants(b))) {
+    return score + (normStr(artist) === normStr(participants(b)) ? 4 : 0)
   }
-  const a = splitUpload(t.artist, t.title)
-  const b = splitUpload(candidate.artist, candidate.title)
-  const titleA = normStr(bareTitle(a.title))
-  if (!titleA) return false
-  const titleB = normStr(bareTitle(b.title))
-  if (sameArtist(a.artist, b.artist) && titleB && titleA === titleB) return true
-  // External catalogs / LRCLIB uploads occasionally swap artist and track title
-  const titleBAsArtist = normStr(bareTitle(b.artist))
-  return Boolean(titleBAsArtist && sameArtist(a.artist, b.title) && titleA === titleBAsArtist)
+  // Some catalogue uploads swap both fields. Require a known duration and both exact names.
+  return known && wantedTitle === titleKey(b.artist) && normStr(a.artist) === normStr(b.title) ? score - 5 : 0
 }
 
-export function searchQueryFor(t: Pick<Track, 'artist' | 'title'>): { artist: string; title: string; query: string } {
-  const { artist, title } = splitUpload(t.artist, t.title)
+export function lyricsMatch(t: Recording, candidate: Recording): boolean {
+  return lyricsMatchScore(t, candidate) > 0
+}
+
+export function searchQueryFor(t: Song): { artist: string; title: string; query: string } {
+  const { artist, title } = songParts(t)
   const cleanTitle = stripLeadingQueryPunct(bareTitle(title)) || stripLeadingQueryPunct(title) || title.trim()
   const cleanArtist = stripLeadingQueryPunct(artist) || artist.trim()
-  return {
-    artist: cleanArtist,
-    title: cleanTitle,
-    query: `${cleanArtist} ${cleanTitle}`.trim(),
-  }
+  return { artist: cleanArtist, title: cleanTitle, query: (cleanArtist + ' ' + cleanTitle).trim() }
 }
 
-export function searchQueriesFor(t: Pick<Track, 'artist' | 'title'>): string[] {
+export function searchQueriesFor(t: Song): string[] {
   const { artist, title, query } = searchQueryFor(t)
   const out: string[] = []
   const push = (q: string) => {
@@ -98,7 +124,7 @@ export function searchQueriesFor(t: Pick<Track, 'artist' | 'title'>): string[] {
   push(query)
   const noModTitle = stripLeadingQueryPunct(title.replace(SEARCH_NOISE_TAGS_RE, ' '))
   const firstArtist = rawArtistParts(artist)[0] ?? artist
-  if (noModTitle && firstArtist) push(`${firstArtist} ${noModTitle}`)
-  if (noModTitle && noModTitle !== title) push(`${artist} ${noModTitle}`)
+  if (noModTitle && firstArtist) push(firstArtist + ' ' + noModTitle)
+  if (noModTitle && noModTitle !== title) push(artist + ' ' + noModTitle)
   return out
 }

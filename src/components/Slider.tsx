@@ -14,7 +14,7 @@ interface SliderProps {
   wheelStep?: number
   disabled?: boolean
   size?: 'sm' | 'md' | 'lg'
-  tone?: 'light' | 'accent'
+  tone?: 'light' | 'accent' | 'control'
   orientation?: 'horizontal' | 'vertical'
   className?: string
 }
@@ -128,6 +128,7 @@ export function Slider({
         )}
         <div className={s.fill} style={vertical ? { height: `${shown * 100}%` } : { width: `${shown * 100}%` }} />
       </div>
+      {tone === 'control' && !vertical && <span aria-hidden="true" className={s.knob} style={{ left: `${shown * 100}%` }} />}
     </div>
   )
 }

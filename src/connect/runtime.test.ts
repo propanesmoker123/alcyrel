@@ -269,8 +269,12 @@ describe('linked devices and the player', () => {
   test('a swipe on the remote shows the next track at once, and a word from before the switch does not take it back', async () => {
     hear({ type: 'presence', presence: presence({ near: { prev: w(8), next: w(10) } }) }, PHONE)
     expect(usePlayer.getState().remoteNear).toMatchObject({ prev: { key: '1_8' }, next: { key: '1_10' } })
-    usePlayer.getState().next()
-    expect(usePlayer.getState()).toMatchObject({ current: { key: '1_10' }, position: 0 })
+    // Keep both playback clock reads at the same instant for the exact reset assertion.
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    try {
+      usePlayer.getState().next()
+      expect(usePlayer.getState()).toMatchObject({ current: { key: '1_10' }, position: 0 })
+    } finally { clock.mockRestore() }
     hear({ type: 'presence', presence: presence({ near: { prev: w(8), next: w(10) } }) }, PHONE)
     await new Promise((r) => setTimeout(r, 600))
     expect(usePlayer.getState().current?.key).toBe('1_10')

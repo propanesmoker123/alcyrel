@@ -86,6 +86,7 @@ export function startBridges(actions: BridgeActions) {
   const pushState = (includeTray = true) => {
     clearTimeout(pending)
     const snap = snapshot(usePlayer.getState())
+    snap.lowPower = useSettings.getState().lowPower
     lastEmit = Date.now()
     if (useSettings.getState().island.enabled) {
       void emitTo('island', EV.playerState, snap).catch(() => {})
@@ -247,9 +248,8 @@ export function startBridges(actions: BridgeActions) {
         pushWave()
       }
     }
-    if (st.accent === prev.accent) return
-    applyAccent(artworkColor)
-    pushState(true)
+    if (st.accent !== prev.accent) applyAccent(artworkColor)
+    if (st.accent !== prev.accent || st.lowPower !== prev.lowPower) pushState(true)
   })
 
   void listen<PlayerCommand>(EV.playerCommand, (e) => runCommand(e.payload, actions))

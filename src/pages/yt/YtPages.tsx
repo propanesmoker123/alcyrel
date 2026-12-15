@@ -1,19 +1,21 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Bell, Check, Puzzle, RefreshCw, Shuffle, SlidersHorizontal, X } from 'lucide-react'
-import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Bell, Check, ChevronLeft, ChevronRight, CircleAlert, Film, Puzzle, RefreshCw, Search, Shuffle, SlidersHorizontal, X } from 'lucide-react'
+import { Children, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useChrome } from '../../app/chrome'
 import { useRouter } from '../../app/router'
 import { ScrollerContext } from '../../app/scroller'
 import { toast } from '../../app/toast'
 import { useUi } from '../../app/ui'
-import { Carousel, Section } from '../../components/cards'
+import { Carousel, EmptyState, Section } from '../../components/cards'
 import { Button, Spinner } from '../../components/controls'
 import { IconPlay } from '../../components/Icons'
 import { PageHeader } from '../../components/PageHeader'
+import { SearchHeader, SearchPrompt } from '../../components/SearchResults'
+import { useHorizontalScroll } from '../../components/HScroll'
 import { ServiceLogo } from '../../components/ServiceLogo'
 import { ServiceSignIn } from '../../components/ServiceSignIn'
 import signInCss from '../../components/ServiceSignIn.module.css'
-import { useExtensionBridge } from '../../onboarding/store'
+import { bridgeWaitingText, useExtensionBridge } from '../../onboarding/store'
 import { usePlayer } from '../../player/store'
 import type { Playlist, Track } from '../../vk/models'
 import {
@@ -184,10 +186,12 @@ export function YtGate({ children }: { children: ReactNode }) {
 
 export function YtSignIn({ checking = false }: { checking?: boolean }) {
   const pairing = useExtensionBridge((x) => x.pairing)
+  const extensionOnline = useExtensionBridge((x) => x.extensionOnline || x.browserConfirmation)
   const error = useExtensionBridge((x) => x.error)
   const ytOutcome = useExtensionBridge((x) => x.outcomes.youtube)
   const { signInYouTube, cancelPairing, openWebStore } = useExtensionBridge.getState()
   const [slowCheck, setSlowCheck] = useState(false)
+  const pairingHint = useExtensionBridge(bridgeWaitingText)
 
   useEffect(() => {
     if (!checking) {
@@ -204,9 +208,15 @@ export function YtSignIn({ checking = false }: { checking?: boolean }) {
         {pairing ? (
           <>
             <p role="status">
-              <Spinner size={15} /> Подтвердите вход в открывшейся вкладке браузера
+              <Spinner size={15} /> {pairingHint}
             </p>
             <Button onClick={() => void cancelPairing()}>Отменить</Button>
+            {!extensionOnline && (
+              <button type="button" className={signInCss.helpLink} onClick={() => void openWebStore()}>
+                <Puzzle size={15} strokeWidth={2} />
+                <span>Установить расширение</span>
+              </button>
+            )}
           </>
         ) : (
           <>
@@ -216,7 +226,7 @@ export function YtSignIn({ checking = false }: { checking?: boolean }) {
             </p>
             {slowCheck && (
               <Button onClick={() => void signInYouTube()}>
-                Войти через браузер
+                Войти через Chrome
               </Button>
             )}
           </>
@@ -233,14 +243,20 @@ export function YtSignIn({ checking = false }: { checking?: boolean }) {
       {pairing ? (
         <>
           <p role="status">
-            <Spinner size={15} /> Подтвердите вход в открывшейся вкладке браузера
+            <Spinner size={15} /> {pairingHint}
           </p>
           <Button onClick={() => void cancelPairing()}>Отменить</Button>
+          {!extensionOnline && (
+            <button type="button" className={signInCss.helpLink} onClick={() => void openWebStore()}>
+              <Puzzle size={15} strokeWidth={2} />
+              <span>Установить расширение</span>
+            </button>
+          )}
         </>
       ) : (
         <>
           <Button variant="primary" size="lg" onClick={() => void signInYouTube()}>
-            Войти через браузер
+            Войти через Chrome
           </Button>
           <button type="button" className={signInCss.helpLink} onClick={() => void openWebStore()}>
             <Puzzle size={15} strokeWidth={2} />
@@ -254,10 +270,76 @@ export function YtSignIn({ checking = false }: { checking?: boolean }) {
   )
 }
 
-function YtHomeBody() {
-  const setTitle = useChrome((c) => c.setTitle)
-  useEffect(() => setTitle(''), [setTitle])
+function VideoPlaceholder({ label }: { label: string }) {
+  return (
+    <div className={s.videoGrid} role="status" aria-label={label} aria-busy="true">
+      {Array.from({ length: 6 }, (_, i) => <div key={i} className={s.placeholder} aria-hidden="true"><span /></div>)}
+    </div>
+  )
+}
 
+function VideoProblem({ error, retry }: { error: unknown; retry(): void }) {
+  return (
+    <EmptyState
+      icon={<CircleAlert size={25} />}
+      title="Не удалось загрузить YouTube"
+      text={error instanceof Error ? error.message : 'Проверьте подключение и попробуйте ещё раз.'}
+      action={<Button onClick={retry}><RefreshCw size={15} /> Повторить</Button>}
+    />
+  )
+}
+
+function sortIndex(chips: YtChip[], id: string) {
+  const match = id === 'default' ? -1 : chips.findIndex(chip => chip.id === id)
+  return match >= 0 ? match : Math.max(0, chips.findIndex(chip => chip.selected))
+}
+
+function ChipStrip({ label, children }: { label: string; children: ReactNode }) {
+  const strip = useRef<HTMLDivElement>(null)
+  const { edges, page, refresh } = useHorizontalScroll(strip)
+  useLayoutEffect(() => {
+    refresh()
+    const el = strip.current
+    const active = el?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+    if (active && el && !el.matches(':focus-within')) {
+      const offset = active.getBoundingClientRect().left - el.getBoundingClientRect().left
+      if (offset < 0 || offset + active.offsetWidth > el.clientWidth) {
+        el.scrollLeft += offset - (el.clientWidth - active.offsetWidth) / 2
+      }
+    }
+  }, [children, refresh])
+  return (
+    <div className={s.chipRow}>
+      <div
+        ref={strip}
+        className={s.chipsBar}
+        data-wrap={Children.count(children) <= 12 || undefined}
+        role="tablist"
+        aria-label={label}
+        data-left={!edges.start || undefined}
+        data-right={!edges.end || undefined}
+        onKeyDown={(e) => {
+          if (e.metaKey || e.ctrlKey || e.altKey) return
+          const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+          const from = tabs.indexOf(e.target as HTMLButtonElement)
+          const target = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1
+            : e.key === 'ArrowLeft' ? (from + tabs.length - 1) % tabs.length
+            : e.key === 'ArrowRight' ? (from + 1) % tabs.length : -1
+          if (target < 0 || from < 0) return
+          e.preventDefault()
+          e.stopPropagation()
+          tabs[target].focus()
+        }}
+      >
+        {children}
+      </div>
+      {!edges.start && <button className={s.chipPrev} type="button" aria-label="Предыдущие категории" onClick={() => page(-1)}><ChevronLeft size={16} /></button>}
+      {!edges.end && <button className={s.chipNext} type="button" aria-label="Следующие категории" onClick={() => page(1)}><ChevronRight size={16} /></button>}
+    </div>
+  )
+}
+
+function YtHomeBody() {
   const [selectedChip, setSelectedChip] = useState<{
     id: string
     continuation?: string | null
@@ -286,12 +368,17 @@ function YtHomeBody() {
   })
 
   const firstPage = q.data?.pages[0]
-  const chips: YtChip[] = firstPage?.chips?.length
+  const offered: YtChip[] = firstPage?.chips?.length
     ? firstPage.chips
     : [
         { id: 'music', label: 'Музыка', selected: selectedChip.id === 'music' },
         { id: 'all', label: 'Все', selected: selectedChip.id === 'all' },
       ]
+
+  // Some continuations omit categories. Keep the selected button mounted and
+  // keyboard-reachable while its new feed loads, even if the response omits it.
+  const chips = offered.some(chip => chip.id === selectedChip.id)
+    ? offered : [{ ...selectedChip, selected: true }, ...offered]
 
   const allVideos = useMemo(() => {
     if (!q.data?.pages.length) return []
@@ -316,7 +403,15 @@ function YtHomeBody() {
 
   return (
     <div className={s.page}>
-      <div className={s.chipsBar} role="tablist" aria-label="Категории YouTube">
+      <PageHeader
+        title="Главная"
+        actions={allVideos.length ? (
+          <Button variant="primary" onClick={() => playYouTubeTracks(allVideos, 0, `YouTube · ${selectedChip.label}`)}>
+            <IconPlay size={14} /> Смотреть всё
+          </Button>
+        ) : undefined}
+      />
+      <ChipStrip label="Категории YouTube">
         {chips.map((chip) => {
           const active = chip.id === selectedChip.id
           return (
@@ -325,6 +420,7 @@ function YtHomeBody() {
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               className={s.chip}
               data-active={active || undefined}
               onClick={() => pickChip(chip)}
@@ -333,23 +429,10 @@ function YtHomeBody() {
             </button>
           )
         })}
-      </div>
+      </ChipStrip>
 
-      {q.isLoading && (
-        <div className={s.centerBox}>
-          <Spinner size={26} />
-          <span>Загружаем подборку YouTube…</span>
-        </div>
-      )}
-
-      {q.isError && (
-        <div className={s.centerBox}>
-          <span>{q.error instanceof Error ? q.error.message : 'Не удалось загрузить ленту YouTube'}</span>
-          <Button onClick={() => void q.refetch()}>
-            <RefreshCw size={15} /> Повторить
-          </Button>
-        </div>
-      )}
+      {q.isLoading && <VideoPlaceholder label="Загружаем подборку YouTube" />}
+      {q.isError && <VideoProblem error={q.error} retry={() => void q.refetch()} />}
 
       {!q.isLoading && !q.isError && (
         <>
@@ -368,9 +451,7 @@ function YtHomeBody() {
               />
             </>
           ) : (
-            <div className={s.centerBox}>
-              <span>В этой категории пока пусто — выберите другой фильтр или воспользуйтесь поиском.</span>
-            </div>
+            <EmptyState icon={<Film size={26} />} title="В этой категории пока пусто" text="Выберите другую категорию или воспользуйтесь поиском." />
           )}
         </>
       )}
@@ -443,6 +524,7 @@ function YtSearchFiltersBar({
   onChange(next: YtSearchFilters): void
 }) {
   const [open, setOpen] = useState(false)
+  const typeGroup = SEARCH_FILTER_GROUPS.find((group) => group.key === 'itemType')!
   const activeCount = (Object.keys(DEFAULT_YT_SEARCH_FILTERS) as (keyof YtSearchFilters)[]).filter(
     (k) => value[k] !== DEFAULT_YT_SEARCH_FILTERS[k],
   ).length
@@ -450,11 +532,26 @@ function YtSearchFiltersBar({
   return (
     <div className={s.filtersWrap}>
       <div className={s.filtersTop}>
+        <div className={s.quickTypes} role="group" aria-label="Тип результата">
+          {typeGroup.options.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              className={s.chip}
+              aria-pressed={value.itemType === option.value}
+              data-active={value.itemType === option.value || undefined}
+              onClick={() => onChange({ ...value, itemType: option.value as YtSearchFilters['itemType'] })}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
         <button
           type="button"
           className={s.filtersToggle}
           data-open={open || undefined}
           aria-expanded={open}
+          aria-controls="yt-advanced-filters"
           onClick={() => setOpen((v) => !v)}
         >
           <SlidersHorizontal size={15} strokeWidth={2.1} />
@@ -467,10 +564,10 @@ function YtSearchFiltersBar({
           </button>
         )}
       </div>
-      <div className={s.filtersPanel} data-open={open || undefined} aria-hidden={!open}>
+      <div id="yt-advanced-filters" className={s.filtersPanel} data-open={open || undefined} aria-hidden={!open}>
         <div className={s.filtersPanelInner}>
-          {SEARCH_FILTER_GROUPS.map((group) => (
-            <div key={group.key} className={s.filterGroup}>
+          {SEARCH_FILTER_GROUPS.filter((group) => group.key !== 'itemType').map((group) => (
+            <div key={group.key} className={s.filterGroup} role="group" aria-label={group.label}>
               <div className={s.filterGroupLabel}>{group.label}</div>
               <div className={s.filterOptions}>
                 {group.options.map((opt) => {
@@ -550,36 +647,15 @@ function YtSearchPageBody({ q: query }: { q: string }) {
 
   return (
     <div className={s.page}>
-      <PageHeader title="Поиск в YouTube" subtitle={trimmed ? `«${trimmed}»` : 'Клипы, треки, каналы и плейлисты'} />
+      <SearchHeader service="YouTube" term={trimmed} />
 
       {trimmed && <YtSearchFiltersBar value={filters} onChange={setFilters} />}
 
-      {!trimmed && (
-        <div className={s.centerBox}>
-          <span>Введите название песни, исполнителя или канала в строку поиска слева.</span>
-        </div>
-      )}
-
-      {trimmed && res.isLoading && (
-        <div className={s.centerBox}>
-          <Spinner size={26} />
-          <span>Ищем на YouTube…</span>
-        </div>
-      )}
-
-      {trimmed && res.isError && (
-        <div className={s.centerBox}>
-          <span>{res.error instanceof Error ? res.error.message : 'Поиск временно недоступен'}</span>
-          <Button onClick={() => void res.refetch()}>
-            <RefreshCw size={15} /> Повторить
-          </Button>
-        </div>
-      )}
-
-      {trimmed && res.data && nothingFound && (
-        <div className={s.centerBox}>
-          <span>По запросу «{trimmed}» ничего не найдено.</span>
-        </div>
+      {!trimmed && <SearchPrompt text="Найдите клип, трек, канал или плейлист на YouTube." />}
+      {trimmed && res.isLoading && <VideoPlaceholder label="Ищем на YouTube" />}
+      {trimmed && res.isError && <VideoProblem error={res.error} retry={() => void res.refetch()} />}
+      {trimmed && res.data && nothingFound && !res.isError && (
+        <EmptyState icon={<Search size={24} />} title="Ничего не найдено" text="Измените запрос или параметры фильтра." />
       )}
 
       {trimmed && res.data && !nothingFound && onlyChannels && (
@@ -699,6 +775,7 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
   const heroBanner = tab === 'channel' ? (p0?.banner ?? metaCache?.banner ?? null) : null
   const sortChips = tab === 'channel' || tab === 'your-videos' ? (p0?.chips?.length ? p0.chips : (metaCache?.chips ?? [])) : []
 
+  const activeSort = sortIndex(sortChips, sortChip.id)
   useEffect(() => setTitle(pageTitle), [pageTitle, setTitle])
 
   const videos = useMemo(
@@ -750,7 +827,7 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
         )}
       </div>
 
-      <div className={s.chipsBar} role="tablist" aria-label="Раздел Вы">
+      <ChipStrip label="Раздел Вы">
         {YOU_TABS.map((item) => {
           const active = item.id === tab
           return (
@@ -759,6 +836,7 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={active ? 0 : -1}
               className={s.chip}
               data-active={active || undefined}
               onClick={() => replace({ name: 'yt-you', tab: item.id })}
@@ -767,19 +845,19 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
             </button>
           )
         })}
-      </div>
+      </ChipStrip>
 
       {sortChips.length > 1 && (
-        <div className={s.chipsBar} role="tablist" aria-label="Сортировка видео канала">
+        <ChipStrip label="Сортировка видео канала">
           {sortChips.map((chip, idx) => {
-            const active =
-              sortChip.id === 'default' ? chip.selected || idx === 0 : sortChip.id === chip.id
+            const active = idx === activeSort
             return (
               <button
                 key={chip.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 className={s.chip}
                 data-active={active || undefined}
                 onClick={() =>
@@ -793,17 +871,18 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
               </button>
             )
           })}
-        </div>
+        </ChipStrip>
       )}
 
-      {q.isLoading && (
-        <div className={s.centerBox}>
-          <Spinner size={26} />
-          <span>Загружаем «{tabMeta.label}»…</span>
+      {q.isLoading && <VideoPlaceholder label={`Загружаем «${tabMeta.label}»`} />}
+      {q.isError && <VideoProblem error={q.error} retry={() => void q.refetch()} />}
+
+      {!q.isLoading && playlists.length > 0 && tab === 'playlists' && (
+        <div className={s.playlistGrid}>
+          {playlists.map((pl) => <YtPlaylistCard key={pl.youtubeId ?? pl.id} playlist={pl} />)}
         </div>
       )}
-
-      {!q.isLoading && playlists.length > 0 && (
+      {!q.isLoading && playlists.length > 0 && tab !== 'playlists' && (
         <Section title="Плейлисты">
           <Carousel card={280}>
             {playlists.map((pl) => (
@@ -830,14 +909,11 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
         </>
       )}
 
-      {!q.isLoading && videos.length === 0 && playlists.length === 0 && (
-        <div className={s.centerBox}>
-          <span>
-            {tab === 'channel' || tab === 'your-videos'
-              ? 'На вашем канале пока нет опубликованных видео.'
-              : `В разделе «${tabMeta.label}» пока нет видео.`}
-          </span>
-        </div>
+      {!q.isLoading && !q.isError && videos.length === 0 && playlists.length === 0 && (
+        <EmptyState
+          icon={<Film size={26} />}
+          title={tab === 'channel' || tab === 'your-videos' ? 'На вашем канале пока нет опубликованных видео' : `В разделе «${tabMeta.label}» пока нет видео`}
+        />
       )}
     </div>
   )
@@ -915,6 +991,7 @@ function YtEntityPageBody({
   const banner = p0?.banner ?? savedHdr?.banner ?? null
   const serverSubscribed = p0?.subscribed ?? savedHdr?.subscribed ?? null
   const chips = p0?.chips?.length ? p0.chips : (savedHdr?.chips ?? [])
+  const activeSort = sortIndex(chips, sortChip.id)
 
   const ytUser = useYtSession((x) => x.user)
   const localSubscribed = useYtLocal((x) => x.subscribedChannels[id])
@@ -1028,16 +1105,16 @@ function YtEntityPageBody({
       )}
 
       {chips.length > 1 && (
-        <div className={s.chipsBar} role="tablist" aria-label="Сортировка видео">
+        <ChipStrip label="Сортировка видео">
           {chips.map((chip, idx) => {
-            const active =
-              sortChip.id === 'default' ? chip.selected || idx === 0 : sortChip.id === chip.id
+            const active = idx === activeSort
             return (
               <button
                 key={chip.id}
                 type="button"
                 role="tab"
                 aria-selected={active}
+                tabIndex={active ? 0 : -1}
                 className={s.chip}
                 data-active={active || undefined}
                 onClick={() =>
@@ -1051,24 +1128,11 @@ function YtEntityPageBody({
               </button>
             )
           })}
-        </div>
+        </ChipStrip>
       )}
 
-      {headQuery.isLoading && (
-        <div className={s.centerBox}>
-          <Spinner size={26} />
-          <span>Загружаем…</span>
-        </div>
-      )}
-
-      {headQuery.isError && (
-        <div className={s.centerBox}>
-          <span>{headQuery.error instanceof Error ? headQuery.error.message : 'Не удалось загрузить страницу'}</span>
-          <Button onClick={() => void headQuery.refetch()}>
-            <RefreshCw size={15} /> Повторить
-          </Button>
-        </div>
-      )}
+      {headQuery.isLoading && <VideoPlaceholder label="Загружаем видео" />}
+      {headQuery.isError && <VideoProblem error={headQuery.error} retry={() => void headQuery.refetch()} />}
 
       {!headQuery.isLoading && !headQuery.isError && (
         <>
@@ -1096,11 +1160,7 @@ function YtEntityPageBody({
                 onLoadMore={() => void headQuery.fetchNextPage()}
               />
             </>
-          ) : (
-            <div className={s.centerBox}>
-              <span>Видео не найдены.</span>
-            </div>
-          )}
+          ) : !playlists.length && <EmptyState icon={<Film size={26} />} title="Видео не найдены" />}
         </>
       )}
     </div>

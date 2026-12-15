@@ -7,6 +7,7 @@ import { useScSession } from '../sc/session'
 import { serviceOf, type Track } from '../vk/models'
 import { IconButton } from './controls'
 import { IconPlus } from './Icons'
+import { animateHeart } from './likeFeedback'
 import { ServiceLogo } from './ServiceLogo'
 
 interface Props {
@@ -20,7 +21,11 @@ interface Props {
 export function HeartButton({ track, size, iconSize, className }: Props) {
   const liked = isInLibrary(track)
   return (
-    <IconButton className={className} size={size} active={liked} label={likeLabel(track, liked)} onClick={() => void toggleLibrary(track)}>
+    <IconButton className={className} size={size} active={liked} aria-pressed={liked} label={likeLabel(track, liked)}
+      onClick={(event) => {
+        animateHeart(event.currentTarget)
+        void toggleLibrary(track)
+      }}>
       <Heart size={iconSize} strokeWidth={2} fill={liked ? 'currentColor' : 'none'} />
     </IconButton>
   )

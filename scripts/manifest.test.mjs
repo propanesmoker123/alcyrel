@@ -84,3 +84,47 @@ describe('write-manifest helpers', () => {
     }
   })
 })
+
+describe('Alcyrel release channel', () => {
+  const root = resolve(import.meta.dirname, '..')
+  const versions = readProjectVersions(root)
+  const make = { version: '0.4.1', notes: '', pubDate: new Date(0), repo: 'example/alcyrel', file: 'Alcyrel_0.4.1_x64-setup.exe', signature: 'fixture' }
+
+  test('rejects old product metadata and updater endpoints', () => {
+    expect(() => assertVersionsMatch({ ...versions, productName: 'Nocturne' })).toThrow(/Alcyrel/)
+    expect(() => assertVersionsMatch({ ...versions, mainBinaryName: 'Nocturne' })).toThrow(/Alcyrel/)
+    expect(() => assertVersionsMatch({ ...versions, updaterEndpoint: 'https://github.com/propanesmoker123/nocturne/releases/latest/download/latest.json' })).toThrow(/channel/)
+    expect(() => assertVersionsMatch({ ...versions, identifier: 'com.alcyrel.player' })).toThrow(/identifier/)
+  })
+
+  test('cannot label a stale installer or a preview as a signed update', () => {
+    for (const file of ['Nocturne_0.4.1_x64-setup.exe', 'Alcyrel_0.4.0_x64-setup.exe', 'Alcyrel-Queue-Lyrics.exe']) {
+      expect(() => buildManifest({ ...make, file })).toThrow(/installer/)
+    }
+    expect(() => buildManifest({ ...make, signature: '   ' })).toThrow(/signature/)
+    expect(buildManifest(make).platforms['windows-x86_64'].url).toContain('/v0.4.1/Alcyrel_0.4.1_x64-setup.exe')
+  })
+
+  test('keeps the release job gated and local preparation offline from GitHub', () => {
+    const local = readFileSync(join(root, 'scripts/release.mjs'), 'utf8')
+    const workflow = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8')
+    expect(local).not.toMatch(/['"]release['"],\s*['"]create['"]|gh release create/)
+    expect(workflow).toMatch(/release-windows:[\s\S]*?\n    environment: release\s+[\s\S]*?gh release create/)
+    expect(workflow).not.toContain('--clobber')
+    expect(workflow).toContain('--verify-tag')
+    expect(workflow).toContain('release-signing')
+    expect(workflow).toContain("steps.meta.outputs.updater_signing_enabled == 'true'")
+  })
+
+  test('uses the same application identity and hooks only current-user NSIS installs', () => {
+    const config = JSON.parse(readFileSync(join(root, 'src-tauri/tauri.conf.json'), 'utf8'))
+    expect(config.identifier).toBe('com.nocturne.player')
+    expect(config.bundle.targets).toEqual(['nsis'])
+    expect(config.bundle.windows.nsis).toMatchObject({ installMode: 'currentUser', installerHooks: './installer-hooks.nsh' })
+    const hooks = readFileSync(join(root, 'src-tauri/installer-hooks.nsh'), 'utf8')
+    expect(hooks).toContain('NSIS_HOOK_POSTINSTALL')
+    expect(hooks).toContain('IsShortcutTarget')
+    expect(hooks).toContain('$NoShortcutMode != 1')
+    expect(hooks).not.toMatch(/^\s*(?:Delete|RMDir|WriteReg\w*|Exec\w*|CreateShortCut)\b/im)
+  })
+})

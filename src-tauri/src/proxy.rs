@@ -37,7 +37,7 @@ const MAX_PROXY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
 
 /// Whose media a host carries: it decides the headers.
-#[derive(Copy, Clone, Debug, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Origin {
     Vk,
     Sc,
@@ -46,6 +46,13 @@ pub enum Origin {
 }
 
 pub fn origin_for(url: &str) -> Option<Origin> {
+    let authority_has_at = url
+        .trim()
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
+    if authority_has_at {
+        return None;
+    }
     let u = url::Url::parse(url).ok()?;
     if u.scheme() != "https" || u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
         return None;
@@ -72,6 +79,10 @@ pub(crate) fn headers_for(origin: Origin) -> (&'static str, &'static str) {
         Origin::Spotify => ("https://open.spotify.com", "https://open.spotify.com/"),
         Origin::YouTube => ("https://www.youtube.com", "https://www.youtube.com/"),
     }
+}
+
+fn allows_redirect_hop(initial: Origin, next: &str) -> bool {
+    origin_for(next) == Some(initial)
 }
 
 #[cfg(test)]
@@ -128,10 +139,9 @@ pub async fn proxy_fetch(http: State<'_, Http>, url: String, range: Option<[u64;
         .send_with_validated_redirects(
             &url,
             MAX_REDIRECT_HOPS,
-            |u| origin_for(u.as_str()).is_some(),
+            |u| allows_redirect_hop(initial_origin, u.as_str()),
             |client, u| {
-                let hop_origin = origin_for(u.as_str()).unwrap_or(initial_origin);
-                let (origin, referer) = headers_for(hop_origin);
+                let (origin, referer) = headers_for(initial_origin);
                 let mut req = client
                     .get(u.clone())
                     .header(reqwest::header::USER_AGENT, &ua)
@@ -222,6 +232,21 @@ mod tests {
         assert_eq!(origin_for("https://user@vk.ru/images/x.png"), None);
         assert_eq!(origin_for("https://user:pass@cf-hls-media.sndcdn.com/x"), None);
         assert_eq!(origin_for("https://:pass@i.scdn.co/image/abc"), None);
+        assert_eq!(origin_for("https://@vk.ru/images/x.png"), None);
+        assert_eq!(origin_for("https://:@vk.ru/images/x.png"), None);
+    }
+
+    #[test]
+    fn isolates_proxy_redirects_within_their_own_origin_family() {
+        assert!(allows_redirect_hop(Origin::Vk, "https://cs9-4v4.vkuseraudio.net/track.mp3"));
+        assert!(!allows_redirect_hop(Origin::Vk, "https://cf-hls-media.sndcdn.com/x"));
+        assert!(!allows_redirect_hop(Origin::Vk, "https://i.ytimg.com/vi/abc/hqdefault.jpg"));
+
+        assert!(allows_redirect_hop(Origin::Sc, "https://playback.media-streaming.soundcloud.cloud/a"));
+        assert!(!allows_redirect_hop(Origin::Sc, "https://cs9-4v4.vkuseraudio.net/track.mp3"));
+
+        assert!(allows_redirect_hop(Origin::YouTube, "https://yt3.ggpht.com/a.jpg"));
+        assert!(!allows_redirect_hop(Origin::YouTube, "https://i.scdn.co/image/abc"));
     }
 
     #[test]

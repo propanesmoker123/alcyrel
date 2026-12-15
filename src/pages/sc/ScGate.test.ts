@@ -14,15 +14,17 @@ const session = vi.hoisted(() => ({
 }))
 
 vi.mock('../../sc/session', () => ({ useScSession: (select: (value: typeof session) => unknown) => select(session) }))
+vi.mock('../../onboarding/ChromeLoginButton', () => ({ ChromeLoginButton: () => 'Войти через Chrome' }))
 
 describe('SoundCloud sign-in options', () => {
-  test('always shows a single primary in-app login button without a separate browser button', () => {
+  test('offers the Chrome extension alongside the primary SoundCloud login', () => {
     for (const browserAvailable of [false, true]) {
       session.signingIn = false
       session.browserPending = false
       session.browserAvailable = browserAvailable
       session.loginGuidance = null
       const markup = renderToStaticMarkup(createElement(ScSignIn))
+      expect(markup).toContain('Войти через Chrome')
       expect(markup).toMatch(/<button[^>]*data-variant="primary"[^>]*data-size="lg"[^>]*>Войти в приложении<\/button>/)
       expect(markup).toContain('Входите через Google в первый раз?')
       expect(markup).not.toContain('Открыть SoundCloud в браузере')

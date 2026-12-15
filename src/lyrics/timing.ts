@@ -283,13 +283,14 @@ export function findActiveLineIndex(lines: LyricsLine[], posMs: number): number 
   return best
 }
 
+export function wordProgressAt(word: TimedWord, posMs: number): number {
+  if (word.end <= word.begin || posMs <= word.begin) return 0
+  if (posMs >= word.end) return 1
+  return (posMs - word.begin) / (word.end - word.begin)
+}
+
 export function computeWordProgress(words: TimedWord[], posMs: number): number[] {
-  return words.map((w) => {
-    if (w.end <= w.begin) return 0
-    if (posMs <= w.begin) return 0
-    if (posMs >= w.end) return 1
-    return (posMs - w.begin) / (w.end - w.begin)
-  })
+  return words.map(word => wordProgressAt(word, posMs))
 }
 
 /** Small forward nudge past `begin` so HTML/AAC/HLS seeks do not land on an earlier keyframe. */
@@ -338,39 +339,40 @@ export function findInterludeGaps(lines: LyricsLine[], lineWords: TimedWord[][])
  * Computes active interlude state and per-dot `[0..1]` fill levels:
  * gentle sequential wave during the body of the break, then a crisp 3-dot fill countdown across the final 1.8s.
  */
-export function sampleInterludeProgress(
-  gaps: InterludeGap[],
+export function sampleInterludeProgress(gaps: InterludeGap[], posMs: number) {
+  return sampleInterlude(gaps.find(gap => posMs >= gap.begin && posMs < gap.end), posMs)
+}
+
+/** The playback loop already knows the current line, so it only needs its own gap. */
+export function sampleInterlude(
+  gap: InterludeGap | undefined,
   posMs: number,
 ): { active: InterludeGap; overall: number; dots: [number, number, number] } | null {
-  for (let i = 0; i < gaps.length; i++) {
-    const gap = gaps[i]!
-    if (posMs < gap.begin || posMs >= gap.end - 55) continue
-    const span = Math.max(1, gap.end - gap.begin)
-    const overall = Math.max(0, Math.min(1, (posMs - gap.begin) / span))
-    const countdownMs = Math.min(1800, span * 0.65)
-    const rem = gap.end - posMs
-    if (rem <= countdownMs) {
-      const cp = Math.max(0, Math.min(1, 1 - rem / countdownMs))
-      return {
-        active: gap,
-        overall,
-        dots: [
-          Math.max(0.28, Math.min(1, cp * 3)),
-          Math.max(0.28, Math.min(1, (cp - 1 / 3) * 3)),
-          Math.max(0.28, Math.min(1, (cp - 2 / 3) * 3)),
-        ],
-      }
-    }
-    const phase = (posMs - gap.begin) * 0.0034
+  if (!gap || posMs < gap.begin || posMs >= gap.end) return null
+  const span = Math.max(1, gap.end - gap.begin)
+  const overall = Math.max(0, Math.min(1, (posMs - gap.begin) / span))
+  const countdownMs = Math.min(1800, span * 0.65)
+  const rem = gap.end - posMs
+  if (rem <= countdownMs) {
+    const cp = Math.max(0, Math.min(1, 1 - rem / countdownMs))
     return {
       active: gap,
       overall,
       dots: [
-        0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase)),
-        0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase - 0.95)),
-        0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase - 1.9)),
+        Math.max(0.28, Math.min(1, cp * 3)),
+        Math.max(0.28, Math.min(1, (cp - 1 / 3) * 3)),
+        Math.max(0.28, Math.min(1, (cp - 2 / 3) * 3)),
       ],
     }
   }
-  return null
+  const phase = (posMs - gap.begin) * 0.0034
+  return {
+    active: gap,
+    overall,
+    dots: [
+      0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase)),
+      0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase - 0.95)),
+      0.3 + 0.2 * (0.5 + 0.5 * Math.sin(phase - 1.9)),
+    ],
+  }
 }

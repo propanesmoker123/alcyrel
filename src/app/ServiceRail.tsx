@@ -1,3 +1,4 @@
+import type { KeyboardEvent } from 'react'
 import appIcon from '../assets/app-icon.png'
 import { useScSession } from '../sc/session'
 import { useSpotifySession } from '../spotify/session'
@@ -8,6 +9,21 @@ import { routeSection, useRouter } from './router'
 import { SERVICES, useService } from './service'
 import { useSession } from './session'
 import s from './ServiceRail.module.css'
+
+/** Use manual activation: exploring the rail shouldn't open a login or load another catalog. */
+function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.metaKey || event.altKey || event.ctrlKey) return
+  const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]'))
+  const index = tabs.indexOf(event.target as HTMLButtonElement)
+  if (index === -1) return
+  const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+    : event.key === 'ArrowDown' ? (index + 1) % tabs.length
+    : event.key === 'ArrowUp' ? (index + tabs.length - 1) % tabs.length : -1
+  if (next < 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  tabs[next].focus()
+}
 
 /** The column of services at the window's left edge (like servers in Discord). */
 export function ServiceRail() {
@@ -24,7 +40,7 @@ export function ServiceRail() {
   return (
     <nav className={s.rail} aria-label="Сервисы">
       <div className={s.drag} data-tauri-drag-region />
-      <div className={s.list} role="tablist" aria-orientation="vertical" aria-label="Сервисы">
+      <div className={s.list} role="tablist" onKeyDown={moveFocus} aria-orientation="vertical" aria-label="Сервисы">
         {SERVICES.map((info) => {
           const on = !mine && info.id === current
           const out =
@@ -39,6 +55,8 @@ export function ServiceRail() {
               type="button"
               role="tab"
               aria-selected={on}
+              aria-label={title}
+              tabIndex={on ? 0 : -1}
               title={title}
               className={s.service}
               data-on={on || undefined}
@@ -56,7 +74,8 @@ export function ServiceRail() {
           type="button"
           role="tab"
           aria-selected={mine}
-          title="Alcyrel — недавние и альбомы"
+          tabIndex={mine ? 0 : -1}
+          title="Alcyrel — поиск, недавние, плейлисты и статистика"
           className={s.service}
           data-mine="true"
           data-on={mine || undefined}

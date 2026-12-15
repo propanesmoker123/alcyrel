@@ -17,6 +17,11 @@ export function HotkeyInput({ value, conflict, failed, onChange, label }: Props)
   useEffect(() => {
     if (!listening) return
     const onKey = (e: KeyboardEvent) => {
+      // Escape or plain Tab leaves capture. Don't trap keyboard users or bind a navigation key by mistake.
+      if (e.key === 'Tab' && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        setListening(false)
+        return
+      }
       e.preventDefault()
       e.stopPropagation()
       if (e.key === 'Escape') {
@@ -38,18 +43,23 @@ export function HotkeyInput({ value, conflict, failed, onChange, label }: Props)
     return () => window.removeEventListener('keydown', onKey, true)
   }, [listening, onChange])
 
+  const warning = failed ? 'Занято другой программой' : conflict ? 'Уже используется' : ''
+  const formatted = prettyAccelerator(value)
   return (
     <button
       type="button"
       className={s.kbd}
-      aria-label={`${label}: ${value ? prettyAccelerator(value) : 'не назначено'}`}
+      aria-label={`${label}: ${listening ? 'нажмите сочетание' : formatted || 'не назначено'}${warning ? '. ' + warning : ''}`}
+      aria-pressed={listening}
       data-listening={listening || undefined}
       data-conflict={conflict || failed || undefined}
       title={failed ? 'Сочетание занято другой программой' : conflict ? 'Это сочетание уже назначено другому действию' : 'Нажмите, чтобы изменить'}
       onClick={() => setListening((v) => !v)}
       onBlur={() => setListening(false)}
     >
-      {listening ? 'Нажмите сочетание…' : value ? prettyAccelerator(value) : 'Не назначено'}
+      {listening ? 'Нажмите сочетание…' : value
+        ? formatted.split(' ').map((part, i) => <kbd key={i}>{part}</kbd>)
+        : 'Не назначено'}
     </button>
   )
 }

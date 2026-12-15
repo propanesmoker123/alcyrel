@@ -152,9 +152,8 @@ export function AlbumPage({ id }: { id: string }) {
           </span>
         </button>
         <div style={{ minWidth: 0 }}>
-          <div className={s.heroKind}>{shared ? 'Общий альбом' : 'Альбом Alcyrel'}</div>
           <h1 className={s.heroTitle}>{name}</h1>
-          <div className={s.heroMeta}>{[`${tracks.length} ${pluralRu(tracks.length, 'трек', 'трека', 'треков')}`, total ? formatLongDuration(total) : null].filter(Boolean).join(' · ')}</div>
+          <div className={s.heroMeta}>{[shared ? 'Общий альбом' : null, `${tracks.length} ${pluralRu(tracks.length, 'трек', 'трека', 'треков')}`, total ? formatLongDuration(total) : null].filter(Boolean).join(' · ')}</div>
           <div className={s.heroActions}>
             <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source })}>
               <IconPlay size={15} /> Слушать

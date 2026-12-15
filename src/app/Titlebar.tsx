@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, Copy, Expand, Minus, Shrink, Square, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { IconButton } from '../components/controls'
-import { invoke, isTauri } from '../lib/tauri'
+import { invoke, isNativeWindow } from '../lib/tauri'
 import s from './App.module.css'
 import { useChrome } from './chrome'
 import { useRouter } from './router'
@@ -14,6 +14,7 @@ async function win() {
 
 /** Our borderless fullscreen is driven directly via Win32, so ask the backend instead of tao's flag. */
 function queryFullscreen(): Promise<boolean> {
+  if (import.meta.env.MODE === 'offline-showcase') return win().then((w) => w.isFullscreen())
   return invoke<boolean>('window_is_fullscreen').catch(() => useUi.getState().fullscreen)
 }
 
@@ -23,7 +24,7 @@ export function WindowControls() {
   const toggleFullscreen = useUi((u) => u.toggleFullscreen)
 
   useEffect(() => {
-    if (!isTauri()) return
+    if (!isNativeWindow()) return
     let disposed = false
     let un: (() => void) | undefined
     void win()
@@ -48,7 +49,7 @@ export function WindowControls() {
       un?.()
     }
   }, [])
-  if (!isTauri()) return <div />
+  if (!isNativeWindow()) return <div />
   return (
     // the block spans the whole right part of the title bar: it must drag the window too (its buttons still click)
     <div className={s.windowControls} data-tauri-drag-region>

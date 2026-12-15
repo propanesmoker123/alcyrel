@@ -249,3 +249,44 @@ test('an unplayable SoundCloud row says how to play it', () => {
   expect(unplayableHint({ ...t, playable: true }, 'signed-out')).toBeUndefined()
   expect(unplayableHint({ ...t, service: undefined }, 'signed-out')).toBeUndefined()
 })
+
+describe('SoundCloud UI ordering and retry', () => {
+  test('a failed status refresh cannot undo a more recent window result', async () => {
+    const tauri = await import('../lib/tauri')
+    const desktop = vi.spyOn(tauri, 'isTauri').mockReturnValue(true)
+    let finish!: (state: unknown) => void
+    const invoke = vi.spyOn(tauri, 'invoke').mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    try {
+      const pending = useScSession.getState().refresh()
+      desktop.mockReturnValue(false)
+      applyStatus({ state: 'signed-in', user: { id: 7, name: 'demo' } })
+      finish({ state: 'signed-out' })
+      await pending
+      applyLoginFailed({ cancelled: false, message: 'Previous window' })
+      expect(useScSession.getState()).toMatchObject({ phase: 'signed-in', user: { id: 7 }, error: null })
+    } finally { desktop.mockRestore(); invoke.mockRestore() }
+  })
+
+  test('closing before the profile is confirmed leaves an actionable retry', async () => {
+    const tauri = await import('../lib/tauri')
+    const invoke = vi.spyOn(tauri, 'invoke').mockResolvedValueOnce({ state: 'signed-out' })
+      .mockResolvedValueOnce({ state: 'signed-in', user: { id: 23, name: 'demo' } })
+    useScSession.setState({ phase: 'signed-out', browserAvailable: true })
+    try {
+      await useScSession.getState().loginInBrowser()
+      expect(useScSession.getState()).toMatchObject({ phase: 'signed-out', browserPending: false, error: expect.stringContaining('не подтвердил') })
+      await useScSession.getState().loginInBrowser()
+      expect(useScSession.getState()).toMatchObject({ phase: 'signed-in', user: { id: 23 }, error: null })
+    } finally { invoke.mockRestore() }
+  })
+
+  test('unavailable or expired login never shows the raw technical payload', () => {
+    useScSession.setState({ phase: 'signed-out', signingIn: true })
+    applyLoginFailed({ cancelled: false, message: 'expired' })
+    expect(useScSession.getState().error).toContain('истекло')
+    applyLoginFailed({ cancelled: false, message: 'service error: {field: 42}' })
+    expect(useScSession.getState().error).toBe('Не получилось войти в SoundCloud')
+    applyLoginFailed({ cancelled: true, message: 'closed' })
+    expect(useScSession.getState()).toMatchObject({ signingIn: false, loginGuidance: null, error: null })
+  })
+})

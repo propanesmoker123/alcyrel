@@ -124,6 +124,44 @@ describe('stored records on relays', () => {
 })
 
 describe('asking the relays', () => {
+  test('lazy subscriptions stop reconnecting when idle and back off while down', async () => {
+    vi.useFakeTimers()
+    const url = 'wss://offline'
+    let attempts = 0
+    class CountedSocket extends FakeSocket {
+      constructor(address: string) { super(address); attempts++ }
+    }
+    FakeSocket.down.add(url)
+    const store = openRelayStore({
+      lazy: true, relays: [url], keys: schnorr.keygen(),
+      WebSocketImpl: CountedSocket as unknown as typeof WebSocket, onRecord() {},
+    })
+    try {
+      expect(attempts).toBe(0)
+      store.watch(['tag'])
+      expect(attempts).toBe(1)
+      await vi.advanceTimersByTimeAsync(2002)
+      expect(attempts).toBe(2)
+      await vi.advanceTimersByTimeAsync(3999)
+      expect(attempts).toBe(2)
+      await vi.advanceTimersByTimeAsync(2)
+      expect(attempts).toBe(3)
+      store.watch([])
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(attempts).toBe(3)
+      FakeSocket.down.delete(url)
+      store.watch(['other'])
+      await vi.advanceTimersByTimeAsync(10)
+      expect(store.up()).toBe(true)
+      store.watch([])
+      expect(store.up()).toBe(false)
+    } finally {
+      store.close()
+      FakeSocket.down.delete(url)
+      vi.useRealTimers()
+    }
+  })
+
   test('watching the same tags again asks the relays for nothing new', async () => {
     const a = device()
     await until(() => (FakeSocket.hub.get('wss://r1')?.size ?? 0) > 0 && (FakeSocket.hub.get('wss://r2')?.size ?? 0) > 0)

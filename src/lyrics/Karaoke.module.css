@@ -1,0 +1,118 @@
+/* All nine looks sample one normalized, audio-clock-driven value. Pausing or seeking
+   does not leave a timer, animation or offset running independently of the song. */
+.glyph {
+  --wp: calc(var(--progress, 0) * 100%);
+}
+.stage[data-karaoke] .active .glyph {
+  --arc: sin(calc(var(--progress, 0) * 180deg));
+  --ice: color-mix(in oklab, #dcefff 75%, var(--ly-c2, #7ab4ff));
+  --sun: color-mix(in oklab, #fff1dc 76%, var(--ly-c1, #ffc07c));
+  --rose: color-mix(in oklab, #ffe3f8 72%, var(--ly-c3, #fc80b0));
+  --ink: var(--ly-ink-a, #fff6ef);
+  --dim: var(--ly-unsung, #9291a9);
+  position: relative;
+  display: inline-block;
+  isolation: isolate;
+  color: var(--ink);
+  --sweep: linear-gradient(90deg, var(--ink) calc(var(--wp) - 3%), var(--sun) var(--wp), var(--dim) calc(var(--wp) + 3%));
+  background-image: var(--sweep);
+  background-clip: text;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  transition: none;
+}
+.stage .glyph::before, .stage .glyph::after { pointer-events: none; }
+
+/* Paint moving detail inside the real letterforms without copying the text
+   or changing the clock, spacing or layout of the selected base look. */
+.stage[data-karaoke] .active .glyph[data-word-active][data-motif] {
+  background-image: var(--motif-ink), var(--sweep);
+}
+.stage[data-karaoke='prism'] .active .glyph[data-word-active][data-motif] {
+  background-size: 100% 100%, var(--wp) 100%, 100% 100%;
+}
+
+/* Soft front with a pearl highlight. */
+.stage[data-karaoke='silk'] .active .glyph {
+  --sweep: linear-gradient(90deg, var(--ink) calc(var(--wp) - 16%), #fffdf6 var(--wp), var(--dim) calc(var(--wp) + 13%));
+}
+.stage[data-karaoke='neon'] .active .glyph[data-word-active] {
+  filter: drop-shadow(0 0 calc(.16em + .3em * var(--arc)) #a78bfa);
+  --ink: #f5e7ff;
+  --sun: #ffbcf0;
+}
+.stage[data-karaoke='neon'] .active .glyph[data-word-active]::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0 -.25em;
+  border-radius: 50%;
+  background: radial-gradient(ellipse, #b470ff55, transparent 73%);
+  opacity: var(--arc);
+}
+.stage[data-karaoke='prism'] .active .glyph {
+  --sweep: linear-gradient(105deg, #a4eaff 0%, #dccaff 34%, #ffb5d1 66%, #ffe0a8 100%),
+    linear-gradient(var(--dim) 0 100%);
+  background-repeat: no-repeat;
+  background-size: var(--wp) 100%, 100% 100%;
+}
+.stage[data-karaoke='comet'] .active .glyph[data-word-active]::after {
+  content: '';
+  position: absolute;
+  left: var(--wp);
+  bottom: .02em;
+  width: min(64%, 1.65em);
+  height: .09em;
+  border-radius: 1em;
+  transform: translateX(-92%);
+  background: linear-gradient(90deg, transparent, #ffb16a 76%, #fff9d5);
+  filter: drop-shadow(0 0 .14em #ff9457);
+  opacity: var(--arc);
+}
+.stage[data-karaoke='bounce'] .active .glyph[data-word-active] {
+  --spring: sin(calc(var(--progress, 0) * 360deg));
+  transform-origin: center bottom;
+  transform: translateY(calc(-.12em * var(--arc))) scale(calc(1 + .04 * var(--arc)), calc(1 + .105 * var(--spring)));
+  --ink: var(--rose);
+}
+.stage[data-karaoke='liquid'] .active .glyph {
+  --sweep: linear-gradient(0deg, #91dfec calc(var(--wp) - 12%), #c8fffa var(--wp), var(--dim) calc(var(--wp) + 5%));
+}
+.stage[data-karaoke='orbit'] .active .glyph[data-word-active]::before {
+  content: '';
+  position: absolute;
+  top: .04em;
+  left: var(--wp);
+  width: .18em;
+  height: .18em;
+  border-radius: 50%;
+  background: #fff8e6;
+  box-shadow: 0 0 .18em #ffd9a3, 0 0 .4em #ffb270;
+  opacity: min(1, calc(var(--arc) * 3));
+  transform: translate(-50%, calc(-.27em * var(--arc)));
+}
+.stage[data-karaoke='bloom'] .active .glyph {
+  --sweep: radial-gradient(ellipse farthest-corner, var(--rose) calc(var(--wp) - 12%), var(--ink) var(--wp), var(--dim) calc(var(--wp) + 6%));
+}
+.stage[data-karaoke='spectrum'] .active .glyph[data-word-active]::after {
+  content: '';
+  position: absolute;
+  width: min(94%, 3.1em);
+  height: .22em;
+  left: 50%;
+  bottom: -.045em;
+  opacity: var(--arc);
+  background: repeating-linear-gradient(90deg, #9df8d8 0 2px, transparent 2px 4px);
+  transform-origin: center bottom;
+  transform: translateX(-50%) scaleY(calc(.46 + .49 * var(--arc) + .46 * var(--vocal, 0)));
+  clip-path: polygon(0 67%, 14% 32%, 25% 62%, 40% 0, 56% 46%, 70% 19%, 83% 62%, 95% 43%, 100% 60%, 100% 100%, 0 100%);
+}
+@media (forced-colors: active) {
+  .stage .active .glyph {
+    color: CanvasText !important;
+    -webkit-text-fill-color: CanvasText !important;
+    background: none !important;
+    filter: none !important;
+  }
+  .stage .active .glyph[data-word-active] { text-decoration: underline; }
+}

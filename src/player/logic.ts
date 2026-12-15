@@ -1,5 +1,5 @@
 import { serviceOf, type Track } from '../vk/models'
-import { current, upcoming, type QueueState } from './queue'
+import { current, type QueueState } from './queue'
 
 /** VK signs stream URLs for a limited time; refresh well before they expire. */
 export const URL_MAX_AGE_MS = 2 * 3600_000
@@ -42,7 +42,12 @@ export function remainingSeconds(q: QueueState<Track> | null, position: number):
   if (!q) return 0
   const cur = current(q)
   if (!cur) return 0
-  return Math.max(0, cur.duration - position) + upcoming(q).reduce((sum, t) => sum + t.duration, 0)
+  let seconds = Math.max(0, (cur.duration || 0) - position)
+  for (let pos = q.pos + 1; pos < q.order.length; pos++) {
+    const track = q.items[q.order[pos]]
+    if (track.playable && track.duration > 0) seconds += track.duration
+  }
+  return seconds
 }
 
 /** Seconds really heard between two time updates: ordinary playback steps only, never a seek. */

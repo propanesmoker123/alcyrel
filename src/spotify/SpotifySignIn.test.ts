@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   browserBusy: false,
 }))
 
+vi.mock('../onboarding/ChromeLoginButton', () => ({ ChromeLoginButton: () => 'Войти через Chrome' }))
 vi.mock('../lib/tauri', () => ({
   isTauri: () => state.tauri,
   invoke: vi.fn(),
@@ -34,7 +35,7 @@ vi.mock('./SpotifyBrowserAccount', () => ({
 const { SpotifyLoginButtons, SpotifySignIn } = await import('./SpotifySignIn')
 
 describe('Spotify sign-in options', () => {
-  test('renders a single primary in-app login button without a separate browser button', () => {
+  test('offers the Chrome extension alongside the primary Spotify login', () => {
     for (const tauri of [true, false]) {
       state.tauri = tauri
       state.loginOpen = false
@@ -44,6 +45,7 @@ describe('Spotify sign-in options', () => {
       state.loginGuidance = null
 
       const markup = renderToStaticMarkup(createElement(SpotifySignIn))
+      expect(markup).toContain('Войти через Chrome')
       expect(markup).toMatch(/<button[^>]*data-variant="primary"[^>]*data-size="lg"[^>]*>Войти в приложении<\/button>/)
       expect(markup).not.toContain('Войти через браузер')
       expect(markup).not.toContain('Открыть Spotify в браузере')

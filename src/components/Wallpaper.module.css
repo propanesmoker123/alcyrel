@@ -31,6 +31,12 @@
 .layer {
   z-index: -1;
 }
+.layer[data-mesh]::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(rgba(8, 9, 15, 0.07), rgba(9, 10, 16, 0.38) 42%, rgba(11, 12, 17, 0.92));
+}
 
 .npLayer {
   z-index: 0;
@@ -40,6 +46,20 @@
 .layer[data-paused],
 .npLayer[data-paused],
 .pulseWrap[data-paused] {
+  display: none;
+}
+
+/* Keep static swatch previews visible while freezing orb/wash animations and beat transforms. */
+.pulseWrap[data-static] {
+  transform: none;
+  will-change: auto;
+}
+.pulseWrap[data-static] .mesh i,
+.pulseWrap[data-static] .coverWash img {
+  animation: none;
+  will-change: auto;
+}
+.pulseWrap[data-static] .kickBloom {
   display: none;
 }
 
@@ -61,10 +81,10 @@
   transform: translateZ(0) scale(calc(1 + var(--wp-energy) * 0.045 + var(--wp-kick) * 0.065));
   will-change: transform;
   transition:
-    --c1 1.3s cubic-bezier(0.22, 1, 0.36, 1),
-    --c2 1.3s cubic-bezier(0.22, 1, 0.36, 1),
-    --c3 1.3s cubic-bezier(0.22, 1, 0.36, 1),
-    --c4 1.3s cubic-bezier(0.22, 1, 0.36, 1);
+    --c1 var(--dur-palette) var(--ease-out),
+    --c2 var(--dur-palette) var(--ease-out),
+    --c3 var(--dur-palette) var(--ease-out),
+    --c4 var(--dur-palette) var(--ease-out);
 }
 
 /* Sculpted multi-orb mesh: compact focal clouds (40-48%) separated by deep dark contrast space */
@@ -74,6 +94,10 @@
   background: radial-gradient(85% 80% at 50% 50%, color-mix(in oklab, var(--c4) 48%, #040407) 0%, #040407 82%);
   filter: blur(calc(32px + var(--wp-blur, 0px) * 0.55)) saturate(1.26);
   transform: translateZ(0);
+}
+
+.pulseWrap[data-cover] .mesh {
+  filter: blur(calc(32px + var(--wp-blur, 0px) * 0.55)) saturate(1.02);
 }
 
 .mesh i {
@@ -151,11 +175,11 @@
 .coverWash {
   position: absolute;
   inset: 0;
-  opacity: 0.2;
+  opacity: 0.14;
   mix-blend-mode: soft-light;
-  filter: blur(68px) saturate(1.4);
+  filter: blur(68px) saturate(1.05);
   transform: translateZ(0);
-  transition: opacity 0.9s var(--ease-out);
+  transition: opacity var(--dur-palette) var(--ease-out);
 }
 
 .coverWash[data-muted] {
@@ -270,4 +294,40 @@
   .kickBloom {
     display: none;
   }
+}
+
+/* The foreground player already has a particle canvas. Composite one drifting
+   cover-coloured surface behind it rather than blurring five moving layers. */
+.playerMesh {
+  position: absolute;
+  inset: -8%;
+  background:
+    radial-gradient(ellipse 38% 48% at 26% 25%, color-mix(in oklab, var(--c1) 79%, transparent), transparent 86%),
+    radial-gradient(ellipse 42% 53% at 72% 30%, color-mix(in oklab, var(--c2) 70%, transparent), transparent 84%),
+    radial-gradient(ellipse 42% 46% at 44% 83%, color-mix(in oklab, var(--c3) 69%, transparent), transparent 83%),
+    radial-gradient(ellipse 84% 92% at 50% 50%, color-mix(in oklab, var(--c4) 46%, #06060a), #06060a 84%);
+  animation: playerDrift 24s ease-in-out alternate infinite;
+  animation-play-state: var(--player-drift-state, running);
+}
+.npLayer .grain { mix-blend-mode: normal; opacity: .022; }
+.playerMesh[data-resting] { animation-play-state: paused; }
+.pulseWrap[data-static] .playerMesh { animation: none; }
+@keyframes playerDrift {
+  from { transform: translate3d(-3%, 2%, 0) scale(1.02); }
+  54% { transform: translate3d(2%, 1%, 0) scale(1.07); }
+  to { transform: translate3d(3%, -3%, 0) scale(1.03); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .playerMesh { animation: none; }
+}
+
+.pulseWrap[data-player] {
+  transform: none;
+  will-change: auto;
+}
+.pulseWrap[data-player] .playerMesh {
+  inset: -5%;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pulseWrap[data-player] .playerMesh { animation: none; }
 }

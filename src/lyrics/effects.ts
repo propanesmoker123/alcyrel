@@ -1,3 +1,4 @@
+import { paymentContext } from './meaning'
 import type { ParticleStyle } from '../lib/settings'
 import type { Lyrics, LyricsLine } from '../vk/models'
 import type { TimedWord } from './timing'
@@ -98,99 +99,104 @@ const SEMANTIC_RULES: readonly SemanticRule[] = [
   {
     fx: 'ballistic',
     weight: 4.5,
-    re: /^(?:bullet[\p{L}\p{N}]*|gun(?:s|shot[\p{L}\p{N}]*|fire)?|shoot[\p{L}\p{N}]*|shot(?:s)?|trigger[\p{L}\p{N}]*|recoil|ricochet[\p{L}\p{N}]*|sniper[\p{L}\p{N}]*|rifle[\p{L}\p{N}]*|glock[\p{L}\p{N}]*|draco|choppa|uzi|ak47|ammo|caliber|crosshair[\p{L}\p{N}]*|aim(?:ing)?|headshot[\p{L}\p{N}]*|shell(?:s)?|hollow(?:s)?|mag(?:azine)?|revolver|pistol[\p{L}\p{N}]*|пул[яиюей][\p{L}\p{N}]*|выстрел[\p{L}\p{N}]*|стреля[\p{L}\p{N}]*|застрел[\p{L}\p{N}]*|пристрел[\p{L}\p{N}]*|курок|курк[\p{L}\p{N}]*|обойм[\p{L}\p{N}]*|патрон[\p{L}\p{N}]*|гильз[\p{L}\p{N}]*|рикошет[\p{L}\p{N}]*|ствол(?:ы|а|ом|ов)?|пистолет[\p{L}\p{N}]*|револьвер[\p{L}\p{N}]*|глок[\p{L}\p{N}]*|калаш[\p{L}\p{N}]*|автомат[\p{L}\p{N}]*|снайпер[\p{L}\p{N}]*|прицел[\p{L}\p{N}]*|мишен[\p{L}\p{N}]*|калибр[\p{L}\p{N}]*|дроб[ьию]|картеч[\p{L}\p{N}]*|залп[\p{L}\p{N}]*)$/u,
+    re: /^(?:bullet.*|gun(?:s|shot.*|fire)?|shoot.*|shot(?:s)?|trigger.*|recoil|ricochet.*|sniper.*|rifle.*|glock.*|draco|choppa|uzi|ak47|ammo|caliber|crosshair.*|aim(?:ing)?|headshot.*|shell(?:s)?|hollow(?:s)?|mag(?:azine)?|revolver|pistol.*|пул[яиюей].*|выстрел.*|стреля.*|застрел.*|пристрел.*|курок|курк.*|обойм.*|патрон.*|гильз.*|рикошет.*|ствол(?:ы|а|ом|ов)?|пистолет.*|револьвер.*|глок.*|калаш.*|автомат.*|снайпер.*|прицел.*|мишен.*|калибр.*|дроб[ьию]|картеч.*|залп.*)$/u,
   },
   {
     fx: 'teardrop',
     weight: 4.3,
-    re: /^(?:tear(?:s|drop[\p{L}\p{N}]*|stained)?|cry(?:ing|ied)?|wept|weep[\p{L}\p{N}]*|sob(?:s|bing|bed)?|raindrop[\p{L}\p{N}]*|droplet[\p{L}\p{N}]*|drip(?:s|ping|ped)?|dew(?:drop)?|downpour|drenched|soaked|слез[аыуеой]?[\p{L}\p{N}]*|плач(?:у|ешь|ет|ем|ут|а)?|заплак[\p{L}\p{N}]*|расплак[\p{L}\p{N}]*|рыда[\p{L}\p{N}]*|всхлип[\p{L}\p{N}]*|капл[яиеюей][\p{L}\p{N}]*|капа[\p{L}\p{N}]*|ливен[\p{L}\p{N}]*|ливн[\p{L}\p{N}]*|рос[аыуеой]|промок[\p{L}\p{N}]*|насквозь|влажн[\p{L}\p{N}]*|стека[\p{L}\p{N}]*|lagrima[\p{L}\p{N}]*|larme[\p{L}\p{N}]*)$/u,
+    re: /^(?:tears?|teardrops?|tearstained|cry|cries|cried|crying|cryin|wept|weeps?|weeping|sob(?:s|bing|bed)?|raindrops?|droplets?|drip(?:s|ping|ped)?|dew(?:drop)?|downpour|drenched|soaked|слез(?:а|ы|у|е|ой|ою|ам|ами|ах|инк[аиу]|инкой|к[аиу])?|плач(?:у|ь|ешь|ет|ем|ут|ете|а)?|(?:за|рас)?плак(?:ать|ал|ала|али|ался|алась|ались|аться)|заплач(?:у|ет|ешь|ут)|рыда(?:ть|л|ла|ли|ю|ешь|ет|ют)|всхлип(?:ы|нул|нула|ываю)?|капл(?:я|и|е|ю|ей|ями)|капель|капа(?:ть|ет|ют)|ливень|ливн(?:я|и|ем|ю|ей)|рос[аыуеой]|промок(?:ла|ли|ну)?|насквозь|влажн(?:ый|ая|ые)|стека(?:ть|ет|ют)|l[aá]grimas?|larmes?)$/u,
   },
   {
     fx: 'lightning',
     weight: 4.3,
-    re: /^(?:lightning|thunderbolt[\p{L}\p{N}]*|volt(?:s|age)?|watt(?:s)?|shock(?:ed|ing|wave)?|electr[\p{L}\p{N}]*|spark(?:s|ing)?|flash(?:es|ed|ing)?|strobe(?:s)?|laser(?:s)?|plasma|arc(?:s)?|surge|zap[\p{L}\p{N}]*|taser|highvoltage|молни[\p{L}\p{N}]*|разряд[\p{L}\p{N}]*|ток(?:а|ом|у|и)?|электр[\p{L}\p{N}]*|искр[аыуеой]?[\p{L}\p{N}]*|вспыш[\p{L}\p{N}]*|вспых[\p{L}\p{N}]*|стробоскоп[\p{L}\p{N}]*|лазер[\p{L}\p{N}]*|плазм[\p{L}\p{N}]*|шокер[\p{L}\p{N}]*|коротк[\p{L}\p{N}]*|напряжен[\p{L}\p{N}]*|ослепител[\p{L}\p{N}]*)$/u,
+    re: /^(?:lightning|thunderbolt.*|volt(?:s|age)?|watt(?:s)?|shock(?:ed|ing|wave)?|electr.*|spark(?:s|ing)?|flash(?:es|ed|ing)?|strobe(?:s)?|laser(?:s)?|plasma|arc(?:s)?|surge|zap.*|taser|highvoltage|молни.*|разряд.*|ток(?:а|ом|у|и)?|электр.*|искр[аыуеой]?.*|вспыш.*|вспых.*|стробоскоп.*|лазер.*|плазм.*|шокер.*|коротк.*|напряжен.*|ослепител.*)$/u,
   },
   {
     fx: 'phantom',
     weight: 4.2,
-    re: /^(?:ghost[\p{L}\p{N}]*|phantom[\p{L}\p{N}]*|specter|spectre|spirit(?:s)?|die(?:d|s)?|dying|death|dead(?:ly)?|corpse(?:s)?|grave(?:s|yard)?|coffin(?:s)?|tomb(?:s|stone)?|cemetery|skull(?:s)?|skeleton[\p{L}\p{N}]*|bone(?:s)?|vamp(?:ire[\p{L}\p{N}]*)?|witch[\p{L}\p{N}]*|monster(?:s)?|demon(?:s|ic)?|reaper|nightmare(?:s)?|curse(?:d|s)?|haunt[\p{L}\p{N}]*|abyss|darkness|doom(?:ed)?|funeral|morgue|kill(?:s|ed|er|ing)?|murder[\p{L}\p{N}]*|homicid[\p{L}\p{N}]*|призрак[\p{L}\p{N}]*|привидени[\p{L}\p{N}]*|фантом[\p{L}\p{N}]*|дух(?:и|ов|ам)?|умр(?:у|ешь|ет|ем|ут)|умер[\p{L}\p{N}]*|умир[\p{L}\p{N}]*|смерт[\p{L}\p{N}]*|мертв[\p{L}\p{N}]*|труп(?:ы|ов)?|могил[\p{L}\p{N}]*|гроб[\p{L}\p{N}]*|кладбищ[\p{L}\p{N}]*|склеп[\p{L}\p{N}]*|морг[\p{L}\p{N}]*|череп[\p{L}\p{N}]*|скелет[\p{L}\p{N}]*|кост[ьией][\p{L}\p{N}]*|вампир[\p{L}\p{N}]*|ведьм[\p{L}\p{N}]*|монстр[\p{L}\p{N}]*|чудовищ[\p{L}\p{N}]*|кошмар[\p{L}\p{N}]*|прокля[\p{L}\p{N}]*|казн[\p{L}\p{N}]*|похорон[\p{L}\p{N}]*|убий[\p{L}\p{N}]*|убил[\p{L}\p{N}]*|убить|убь[юешьет]|бездна|бездн[\p{L}\p{N}]*|пропаст[\p{L}\p{N}]*|потусторон[\p{L}\p{N}]*|летуч[\p{L}\p{N}]*|катакомб[\p{L}\p{N}]*|muerte|mort|tod)$/u,
+    re: /^(?:ghost.*|phantom.*|specter|spectre|spirit(?:s)?|die(?:d|s)?|dying|death|dead(?:ly)?|corpse(?:s)?|grave(?:s|yard)?|coffin(?:s)?|tomb(?:s|stone)?|cemetery|skull(?:s)?|skeleton.*|bone(?:s)?|vamp(?:ire.*)?|witch.*|monster(?:s)?|demon(?:s|ic)?|reaper|nightmare(?:s)?|curse(?:d|s)?|haunt.*|abyss|darkness|doom(?:ed)?|funeral|morgue|kill(?:s|ed|er|ing)?|murder.*|homicid.*|призрак.*|привидени.*|фантом.*|дух(?:и|ов|ам)?|умр(?:у|ешь|ет|ем|ут)|умер.*|умир.*|смерт.*|мертв.*|труп(?:ы|ов)?|могил.*|гроб.*|кладбищ.*|склеп.*|морг.*|череп.*|скелет.*|кост[ьией].*|вампир.*|ведьм.*|монстр.*|чудовищ.*|кошмар.*|прокля.*|казн.*|похорон.*|убий.*|убил.*|убить|убь[юешьет]|бездна|бездн.*|пропаст.*|потусторон.*|летуч.*|катакомб.*|muerte|mort|tod)$/u,
   },
   {
     fx: 'glitch',
     weight: 4,
-    re: /^(?:glitch(?:es|ed|ing)?|static|matrix|corrupt(?:ed)?|distort(?:ed|ion)?|cyber(?:punk)?|simulac[\p{L}\p{N}]*|pixel[\p{L}\p{N}]*|reboot|syntax|malware|error(?:s)?|virus[\p{L}\p{N}]*|signal(?:s)?|fake|hologram[\p{L}\p{N}]*|tape(?:s)?|cassette(?:s)?|vhs|screen(?:s)?|monitor(?:s)?|autotune|overdrive|noise|radio|frequenc[\p{L}\p{N}]*|cipher|hack(?:ed|er|ing)?|android|cyborg|clone(?:s)?|bug(?:s)?|lag(?:s|ging)?|offline|online|delete(?:d)?|erase(?:d)?|circuit[\p{L}\p{N}]*|binary|digital|глюк[\p{L}\p{N}]*|глитч[\p{L}\p{N}]*|сбо[йия][\p{L}\p{N}]*|матриц[\p{L}\p{N}]*|помех[\p{L}\p{N}]*|пиксел[\p{L}\p{N}]*|аномал[\p{L}\p{N}]*|ошибк[\p{L}\p{N}]*|вирус[\p{L}\p{N}]*|фейк[\p{L}\p{N}]*|сигнал[\p{L}\p{N}]*|кибер[\p{L}\p{N}]*|кассет[\p{L}\p{N}]*|пленк[\p{L}\p{N}]*|вхс|экран[\p{L}\p{N}]*|монитор[\p{L}\p{N}]*|автотюн[\p{L}\p{N}]*|перегруз[\p{L}\p{N}]*|дисторшн|шум(?:ы|а|ом)?|радио|частот[\p{L}\p{N}]*|шифр[\p{L}\p{N}]*|взлом[\p{L}\p{N}]*|нейро[\p{L}\p{N}]*|робот[\p{L}\p{N}]*|клон[\p{L}\p{N}]*|симуляц[\p{L}\p{N}]*|баг(?:и|ов)?|лаг(?:и|ает)?|завис[\p{L}\p{N}]*|перезагруз[\p{L}\p{N}]*|удал(?:ить|ен[\p{L}\p{N}]*)|стер(?:еть|ла|ли|т)|оффлайн|онлайн|цифров[\p{L}\p{N}]*)$/u,
+    re: /^(?:glitch(?:es|ed|ing)?|static|matrix|corrupt(?:ed)?|distort(?:ed|ion)?|cyber(?:punk)?|simulac.*|pixel.*|reboot|syntax|malware|error(?:s)?|virus.*|signal(?:s)?|fake|hologram.*|tape(?:s)?|cassette(?:s)?|vhs|screen(?:s)?|monitor(?:s)?|autotune|overdrive|noise|radio|frequenc.*|cipher|hack(?:ed|er|ing)?|android|cyborg|clone(?:s)?|bug(?:s)?|lag(?:s|ging)?|offline|online|delete(?:d)?|erase(?:d)?|circuit.*|binary|digital|глюк.*|глитч.*|сбо[йия].*|матриц.*|помех.*|пиксел.*|аномал.*|ошибк.*|вирус.*|фейк.*|сигнал.*|кибер.*|кассет.*|пленк.*|вхс|экран.*|монитор.*|автотюн.*|перегруз.*|дисторшн|шум(?:ы|а|ом)?|радио|частот.*|шифр.*|взлом.*|нейро.*|робот.*|клон.*|симуляц.*|баг(?:и|ов)?|лаг(?:и|ает)?|завис.*|перезагруз.*|удал(?:ить|ен.*)|стер(?:еть|ла|ли|т)|оффлайн|онлайн|цифров.*)$/u,
   },
   {
     fx: 'intox',
     weight: 4,
-    re: /^(?:poison[\p{L}\p{N}]*|toxic|venom[\p{L}\p{N}]*|potion[\p{L}\p{N}]*|wock[\p{L}\p{N}]*|codeine|promethazine|lean|xan[\p{L}\p{N}]*|perc[\p{L}\p{N}]*|molly|ecstasy|euphoria|nirvana|trance|hypnot[\p{L}\p{N}]*|hallucin[\p{L}\p{N}]*|acid|henny|hennessy|tequila|whiskey|vodka|champagne|wine|liquor|cognac|absinthe|martini|cocktail(?:s)?|drunk|wasted|hangover|overdos[\p{L}\p{N}]*|sippin[\p{L}\p{N}]*|trippin[\p{L}\p{N}]*|poppin[\p{L}\p{N}]*|pill(?:s)?|syrup|nicotine|cigarette(?:s)?|ashtray|blunt(?:s)?|joint(?:s)?|dizzy|intoxic[\p{L}\p{N}]*|addict[\p{L}\p{N}]*|sedat[\p{L}\p{N}]*|dope|яд(?:а|у|ом|е|овит[\p{L}\p{N}]*)?|отрав[\p{L}\p{N}]*|токсик[\p{L}\p{N}]*|токсич[\p{L}\p{N}]*|зель[еяю][\p{L}\p{N}]*|дурман[\p{L}\p{N}]*|одурман[\p{L}\p{N}]*|пьян[\p{L}\p{N}]*|опьян[\p{L}\p{N}]*|хмел[\p{L}\p{N}]*|похмел[\p{L}\p{N}]*|овердоз[\p{L}\p{N}]*|передоз[\p{L}\p{N}]*|таблетк[\p{L}\p{N}]*|капсул[\p{L}\p{N}]*|сироп[\p{L}\p{N}]*|кодеин[\p{L}\p{N}]*|ксан[\p{L}\p{N}]*|перк[\p{L}\p{N}]*|эйфори[\p{L}\p{N}]*|экстаз[\p{L}\p{N}]*|нирван[\p{L}\p{N}]*|транс(?:е|а)?|гипноз[\p{L}\p{N}]*|галлюцинац[\p{L}\p{N}]*|трип(?:у[\p{L}\p{N}]*)?|угар[\p{L}\p{N}]*|виски|текил[\p{L}\p{N}]*|водк[\p{L}\p{N}]*|шампан[\p{L}\p{N}]*|вин[оауе]|коньяк[\p{L}\p{N}]*|абсент[\p{L}\p{N}]*|мартини|коктейл[\p{L}\p{N}]*|бокал[\p{L}\p{N}]*|никотин[\p{L}\p{N}]*|сигарет[\p{L}\p{N}]*|пепельниц[\p{L}\p{N}]*|косяк[\p{L}\p{N}]*|кайф[\p{L}\p{N}]*|доз[аыуе]|зависим[\p{L}\p{N}]*|веном|veneno|toxique)$/u,
+    re: /^(?:poison.*|toxic|venom.*|potion.*|wock.*|codeine|promethazine|lean|xan.*|perc.*|molly|ecstasy|euphoria|nirvana|trance|hypnot.*|hallucin.*|acid|henny|hennessy|tequila|whiskey|vodka|champagne|wine|liquor|cognac|absinthe|martini|cocktail(?:s)?|drunk|wasted|hangover|overdos.*|sippin.*|trippin.*|poppin.*|pill(?:s)?|syrup|nicotine|cigarette(?:s)?|ashtray|blunt(?:s)?|joint(?:s)?|dizzy|intoxic.*|addict.*|sedat.*|dope|яд(?:а|у|ом|е|овит.*)?|отрав.*|токсик.*|токсич.*|зель[еяю].*|дурман.*|одурман.*|пьян.*|опьян.*|хмел.*|похмел.*|овердоз.*|передоз.*|таблетк.*|капсул.*|сироп.*|кодеин.*|ксан.*|перк.*|эйфори.*|экстаз.*|нирван.*|транс(?:е|а)?|гипноз.*|галлюцинац.*|трип(?:у.*)?|угар.*|виски|текил.*|водк.*|шампан.*|вин[оауе]|коньяк.*|абсент.*|мартини|коктейл.*|бокал.*|никотин.*|сигарет.*|пепельниц.*|косяк.*|кайф.*|доз[аыуе]|зависим.*|веном|veneno|toxique)$/u,
   },
   {
     fx: 'fracture',
     weight: 4,
-    re: /^(?:slash[\p{L}\p{N}]*|slice[\p{L}\p{N}]*|knife|knives|scar(?:s|red)?|blood[\p{L}\p{N}]*|bleed[\p{L}\p{N}]*|wound[\p{L}\p{N}]*|stab[\p{L}\p{N}]*|razor[\p{L}\p{N}]*|katana|dagger[\p{L}\p{N}]*|blade[\p{L}\p{N}]*|sword(?:s)?|shatter[\p{L}\p{N}]*|splinter[\p{L}\p{N}]*|sever[\p{L}\p{N}]*|broken|break(?:s|ing)?|heartbreak[\p{L}\p{N}]*|crack(?:s|ed|ing)?|rip(?:s|ped|ping)?|torn|cut(?:s|ting)?|betray[\p{L}\p{N}]*|fang(?:s)?|thorn(?:s)?|claw(?:s)?|vein(?:s)?|choke[\p{L}\p{N}]*|strangl[\p{L}\p{N}]*|thirst(?:y)?|starv[\p{L}\p{N}]*|trap(?:ped)?|chain(?:s|ed)?|cage(?:d)?|нож(?:и|а|у|ом|ей)?|порез[\p{L}\p{N}]*|режет|режь|шрам[\p{L}\p{N}]*|рубец|рубц[\p{L}\p{N}]*|кров[ьию][\p{L}\p{N}]*|кровав[\p{L}\p{N}]*|кровоточ[\p{L}\p{N}]*|бритв[\p{L}\p{N}]*|ран[аыуе][\p{L}\p{N}]*|изран[\p{L}\p{N}]*|вдребезг[\p{L}\p{N}]*|осколк[\p{L}\p{N}]*|осколок|рассек[\p{L}\p{N}]*|катан[\p{L}\p{N}]*|кинжал[\p{L}\p{N}]*|лезви[\p{L}\p{N}]*|клинк[\p{L}\p{N}]*|клинок|меч(?:и|ом|а)?|разби[\p{L}\p{N}]*|сломан[\p{L}\p{N}]*|слома[\p{L}\p{N}]*|раскол[\p{L}\p{N}]*|трещин[\p{L}\p{N}]*|треск[\p{L}\p{N}]*|разорв[\p{L}\p{N}]*|рвет[\p{L}\p{N}]*|дыр[аыук][\p{L}\p{N}]*|клык[\p{L}\p{N}]*|шип(?:ы|ов|ами)|колюч[\p{L}\p{N}]*|когт[\p{L}\p{N}]*|цеп[ьией][\p{L}\p{N}]*|капкан[\p{L}\p{N}]*|клетк[аиуе]|петл[яиюе]|удуш[\p{L}\p{N}]*|задохн[\p{L}\p{N}]*|жажд[аыуеой]|голод[\p{L}\p{N}]*|вен[аыуах]|запясть[\p{L}\p{N}]*|преда[\p{L}\p{N}]*|sangre|blut)$/u,
+    re: /^(?:slash.*|slice.*|knife|knives|scar(?:s|red)?|blood.*|bleed.*|wound.*|stab.*|razor.*|katana|dagger.*|blade.*|sword(?:s)?|shatter.*|splinter.*|sever.*|broken|break(?:s|ing)?|heartbreak.*|crack(?:s|ed|ing)?|rip(?:s|ped|ping)?|torn|cut(?:s|ting)?|betray.*|fang(?:s)?|thorn(?:s)?|claw(?:s)?|vein(?:s)?|choke.*|strangl.*|thirst(?:y)?|starv.*|trap(?:ped)?|chain(?:s|ed)?|cage(?:d)?|нож(?:и|а|у|ом|ей)?|порез.*|режет|режь|шрам.*|рубец|рубц.*|кров[ьию].*|кровав.*|кровоточ.*|бритв.*|ран[аыуе].*|изран.*|вдребезг.*|осколк.*|осколок|рассек.*|катан.*|кинжал.*|лезви.*|клинк.*|клинок|меч(?:и|ом|а)?|разби.*|сломан.*|слома.*|раскол.*|трещин.*|треск.*|разорв.*|рвет.*|дыр[аыук].*|клык.*|шип(?:ы|ов|ами)|колюч.*|когт.*|цеп[ьией].*|капкан.*|клетк[аиуе]|петл[яиюе]|удуш.*|задохн.*|жажд[аыуеой]|голод.*|вен[аыуах]|запясть.*|преда.*|sangre|blut)$/u,
   },
   {
     fx: 'tremor',
     weight: 4,
-    re: /^(?:psycho[\p{L}\p{N}]*|crazy|insane|lunatic|unhinged|deranged|madness|maniac|panic[\p{L}\p{N}]*|rage|raging|furious|fury|wrath|hatred|hate(?:s|d)?|angry|anger|scream[\p{L}\p{N}]*|shriek[\p{L}\p{N}]*|howl[\p{L}\p{N}]*|yell[\p{L}\p{N}]*|chaos|chaotic|riot|mayhem|havoc|violent|violence|trembl[\p{L}\p{N}]*|shiver[\p{L}\p{N}]*|quake[\p{L}\p{N}]*|paranoid|paranoia|anxious|anxiety|nerve(?:s)?|nervous|agony|seizure|spasm|phobia|berserk|fear(?:s|less)?|terror|terrified|wild|reckless|suicidal|possessed|псих[\p{L}\p{N}]*|сумасшедш[\p{L}\p{N}]*|свихн[\p{L}\p{N}]*|чокнут[\p{L}\p{N}]*|безум[\p{L}\p{N}]*|маньяк[\p{L}\p{N}]*|ярост[\p{L}\p{N}]*|гнев[\p{L}\p{N}]*|злост[\p{L}\p{N}]*|ненавист[\p{L}\p{N}]*|ненавиж[\p{L}\p{N}]*|паник[\p{L}\p{N}]*|тревог[\p{L}\p{N}]*|тревож[\p{L}\p{N}]*|фоби[\p{L}\p{N}]*|нерв[\p{L}\p{N}]*|агони[\p{L}\p{N}]*|конвульс[\p{L}\p{N}]*|спазм[\p{L}\p{N}]*|ломк[аиуе]|истери[\p{L}\p{N}]*|хаос[\p{L}\p{N}]*|хаотич[\p{L}\p{N}]*|бунт[\p{L}\p{N}]*|дрож[\p{L}\p{N}]*|тряс[\p{L}\p{N}]*|крик[\p{L}\p{N}]*|крич[\p{L}\p{N}]*|ору|орет|вопл[\p{L}\p{N}]*|вой|воет|стон[\p{L}\p{N}]*|рыч[\p{L}\p{N}]*|бешен[\p{L}\p{N}]*|сорв[\p{L}\p{N}]*|страх[\p{L}\p{N}]*|ужас[\p{L}\p{N}]*|дик(?:ий|о|ая|ие)|параной[\p{L}\p{N}]*|суицид[\p{L}\p{N}]*|одержим[\p{L}\p{N}]*|бес(?:ы|ов|ами)|loco|rabia)$/u,
+    re: /^(?:psycho.*|crazy|insane|lunatic|unhinged|deranged|madness|maniac|panic.*|rage|raging|furious|fury|wrath|hatred|hate(?:s|d)?|angry|anger|scream.*|shriek.*|howl.*|yell.*|chaos|chaotic|riot|mayhem|havoc|violent|violence|trembl.*|shiver.*|quake.*|paranoid|paranoia|anxious|anxiety|nerve(?:s)?|nervous|agony|seizure|spasm|phobia|berserk|fear(?:s|less)?|terror|terrified|wild|reckless|suicidal|possessed|псих.*|сумасшедш.*|свихн.*|чокнут.*|безум.*|маньяк.*|ярост.*|гнев.*|злост.*|ненавист.*|ненавиж.*|паник.*|тревог.*|тревож.*|фоби.*|нерв.*|агони.*|конвульс.*|спазм.*|ломк[аиуе]|истери.*|хаос.*|хаотич.*|бунт.*|дрож.*|тряс.*|крик.*|крич.*|ору|орет|вопл.*|вой|воет|стон.*|рыч.*|бешен.*|сорв.*|страх.*|ужас.*|дик(?:ий|о|ая|ие)|параной.*|суицид.*|одержим.*|бес(?:ы|ов|ами)|loco|rabia)$/u,
   },
   {
     fx: 'ember',
     weight: 4,
-    re: /^(?:fire|fires|fiery|burn(?:s|ed|ing)?|flame(?:s|ing)?|blaze|blazing|inferno|ember(?:s)?|ash(?:es)?|coal(?:s)?|smolder[\p{L}\p{N}]*|torch(?:es)?|candle(?:s)?|lighter|match(?:es)?|lava|magma|volcan[\p{L}\p{N}]*|scorch[\p{L}\p{N}]*|ignite[\p{L}\p{N}]*|molten|fever|boil(?:s|ing)?|hell(?:fire)?|devil(?:s)?|satan|lucifer|arson|flare(?:s)?|crimson|scarlet|sunset|sunrise|desert|heat|hot|огонь|огн[яеюи][\p{L}\p{N}]*|огнен[\p{L}\p{N}]*|гор(?:ит|ят|ю|ишь|еть|ел[\p{L}\p{N}]*)|сгор[\p{L}\p{N}]*|догор[\p{L}\p{N}]*|пожар[\p{L}\p{N}]*|плам[яе][\p{L}\p{N}]*|пыла[\p{L}\p{N}]*|пепел|пепл[\p{L}\p{N}]*|дотла|угол[ьяей][\p{L}\p{N}]*|уголек|тле[еют][\p{L}\p{N}]*|факел[\p{L}\p{N}]*|свеч[аиуеой][\p{L}\p{N}]*|спичк[\p{L}\p{N}]*|зажигалк[\p{L}\p{N}]*|лава|магм[\p{L}\p{N}]*|вулкан[\p{L}\p{N}]*|раскал[\p{L}\p{N}]*|лихорадк[\p{L}\p{N}]*|кип(?:ит|ят|еть|яток)|пекл[оае]|ад(?:а|у|ом|е|ск[\p{L}\p{N}]*)?|дьявол[\p{L}\p{N}]*|сатан[\p{L}\p{N}]*|люцифер|демон[\p{L}\p{N}]*|жар(?:а|ко|кий|ом)?|зно[йя]|пустын[\p{L}\p{N}]*|закат[\p{L}\p{N}]*|рассвет[\p{L}\p{N}]*|багров[\p{L}\p{N}]*|жжет|испепел[\p{L}\p{N}]*|костер|костр[\p{L}\p{N}]*|fuego|flamme|feuer)$/u,
+    re: /^(?:fire|fires|fiery|burn(?:s|ed|ing)?|flame(?:s|ing)?|blaze|blazing|inferno|ember(?:s)?|ash(?:es)?|coal(?:s)?|smolder.*|torch(?:es)?|candle(?:s)?|lighter|match(?:es)?|lava|magma|volcan.*|scorch.*|ignite.*|molten|fever|boil(?:s|ing)?|hell(?:fire)?|devil(?:s)?|satan|lucifer|arson|flare(?:s)?|crimson|scarlet|sunset|sunrise|desert|heat|hot|огонь|огн[яеюи].*|огнен.*|гор(?:ит|ят|ю|ишь|еть|ел.*)|сгор.*|догор.*|пожар.*|плам[яе].*|пыла.*|пепел|пепл.*|дотла|угол[ьяей].*|уголек|тле[еют].*|факел.*|свеч[аиуеой].*|спичк.*|зажигалк.*|лава|магм.*|вулкан.*|раскал.*|лихорадк.*|кип(?:ит|ят|еть|яток)|пекл[оае]|ад(?:а|у|ом|е|ск.*)?|дьявол.*|сатан.*|люцифер|демон.*|жар(?:а|ко|кий|ом)?|зно[йя]|пустын.*|закат.*|рассвет.*|багров.*|жжет|испепел.*|костер|костр.*|fuego|flamme|feuer)$/u,
   },
   {
     fx: 'frost',
     weight: 4,
-    re: /^(?:ice|icy|iceberg(?:s)?|icicle(?:s)?|cold(?:er|est)?|freez[\p{L}\p{N}]*|frozen|frost[\p{L}\p{N}]*|snow[\p{L}\p{N}]*|winter|crystal[\p{L}\p{N}]*|blizzard[\p{L}\p{N}]*|glacier[\p{L}\p{N}]*|arctic|polar|north(?:ern)?|siberia|tundra|hail|sleet|permafrost|porcelain|marble|subzero|chill[\p{L}\p{N}]*|numb(?:ness)?|лед|льд[ауеы][\p{L}\p{N}]*|льдин[\p{L}\p{N}]*|ледян[\p{L}\p{N}]*|ледене[\p{L}\p{N}]*|гололед|айсберг[\p{L}\p{N}]*|сосульк[\p{L}\p{N}]*|холод[\p{L}\p{N}]*|хлад[\p{L}\p{N}]*|зим[аыуеой][\p{L}\p{N}]*|снег[\p{L}\p{N}]*|снеж[\p{L}\p{N}]*|сугроб[\p{L}\p{N}]*|мороз[\p{L}\p{N}]*|замерз[\p{L}\p{N}]*|мерзн[\p{L}\p{N}]*|продрог[\p{L}\p{N}]*|окочене[\p{L}\p{N}]*|кристалл[\p{L}\p{N}]*|хрустал[\p{L}\p{N}]*|фарфор[\p{L}\p{N}]*|мрамор[\p{L}\p{N}]*|север[\p{L}\p{N}]*|арктик[\p{L}\p{N}]*|сибирь|полюс[\p{L}\p{N}]*|январ[\p{L}\p{N}]*|феврал[\p{L}\p{N}]*|декабр[\p{L}\p{N}]*|стуж[\p{L}\p{N}]*|ине[йя]|вьюг[\p{L}\p{N}]*|метел[\p{L}\p{N}]*|айс|остыл[\p{L}\p{N}]*|hielo|glace|kalt|schnee)$/u,
+    re: /^(?:ice|icy|iceberg(?:s)?|icicle(?:s)?|cold(?:er|est)?|freez.*|frozen|frost.*|snow.*|winter|crystal.*|blizzard.*|glacier.*|arctic|polar|north(?:ern)?|siberia|tundra|hail|sleet|permafrost|porcelain|marble|subzero|chill.*|numb(?:ness)?|лед|льд[ауеы].*|льдин.*|ледян.*|ледене.*|гололед|айсберг.*|сосульк.*|холод.*|хлад.*|зим[аыуеой].*|снег.*|снеж.*|сугроб.*|мороз.*|замерз.*|мерзн.*|продрог.*|окочене.*|кристалл.*|хрустал.*|фарфор.*|мрамор.*|север.*|арктик.*|сибирь|полюс.*|январ.*|феврал.*|декабр.*|стуж.*|ине[йя]|вьюг.*|метел.*|айс|остыл.*|hielo|glace|kalt|schnee)$/u,
   },
   {
     fx: 'gleam',
     weight: 3.2,
-    re: /^(?:cash|money|bucks?|benjamins|hundreds|commas|bank|vault|rich|wealth[\p{L}\p{N}]*|million[\p{L}\p{N}]*|billion[\p{L}\p{N}]*|racks|bands|guap|gwap|rolex|cartier|gucci|prada|balenci[\p{L}\p{N}]*|diamond[\p{L}\p{N}]*|pearl(?:s)?|ruby|sapphire|emerald|platinum|chrome|silver|steel|gold(?:en)?|shine|shining|glow[\p{L}\p{N}]*|gleam[\p{L}\p{N}]*|glitter[\p{L}\p{N}]*|glint|sparkl[\p{L}\p{N}]*|blinding|spotlight|disco|club|paparazzi|glamour|swag|flex[\p{L}\p{N}]*|star(?:s|light)?|sun(?:light)?|moon(?:light)?|angel[\p{L}\p{N}]*|heaven[\p{L}\p{N}]*|halo|divine|god(?:dess)?|crown[\p{L}\p{N}]*|throne|royal|king|queen|luxury|drip|бриллиант[\p{L}\p{N}]*|алмаз[\p{L}\p{N}]*|жемчуг[\p{L}\p{N}]*|рубин[\p{L}\p{N}]*|сапфир[\p{L}\p{N}]*|изумруд[\p{L}\p{N}]*|золот[\p{L}\p{N}]*|серебр[\p{L}\p{N}]*|платин[\p{L}\p{N}]*|хром[\p{L}\p{N}]*|сталь[\p{L}\p{N}]*|глянец|глянц[\p{L}\p{N}]*|гламур[\p{L}\p{N}]*|дискошар[\p{L}\p{N}]*|клуб(?:е|ы|ах)?|вклубе|софит[\p{L}\p{N}]*|прожектор[\p{L}\p{N}]*|к[еэ]ш|мани|бабк(?:и|ах|ам)|бабл[оауе]|деньг[\p{L}\p{N}]*|денег|лаве|купюр[\p{L}\p{N}]*|наличк[\p{L}\p{N}]*|банкнот[\p{L}\p{N}]*|доллар[\p{L}\p{N}]*|евро|пачк[аиу]|миллион[\p{L}\p{N}]*|миллиард[\p{L}\p{N}]*|лямы?|ролекс[\p{L}\p{N}]*|картье|гуччи|прада|баленси[\p{L}\p{N}]*|сваг|свэг|флекс[\p{L}\p{N}]*|дрип|люкс[\p{L}\p{N}]*|карат[\p{L}\p{N}]*|корон[аыуе][\p{L}\p{N}]*|трон(?:е|а)?|корол[\p{L}\p{N}]*|королев[\p{L}\p{N}]*|бог(?:и|а|ом)?|божеств[\p{L}\p{N}]*|свято[йяеи]|нимб|звезд[\p{L}\p{N}]*|солнц[\p{L}\p{N}]*|лун[аыуеой]|ангел[\p{L}\p{N}]*|ра[йюе]|свет(?:а|у|ом|е|ит)?|ослеп[\p{L}\p{N}]*|блик(?:и|ов|ами)?|фейерверк[\p{L}\p{N}]*|салют[\p{L}\p{N}]*|сверк[\p{L}\p{N}]*|блеск[\p{L}\p{N}]*|блест[\p{L}\p{N}]*|сия[\p{L}\p{N}]*|diamant[\p{L}\p{N}]*|dinero)$/u,
+    re: /^(?:cash|money|bucks?|benjamins|hundreds|commas|bank|vault|rich|wealth.*|million.*|billion.*|racks|bands|guap|gwap|rolex|cartier|gucci|prada|balenci.*|diamond.*|pearl(?:s)?|ruby|sapphire|emerald|platinum|chrome|silver|steel|gold(?:en)?|shine|shining|glow.*|gleam.*|glitter.*|glint|sparkl.*|blinding|spotlight|disco|club|paparazzi|glamour|swag|flex.*|star(?:s|light)?|sun(?:light)?|moon(?:light)?|angel.*|heaven.*|halo|divine|god(?:dess)?|crown.*|throne|royal|king|queen|luxury|drip|бриллиант.*|алмаз.*|жемчуг.*|рубин.*|сапфир.*|изумруд.*|золот.*|серебр.*|платин.*|хром.*|сталь.*|глянец|глянц.*|гламур.*|дискошар.*|клуб(?:е|ы|ах)?|вклубе|софит.*|прожектор.*|к[еэ]ш|мани|бабк(?:и|ах|ам)|бабл[оауе]|деньг.*|денег|лаве|купюр.*|наличк.*|банкнот.*|доллар.*|евро|пачк[аиу]|миллион.*|миллиард.*|лямы?|ролекс.*|картье|гуччи|прада|баленси.*|сваг|свэг|флекс.*|дрип|люкс.*|карат.*|корон[аыуе].*|трон(?:е|а)?|корол.*|королев.*|бог(?:и|а|ом)?|божеств.*|свято[йяеи]|нимб|звезд.*|солнц.*|лун[аыуеой]|ангел.*|ра[йюе]|свет(?:а|у|ом|е|ит)?|ослеп.*|блик(?:и|ов|ами)?|фейерверк.*|салют.*|сверк.*|блеск.*|блест.*|сия.*|diamant.*|dinero)$/u,
   },
   {
     fx: 'ripple',
     weight: 3.2,
-    re: /^(?:rain(?:s|ed|ing|y)?|water(?:s)?|ocean[\p{L}\p{N}]*|sea(?:s)?|drown[\p{L}\p{N}]*|sink(?:ing|s)?|undertow|storm[\p{L}\p{N}]*|hurricane|typhoon|flood[\p{L}\p{N}]*|river(?:s)?|lake(?:s)?|puddle(?:s)?|stream(?:s)?|wave(?:s)?|ripple[\p{L}\p{N}]*|tide(?:s)?|current(?:s)?|deep(?:er|est)?|tsunami|glass|mirror(?:s)?|reflect[\p{L}\p{N}]*|echo(?:es|ing)?|rhythm|дожд[ьияюе][\p{L}\p{N}]*|вод[аыуеой]|океан[\p{L}\p{N}]*|мор[еяю][\p{L}\p{N}]*|морск[\p{L}\p{N}]*|тон(?:у|ешь|ет|ем|ут)|утон[\p{L}\p{N}]*|захлеб[\p{L}\p{N}]*|глубин[\p{L}\p{N}]*|омут[\p{L}\p{N}]*|дно|дна|дне|гроз[аыуеой]|шторм[\p{L}\p{N}]*|ураган[\p{L}\p{N}]*|цунами|наводнен[\p{L}\p{N}]*|волн[аыуе][\p{L}\p{N}]*|прилив[\p{L}\p{N}]*|отлив[\p{L}\p{N}]*|течени[\p{L}\p{N}]*|рек[аиуеой]|озер[оауе]|руче[йя]|луж[аиеуах]|стекл[оаеу][\p{L}\p{N}]*|зеркал[\p{L}\p{N}]*|отраж[\p{L}\p{N}]*|эхо[\p{L}\p{N}]*|ритм[\p{L}\p{N}]*|туч[аиуей]|lluvia|pluie|regen)$/u,
+    re: /^(?:rain(?:s|ed|ing|y)?|water(?:s)?|ocean.*|sea(?:s)?|drown.*|sink(?:ing|s)?|undertow|storm.*|hurricane|typhoon|flood.*|river(?:s)?|lake(?:s)?|puddle(?:s)?|stream(?:s)?|wave(?:s)?|ripple.*|tide(?:s)?|current(?:s)?|deep(?:er|est)?|tsunami|glass|mirror(?:s)?|reflect.*|echo(?:es|ing)?|rhythm|дожд[ьияюе].*|вод[аыуеой]|океан.*|мор[еяю].*|морск.*|тон(?:у|ешь|ет|ем|ут)|утон.*|захлеб.*|глубин.*|омут.*|дно|дна|дне|гроз[аыуеой]|шторм.*|ураган.*|цунами|наводнен.*|волн[аыуе].*|прилив.*|отлив.*|течени.*|рек[аиуеой]|озер[оауе]|руче[йя]|луж[аиеуах]|стекл[оаеу].*|зеркал.*|отраж.*|эхо.*|ритм.*|туч[аиуей]|lluvia|pluie|regen)$/u,
   },
   {
     fx: 'haze',
     weight: 3,
-    re: /^(?:smoke|smoking|smoky|fog(?:gy)?|mist(?:y)?|haze|hazy|cloud(?:s|y)?|vapor|exhale|inhale|breathe|breath|shadow(?:s)?|silhouette(?:s)?|mirage|illusion(?:s)?|twilight|dusk|gloom(?:y)?|dust(?:y)?|veil|vanish[\p{L}\p{N}]*|disappear[\p{L}\p{N}]*|evaporat[\p{L}\p{N}]*|melt(?:s|ing)?|fading|faded|fade|blur(?:ry|red)?|alone|lonely|solitude|nowhere|nobody|lost|forgotten|silence|silent|quiet|whisper[\p{L}\p{N}]*|void|empty|emptiness|memory|memories|nostalgi[\p{L}\p{N}]*|forget|oblivion|insomnia|lullaby|dream(?:s|ing)?|sleep[\p{L}\p{N}]*|дым[\p{L}\p{N}]*|туман[\p{L}\p{N}]*|облак[\p{L}\p{N}]*|пелен[\p{L}\p{N}]*|вуал[\p{L}\p{N}]*|пыл[ьию]|выдох[\p{L}\p{N}]*|вдох[\p{L}\p{N}]*|дыш[\p{L}\p{N}]*|тен[ьию][\p{L}\p{N}]*|силуэт[\p{L}\p{N}]*|мираж[\p{L}\p{N}]*|иллюзи[\p{L}\p{N}]*|тьм[аыуе]|темнот[\p{L}\p{N}]*|мрак[\p{L}\p{N}]*|сумерк[\p{L}\p{N}]*|полумрак|пасмурн[\p{L}\p{N}]*|исчез[\p{L}\p{N}]*|испар[\p{L}\p{N}]*|раствор[\p{L}\p{N}]*|та(?:ет|ют|ять)|угас[\p{L}\p{N}]*|погас[\p{L}\p{N}]*|одинок[\p{L}\p{N}]*|никуда|нигде|потерян[\p{L}\p{N}]*|пропал[\p{L}\p{N}]*|забыт[\p{L}\p{N}]*|тишин[\p{L}\p{N}]*|тихо|молч[\p{L}\p{N}]*|шепот[\p{L}\p{N}]*|шепч[\p{L}\p{N}]*|пуст(?:о|ота|оты|оте|ой)|память|воспоминан[\p{L}\p{N}]*|ностальги[\p{L}\p{N}]*|забы[\p{L}\p{N}]*|забвен[\p{L}\p{N}]*|бессонниц[\p{L}\p{N}]*|мгл[аеу]|сон|сны|сн(?:ов|ам|ами|ах)|мечт[\p{L}\p{N}]*|humo|ombre|nebel)$/u,
+    re: /^(?:smoke|smoking|smoky|fog(?:gy)?|mist(?:y)?|haze|hazy|cloud(?:s|y)?|vapor|exhale|inhale|breathe|breath|shadow(?:s)?|silhouette(?:s)?|mirage|illusion(?:s)?|twilight|dusk|gloom(?:y)?|dust(?:y)?|veil|vanish.*|disappear.*|evaporat.*|melt(?:s|ing)?|fading|faded|fade|blur(?:ry|red)?|alone|lonely|solitude|nowhere|nobody|lost|forgotten|silence|silent|quiet|whisper.*|void|empty|emptiness|memory|memories|nostalgi.*|forget|oblivion|insomnia|lullaby|dream(?:s|ing)?|sleep.*|дым.*|туман.*|облак.*|пелен.*|вуал.*|пыл[ьию]|выдох.*|вдох.*|дыш.*|тен[ьию].*|силуэт.*|мираж.*|иллюзи.*|тьм[аыуе]|темнот.*|мрак.*|сумерк.*|полумрак|пасмурн.*|исчез.*|испар.*|раствор.*|та(?:ет|ют|ять)|угас.*|погас.*|одинок.*|никуда|нигде|потерян.*|пропал.*|забыт.*|тишин.*|тихо|молч.*|шепот.*|шепч.*|пуст(?:о|ота|оты|оте|ой)|память|воспоминан.*|ностальги.*|забы.*|забвен.*|бессонниц.*|мгл[аеу]|сон|сны|сн(?:ов|ам|ами|ах)|мечт.*|humo|ombre|nebel)$/u,
   },
   {
     fx: 'velocity',
     weight: 3,
-    re: /^(?:rush[\p{L}\p{N}]*|run(?:ning)?|fast(?:er|est)?|speed[\p{L}\p{N}]*|sprint[\p{L}\p{N}]*|drift[\p{L}\p{N}]*|drive|driving|accelerat[\p{L}\p{N}]*|throttle|pedal|engine|motor|exhaust|asphalt|freeway|highway|autobahn|lambo[\p{L}\p{N}]*|ferrari|porsche|benz|coupe|turbo|nitro|supersonic|sonic|rocket|missile|jet|plane|fly(?:ing)?|flight|takeoff|wings|skydiv[\p{L}\p{N}]*|freefall|falling|wind(?:s|y)?|breeze|vortex|cyclone|runaway|escape[\p{L}\p{N}]*|chase|space|sky|orbit[\p{L}\p{N}]*|planet[\p{L}\p{N}]*|meteor[\p{L}\p{N}]*|comet(?:s)?|supernova|portal|warp|cosmos|cosmic|galax[\p{L}\p{N}]*|univers[\p{L}\p{N}]*|weightless|levitat[\p{L}\p{N}]*|neon|night|tonight|midnight|city|street(?:s)?|skyline|скорост[\p{L}\p{N}]*|быстр[\p{L}\p{N}]*|разгон[\p{L}\p{N}]*|бег(?:у|и|им|ут)|убег[\p{L}\p{N}]*|побег|погон[\p{L}\p{N}]*|мчу[\p{L}\p{N}]*|мчит[\p{L}\p{N}]*|дрифт[\p{L}\p{N}]*|гонк[\p{L}\p{N}]*|газ(?:у|ом)?|педал[\p{L}\p{N}]*|рул[ьяем]|мотор[\p{L}\p{N}]*|движок|двигател[\p{L}\p{N}]*|выхлоп[\p{L}\p{N}]*|фар[ыах]|асфальт[\p{L}\p{N}]*|шоссе|трасс[аыуе]|мкад|спорткар[\p{L}\p{N}]*|тачк[аиуе]|ламб[\p{L}\p{N}]*|феррари|порш(?:е)?|мерин|бумер|бэх[аиу]|турбо|нитро|ракет[\p{L}\p{N}]*|самолет[\p{L}\p{N}]*|взлет[\p{L}\p{N}]*|высот[аыуе]|лечу|лет(?:ит|им|еть)|улет[\p{L}\p{N}]*|полет[\p{L}\p{N}]*|пад(?:аю|аешь|ает|ение)|свободн[\p{L}\p{N}]*|ветер|ветр[\p{L}\p{N}]*|вихр[\p{L}\p{N}]*|сквозняк|крыль[\p{L}\p{N}]*|неб[оауе]|небес[\p{L}\p{N}]*|невесом[\p{L}\p{N}]*|космос[\p{L}\p{N}]*|космич[\p{L}\p{N}]*|орбит[\p{L}\p{N}]*|планет[\p{L}\p{N}]*|метеор[\p{L}\p{N}]*|комет[\p{L}\p{N}]*|сверхнов[\p{L}\p{N}]*|портал[\p{L}\p{N}]*|галактик[\p{L}\p{N}]*|вселенн[\p{L}\p{N}]*|неон[\p{L}\p{N}]*|огни|огнях|огней|ноч[ьию]|полноч[\p{L}\p{N}]*|город[\p{L}\p{N}]*|улиц[\p{L}\p{N}]*)$/u,
+    re: /^(?:rush.*|run(?:ning)?|fast(?:er|est)?|speed.*|sprint.*|drift.*|drive|driving|accelerat.*|throttle|pedal|engine|motor|exhaust|asphalt|freeway|highway|autobahn|lambo.*|ferrari|porsche|benz|coupe|turbo|nitro|supersonic|sonic|rocket|missile|jet|plane|fly(?:ing)?|flight|takeoff|wings|skydiv.*|freefall|falling|wind(?:s|y)?|breeze|vortex|cyclone|runaway|escape.*|chase|space|sky|orbit.*|planet.*|meteor.*|comet(?:s)?|supernova|portal|warp|cosmos|cosmic|galax.*|univers.*|weightless|levitat.*|neon|night|tonight|midnight|city|street(?:s)?|skyline|скорост.*|быстр.*|разгон.*|бег(?:у|и|им|ут)|убег.*|побег|погон.*|мчу.*|мчит.*|дрифт.*|гонк.*|газ(?:у|ом)?|педал.*|рул[ьяем]|мотор.*|движок|двигател.*|выхлоп.*|фар[ыах]|асфальт.*|шоссе|трасс[аыуе]|мкад|спорткар.*|тачк[аиуе]|ламб.*|феррари|порш(?:е)?|мерин|бумер|бэх[аиу]|турбо|нитро|ракет.*|самолет.*|взлет.*|высот[аыуе]|лечу|лет(?:ит|им|еть)|улет.*|полет.*|пад(?:аю|аешь|ает|ение)|свободн.*|ветер|ветр.*|вихр.*|сквозняк|крыль.*|неб[оауе]|небес.*|невесом.*|космос.*|космич.*|орбит.*|планет.*|метеор.*|комет.*|сверхнов.*|портал.*|галактик.*|вселенн.*|неон.*|огни|огнях|огней|ноч[ьию]|полноч.*|город.*|улиц.*)$/u,
   },
   {
     fx: 'heartbeat',
     weight: 3,
-    re: /^(?:love(?:r|rs|d|s)?|loving|adore|heart(?:s|beat|ache)?|beating|pulse|soul(?:s|mate)?|kiss(?:es|ed|ing)?|lips|touch(?:es|ed|ing)?|embrace[\p{L}\p{N}]*|caress[\p{L}\p{N}]*|warm(?:th)?|tender[\p{L}\p{N}]*|passion[\p{L}\p{N}]*|desire|longing|yearn[\p{L}\p{N}]*|jealous[\p{L}\p{N}]*|loyal[\p{L}\p{N}]*|promise(?:s|d)?|vow(?:s)?|darling|baby|sweetheart|crush|affection|devotion|alive|hurt(?:s|ing)?|ache|pain|forever|люб(?:лю|овь|ви|овью|ишь|ит|им[\p{L}\p{N}]*)|влюблен[\p{L}\p{N}]*|обожа[\p{L}\p{N}]*|коха[\p{L}\p{N}]*|сердц[еау][\p{L}\p{N}]*|биени[\p{L}\p{N}]*|пульс[\p{L}\p{N}]*|душ[аиеуой]|поцелу[\p{L}\p{N}]*|целу[\p{L}\p{N}]*|губ(?:ы|ам|ами|ах)|прикосн[\p{L}\p{N}]*|коснут[\p{L}\p{N}]*|объяти[\p{L}\p{N}]*|обним[\p{L}\p{N}]*|тепл[оаыей][\p{L}\p{N}]*|согре[\p{L}\p{N}]*|нежн[\p{L}\p{N}]*|ласк[\p{L}\p{N}]*|страст[\p{L}\p{N}]*|желан[\p{L}\p{N}]*|ревн[\p{L}\p{N}]*|верн(?:ый|ая|ость)|обеща[\p{L}\p{N}]*|клятв[\p{L}\p{N}]*|скуча[\p{L}\p{N}]*|тоск[аиуеой]|печал[\p{L}\p{N}]*|груст[\p{L}\p{N}]*|страда[\p{L}\p{N}]*|боль(?:но|и|ью)?|жив(?:ой|ая|ые)|родн(?:ая|ой|ые)|малыш|навсегда|amor|corazon|amour|coeur|liebe|herz)$/u,
+    re: /^(?:love(?:r|rs|d|s)?|loving|adore|heart(?:s|beat|ache)?|beating|pulse|soul(?:s|mate)?|kiss(?:es|ed|ing)?|lips|touch(?:es|ed|ing)?|embrace.*|caress.*|warm(?:th)?|tender.*|passion.*|desire|longing|yearn.*|jealous.*|loyal.*|promise(?:s|d)?|vow(?:s)?|darling|baby|sweetheart|crush|affection|devotion|alive|hurt(?:s|ing)?|ache|pain|forever|люб(?:лю|овь|ви|овью|ишь|ит|им.*)|влюблен.*|обожа.*|коха.*|сердц[еау].*|биени.*|пульс.*|душ[аиеуой]|поцелу.*|целу.*|губ(?:ы|ам|ами|ах)|прикосн.*|коснут.*|объяти.*|обним.*|тепл[оаыей].*|согре.*|нежн.*|ласк.*|страст.*|желан.*|ревн.*|верн(?:ый|ая|ость)|обеща.*|клятв.*|скуча.*|тоск[аиуеой]|печал.*|груст.*|страда.*|боль(?:но|и|ью)?|жив(?:ой|ая|ые)|родн(?:ая|ой|ые)|малыш|навсегда|amor|corazon|amour|coeur|liebe|herz)$/u,
   },
   {
     fx: 'impact',
     weight: 3.1,
-    re: /^(?:boom|bang|slam[\p{L}\p{N}]*|smash[\p{L}\p{N}]*|crash[\p{L}\p{N}]*|crush[\p{L}\p{N}]*|wreck[\p{L}\p{N}]*|destroy[\p{L}\p{N}]*|hit(?:s|ting)?|punch[\p{L}\p{N}]*|fist(?:s)?|knockout|explod[\p{L}\p{N}]*|explosion|detonat[\p{L}\p{N}]*|grenade(?:s)?|bomb(?:s)?|nuke|blast[\p{L}\p{N}]*|thunder[\p{L}\p{N}]*|bass|beat(?:s)?|drop|subwoofer|808(?:s)?|jump(?:ing)?|bounce|bouncing|vibe(?:s)?|dance|dancing|mosh(?:pit)?|party|loud(?:er|est)?|power(?:ful)?|force|titan[\p{L}\p{N}]*|giant|empire|legend[\p{L}\p{N}]*|victory|triumph|champion|взрыв[\p{L}\p{N}]*|взорв[\p{L}\p{N}]*|детонац[\p{L}\p{N}]*|гранат[\p{L}\p{N}]*|бомб[аыуе][\p{L}\p{N}]*|гром(?:а|ом|у)?|грохот[\p{L}\p{N}]*|раскат[\p{L}\p{N}]*|басс[\p{L}\p{N}]*|бас(?:ы|ом|а)?|сабвуфер|808|бит(?:ы|ом|а)?|дроп|кача[\p{L}\p{N}]*|слэм|мошпит|прыг[\p{L}\p{N}]*|вайб[\p{L}\p{N}]*|танц[\p{L}\p{N}]*|тус[ао][\p{L}\p{N}]*|удар[\p{L}\p{N}]*|кулак[\p{L}\p{N}]*|нокаут|круш[\p{L}\p{N}]*|разнес[\p{L}\p{N}]*|снесу|громк[\p{L}\p{N}]*|громче|мощ[ьи][\p{L}\p{N}]*|сил[аыуеой]|импери[\p{L}\p{N}]*|чемпион[\p{L}\p{N}]*|легенд[\p{L}\p{N}]*|побед[\p{L}\p{N}]*|триумф[\p{L}\p{N}]*|титан[\p{L}\p{N}]*)$/u,
+    re: /^(?:boom|bang|slam.*|smash.*|crash.*|crush.*|wreck.*|destroy.*|hit(?:s|ting)?|punch.*|fist(?:s)?|knockout|explod.*|explosion|detonat.*|grenade(?:s)?|bomb(?:s)?|nuke|blast.*|thunder.*|bass|beat(?:s)?|drop|subwoofer|808(?:s)?|jump(?:ing)?|bounce|bouncing|vibe(?:s)?|dance|dancing|mosh(?:pit)?|party|loud(?:er|est)?|power(?:ful)?|force|titan.*|giant|empire|legend.*|victory|triumph|champion|взрыв.*|взорв.*|детонац.*|гранат.*|бомб[аыуе].*|гром(?:а|ом|у)?|грохот.*|раскат.*|басс.*|бас(?:ы|ом|а)?|сабвуфер|808|бит(?:ы|ом|а)?|дроп|кача.*|слэм|мошпит|прыг.*|вайб.*|танц.*|тус[ао].*|удар.*|кулак.*|нокаут|круш.*|разнес.*|снесу|громк.*|громче|мощ[ьи].*|сил[аыуеой]|импери.*|чемпион.*|легенд.*|побед.*|триумф.*|титан.*)$/u,
   },
 ]
 
 const BIGRAM_RULES: readonly [RegExp, RegExp, WordFx][] = [
   [/^(?:double|lean|purple|styrofoam|dirty)$/u, /^(?:cup|cups|drank|sprite|soda)$/u, 'intox'],
-  [/^(?:broken|shattered|bleeding|torn|разбит[\p{L}\p{N}]*|осколк[\p{L}\p{N}]*)$/u, /^(?:heart[\p{L}\p{N}]*|soul[\p{L}\p{N}]*|сердц[\p{L}\p{N}]*|душ[\p{L}\p{N}]*)$/u, 'fracture'],
-  [/^(?:tear|torn|рв[\p{L}\p{N}]*|разорв[\p{L}\p{N}]*)$/u, /^(?:apart|на\s*части|клочья)$/u, 'fracture'],
-  [/^(?:cold|frozen|icy|ледян[\p{L}\p{N}]*|холодн[\p{L}\p{N}]*)$/u, /^(?:heart[\p{L}\p{N}]*|blood[\p{L}\p{N}]*|сердц[\p{L}\p{N}]*|кров[\p{L}\p{N}]*)$/u, 'frost'],
+  [/^(?:broken|shattered|bleeding|torn|разбит.*|осколк.*)$/u, /^(?:heart.*|soul.*|сердц.*|душ.*)$/u, 'fracture'],
+  [/^(?:tear|torn|рв.*|разорв.*)$/u, /^(?:apart|на\s*части|клочья)$/u, 'fracture'],
+  [/^(?:cold|frozen|icy|ледян.*|холодн.*)$/u, /^(?:heart.*|blood.*|сердц.*|кров.*)$/u, 'frost'],
   [/^(?:slow|слоу)$/u, /^(?:mo|motion|мо)$/u, 'haze'],
-  [/^(?:white|бел[\p{L}\p{N}]*)$/u, /^(?:noise|шум[\p{L}\p{N}]*)$/u, 'glitch'],
-  [/^(?:black|черн[\p{L}\p{N}]*)$/u, /^(?:hole|дыр[\p{L}\p{N}]*)$/u, 'phantom'],
-  [/^(?:zero|нулев[\p{L}\p{N}]*)$/u, /^(?:gravity|гравитац[\p{L}\p{N}]*)$/u, 'velocity'],
-  [/^(?:heart|panic|панич[\p{L}\p{N}]*)$/u, /^(?:attack[\p{L}\p{N}]*|атак[\p{L}\p{N}]*)$/u, 'tremor'],
-  [/^(?:high|full|top|на\s*полн[\p{L}\p{N}]*)$/u, /^(?:speed|throttle|скорост[\p{L}\p{N}]*)$/u, 'velocity'],
-  [/^(?:shock|sound|tidal)$/u, /^(?:wave[\p{L}\p{N}]*)$/u, 'ripple'],
-  [/^(?:russian|русск[\p{L}\p{N}]*)$/u, /^(?:roulette|рулетк[\p{L}\p{N}]*)$/u, 'ballistic'],
+  [/^(?:white|бел.*)$/u, /^(?:noise|шум.*)$/u, 'glitch'],
+  [/^(?:black|черн.*)$/u, /^(?:hole|дыр.*)$/u, 'phantom'],
+  [/^(?:zero|нулев.*)$/u, /^(?:gravity|гравитац.*)$/u, 'velocity'],
+  [/^(?:heart|panic|панич.*)$/u, /^(?:attack.*|атак.*)$/u, 'tremor'],
+  [/^(?:high|full|top|на\s*полн.*)$/u, /^(?:speed|throttle|скорост.*)$/u, 'velocity'],
+  [/^(?:shock|sound|tidal)$/u, /^(?:wave.*)$/u, 'ripple'],
+  [/^(?:russian|русск.*)$/u, /^(?:roulette|рулетк.*)$/u, 'ballistic'],
 ]
+
+// Gate the entire token once before running the anchored suffix rules. Repeating
+// Unicode property tables inside 621 alternatives adds many MiB of compiled regexp
+// data in Chromium. A dot suffix here only ever sees the validated letter/number run.
+const lexicalRun = /^[\p{L}\p{N}]+$/u
 
 function normalizeToken(rawWord: string): string {
   return rawWord
@@ -205,7 +211,7 @@ function stripPunctOnly(rawWord: string): string {
 
 export function classifyWordFx(rawWord: string): WordFx | undefined {
   const clean = normalizeToken(rawWord)
-  if (clean.length < 2) return undefined
+  if (clean.length < 2 || !lexicalRun.test(clean)) return undefined
   for (const rule of SEMANTIC_RULES) {
     if (rule.re.test(clean)) return rule.fx
   }
@@ -214,7 +220,7 @@ export function classifyWordFx(rawWord: string): WordFx | undefined {
 
 function classifyWithWeight(rawWord: string): { fx: WordFx; weight: number } | undefined {
   const clean = normalizeToken(rawWord)
-  if (clean.length < 2) return undefined
+  if (clean.length < 2 || !lexicalRun.test(clean)) return undefined
   for (const rule of SEMANTIC_RULES) {
     if (rule.re.test(clean)) return { fx: rule.fx, weight: rule.weight }
   }
@@ -416,7 +422,7 @@ export function analyzeLyricsOffline(
       if (adlibIndices.has(wi) || adlibIndices.has(wi + 1)) continue
       const a = normalizeToken(tokens[wi]!)
       const b = normalizeToken(tokens[wi + 1]!)
-      if (!a || !b) continue
+      if (!lexicalRun.test(a) || !lexicalRun.test(b)) continue
       for (const [reA, reB, bFx] of BIGRAM_RULES) {
         if (reA.test(a) && reB.test(b)) {
           const prevNeg =
@@ -439,6 +445,8 @@ export function analyzeLyricsOffline(
       const hit = classifyWithWeight(raw)
       if (!hit) continue
       const next1 = wi + 1 < tokens.length ? normalizeToken(tokens[wi + 1]!) : ''
+      if (hit.fx === 'teardrop' && normalizeToken(raw) === 'плачу' &&
+        paymentContext(normalizeToken(tokens[wi - 1] ?? ''), next1)) continue
       // In "огонь не горит" / "fire doesn't burn", let the negated predicate carry the single effect for the clause
       if (NEGATORS.has(next1) && wi + 2 < tokens.length && classifyWithWeight(tokens[wi + 2]!)) {
         continue
@@ -562,6 +570,18 @@ export function analyzeLyricsOffline(
   return { mood, lineFx }
 }
 
+const analysisByLines = new WeakMap<LyricsLine[], LyricsAnalysis>()
+
+/** The particle picker and the lyric panel receive the same immutable query rows. */
+export function analysisFor(lines: LyricsLine[]) {
+  let analysis = analysisByLines.get(lines)
+  if (!analysis) {
+    analysis = analyzeLyricsOffline(lines)
+    analysisByLines.set(lines, analysis)
+  }
+  return analysis
+}
+
 export function describeLyricsMethod(
   lyrics: Lyrics | null | undefined,
   effectsEnabled: boolean,
@@ -569,15 +589,13 @@ export function describeLyricsMethod(
 ): LyricsMethodInfo {
   const cr = lyrics?.credits ?? ''
   let sourceLabel = 'ВКонтакте'
-  if (lyrics?.source === 'ai') sourceLabel = 'Whisper AI'
-  else if (lyrics?.source === 'spotify' || cr.includes('Spotify')) sourceLabel = 'Spotify'
+  if (lyrics?.source === 'spotify' || cr.includes('Spotify')) sourceLabel = 'Spotify'
   else if (lyrics?.source === 'netease' || cr.includes('NetEase')) sourceLabel = 'NetEase'
   else if (lyrics?.source === 'lrclib' || cr.includes('LRCLIB')) sourceLabel = 'LRCLIB'
   else if (lyrics?.source === 'kugou' || cr.includes('Kugou')) sourceLabel = 'Kugou'
   else if (lyrics?.source === 'qq' || cr.includes('QQ')) sourceLabel = 'QQ Music'
   else if (lyrics?.source === 'genius' || cr.includes('Genius')) sourceLabel = 'Genius'
   else if (lyrics?.source === 'ovh' || cr.includes('Lyrics.ovh')) sourceLabel = 'Lyrics.ovh'
-  else if (cr.includes('Whisper AI')) sourceLabel = 'Whisper AI'
   else if (lyrics?.source === 'vk' || fromVk || cr.includes('ВКонтакте')) sourceLabel = 'ВКонтакте'
 
   const hasWords = !!lyrics?.lines.some((l) => l.words && l.words.length > 0)
@@ -589,23 +607,26 @@ export function describeLyricsMethod(
 
 export type ConcreteParticleStyle = Exclude<ParticleStyle, 'auto'>
 
-/** Maps manual `ParticleStyle` or `'auto'` + track mood/instrumental state to a concrete ambient renderer. */
+const palettes: Record<TrackMood | 'instrumental', readonly ConcreteParticleStyle[]> = {
+  energetic: ['embers', 'meteors', 'tide'],
+  intimate: ['rain', 'petals', 'fireflies'],
+  nocturnal: ['stars', 'constellations', 'snow'],
+  luminous: ['bokeh', 'aurora', 'orbits'],
+  instrumental: ['mist', 'aurora', 'tide'],
+}
+
+/** Stable for the whole track and across restarts. Manual choices always win. */
 export function resolveParticleStyle(
   style: ParticleStyle,
   mood?: TrackMood | null,
   instrumental?: boolean,
+  trackKey?: string,
 ): ConcreteParticleStyle {
   if (style !== 'auto') return style
-  if (instrumental) return 'mist'
-  switch (mood) {
-    case 'energetic':
-      return 'embers'
-    case 'intimate':
-      return 'rain'
-    case 'nocturnal':
-      return 'stars'
-    case 'luminous':
-    default:
-      return 'bokeh'
+  const choices = palettes[instrumental ? 'instrumental' : mood ?? 'luminous']
+  let hash = 0
+  if (trackKey) {
+    for (let i = 0; i < trackKey.length; i++) hash = (Math.imul(hash, 31) + trackKey.charCodeAt(i)) >>> 0
   }
+  return choices[hash % choices.length]!
 }

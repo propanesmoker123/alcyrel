@@ -1,5 +1,5 @@
 import { LocateFixed, Minus, Pin, PinOff, Users } from 'lucide-react'
-import { AnimatePresence, motion } from 'motion/react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState, type WheelEvent } from 'react'
 import { Artwork } from '../components/Artwork'
 import { EqualizerBars, IconButton, Spinner } from '../components/controls'
@@ -16,7 +16,8 @@ import { roundedPath } from './shapes'
 import s from './island.module.css'
 
 const spring = { type: 'spring', stiffness: 420, damping: 32, mass: 0.85 } as const
-const fade = { initial: { opacity: 0, filter: 'blur(6px)' }, animate: { opacity: 1, filter: 'blur(0px)' }, exit: { opacity: 0, filter: 'blur(6px)' }, transition: { duration: 0.18 } }
+const fadeMotion = { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: 0.18 } }
+const fadeReduced = { initial: { opacity: 0 }, animate: { opacity: 1 }, exit: { opacity: 0 }, transition: { duration: 0.01 } }
 
 const send = (cmd: PlayerCommand) => void emitTo('main', EV.playerCommand, cmd)
 const setIsland = (patch: Partial<IslandSettings>) => void emitTo('main', EV.islandSet, patch)
@@ -104,7 +105,7 @@ function CompactBody({ st, accent, style, duration, visible }: { st: PlayerSnaps
   const p = duration ? Math.min(1, live / duration) : 0
   const dash = { strokeDasharray: `${(p * 100).toFixed(2)} 100`, opacity: p > 0 ? 1 : 0 }
   const ring = style === 'ring'
-  const art = <Artwork className={s.compactArt} src={t.cover} size={ring ? 20 : 24} radius={ring ? 6 : 7} seed={t.key} />
+  const art = <Artwork crossfade className={s.compactArt} src={t.cover} size={ring ? 20 : 24} radius={ring ? 6 : 7} seed={t.key} />
   return (
     <>
       {style === 'fill' && <span className={s.progressFill} style={{ transform: `scaleX(${p})` }} aria-hidden="true" />}
@@ -137,13 +138,14 @@ function CompactBody({ st, accent, style, duration, visible }: { st: PlayerSnaps
   )
 }
 
-function Expanded({ st, accent, locked, moved, waveColor, visible }: { st: PlayerSnapshot; accent: string; locked: boolean; moved: boolean; waveColor: string | null; visible: boolean }) {
+function Expanded({ st, accent, locked, moved, waveColor, visible, reduced }: { st: PlayerSnapshot; accent: string; locked: boolean; moved: boolean; waveColor: string | null; visible: boolean; reduced: boolean }) {
   const t = st.track!
   const live = useLivePosition(st, visible)
   const [drag, setDrag] = useState<number | null>(null)
   useEffect(() => setDrag(null), [t.key])
   const pos = drag ?? live
   const d = st.duration || t.duration
+  const fade = reduced ? fadeReduced : fadeMotion
   return (
     <motion.div
       className={s.expanded}
@@ -155,7 +157,7 @@ function Expanded({ st, accent, locked, moved, waveColor, visible }: { st: Playe
     >
       <div className={s.top}>
         <button type="button" aria-label="Открыть Alcyrel" onClick={() => send({ type: 'showWindow' })}>
-          <Artwork src={t.coverLarge ?? t.cover} size={56} radius={13} seed={t.key} />
+          <Artwork crossfade src={t.coverLarge ?? t.cover} size={56} radius={13} seed={t.key} />
         </button>
         <div style={{ minWidth: 0 }}>
           <div className={s.title}>
@@ -373,6 +375,12 @@ export function IslandApp() {
     if (st?.accent) document.documentElement.style.setProperty('--accent', st.accent)
   }, [st?.accent])
 
+  useEffect(() => {
+    document.documentElement.toggleAttribute('data-low-power', !!st?.lowPower)
+  }, [st?.lowPower])
+
+  const reduced = Boolean(useReducedMotion() || st?.lowPower)
+  const fade = reduced ? fadeReduced : fadeMotion
   if (!settings.enabled || !st?.track) return null
   const t = st.track
   const accent = st.accent ?? '#ff375f'
@@ -388,7 +396,7 @@ export function IslandApp() {
         className={s.island}
         initial={false}
         animate={{ width: size.w, height: size.h, borderRadius: size.r }}
-        transition={spring}
+        transition={reduced ? { duration: 0.01 } : spring}
         onWheel={onWheel}
         onClick={() => shape !== 'expanded' && settings.expandOn === 'click' && setExpanded(true)}
       >
@@ -409,7 +417,7 @@ export function IslandApp() {
           )}
           {shape === 'peek' && (
             <motion.div key="peek" className={s.peek} {...fade}>
-              <Artwork src={t.cover} size={44} radius={10} seed={t.key} />
+              <Artwork crossfade src={t.cover} size={44} radius={10} seed={t.key} />
               <div style={{ minWidth: 0 }}>
                 <div className={`${s.peekTitle} truncate`}>
                   {flash === 'added'
@@ -433,7 +441,7 @@ export function IslandApp() {
               )}
             </motion.div>
           )}
-          {shape === 'expanded' && <Expanded key="expanded" st={st} accent={accent} locked={settings.locked} moved={!!settings.position} waveColor={waveColor} visible={docVisible} />}
+          {shape === 'expanded' && <Expanded key="expanded" st={st} accent={accent} locked={settings.locked} moved={!!settings.position} waveColor={waveColor} visible={docVisible} reduced={reduced} />}
         </AnimatePresence>
       </motion.div>
     </div>

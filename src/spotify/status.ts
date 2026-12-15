@@ -38,7 +38,6 @@ export interface SpotifyStatus {
   nowPlaying?: SpotifyTrack | null
 }
 
-export interface SpotifyBounds { x: number; y: number; width: number; height: number }
 export type SpotifyAction = 'toggle' | 'play' | 'pause' | 'next' | 'previous' | 'reload' | 'shuffle' | 'repeat' | 'mute' | 'like' | 'seek' | 'volume'
 
 export const SPOTIFY_FILTER_KEY = 'spotify-filter'

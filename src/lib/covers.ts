@@ -19,24 +19,21 @@ export function isRealTrackCover(t: Track | null | undefined, excludeCover?: str
 }
 
 /** Picks up to `max` unique cover URLs from tracks, preferring tracks with verified album/release artwork. */
-export function pickRealTrackCovers(tracks: (Track | null | undefined)[], max: number, excludeCover?: string): string[] {
+export function pickRealTrackCovers(tracks: Iterable<Track | null | undefined>, max: number, excludeCover?: string): string[] {
   if (max <= 0) return []
   const out: string[] = []
+  const fallback: string[] = []
   for (const t of tracks) {
-    if (!isRealTrackCover(t, excludeCover)) continue
-    const c = t!.cover!.m
-    if (!out.includes(c)) out.push(c)
-    if (out.length >= max) return out
-  }
-  if (out.length === 0) {
-    for (const t of tracks) {
-      const c = t?.cover?.m
-      if (!isRealCoverUrl(c, excludeCover)) continue
-      if (!out.includes(c)) out.push(c)
-      if (out.length >= max) return out
+    const url = t?.cover?.m
+    if (!t || !isRealCoverUrl(url, excludeCover)) continue
+    if (isRealTrackCover(t, excludeCover)) {
+      if (!out.includes(url)) out.push(url)
+      if (out.length >= max) break
+    } else if (!out.length && fallback.length < max && !fallback.includes(url)) {
+      fallback.push(url)
     }
   }
-  return out
+  return out.length ? out : fallback
 }
 
 /** True for VK algorithmic/generated playlists whose `photo` is a synthetic neon wave instead of real track art. */

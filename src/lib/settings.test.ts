@@ -1,8 +1,24 @@
 import { describe, expect, test } from 'vitest'
 import { DEFAULT_HOTKEYS } from './hotkeys'
-import { DEFAULT_SETTINGS, mergeSettings } from './settings'
+import { DEFAULT_SETTINGS, KARAOKE_STYLES, PARTICLE_STYLES, mergeSettings } from './settings'
 
 describe('mergeSettings', () => {
+  test('keeps queue effects independent from lyrics, with a default for older settings', () => {
+    expect(mergeSettings({}).queueEffect).toBe('auto')
+    expect(mergeSettings({ queueEffect: 'old-preset' }).queueEffect).toBe('auto')
+    for (const queueEffect of ['auto', 'wave', 'vinyl', 'aurora', 'stars', 'off']) {
+      const loaded = mergeSettings({ queueEffect, lowPower: true })
+      expect(loaded.queueEffect).toBe(queueEffect)
+      expect(loaded.lyrics).toEqual(DEFAULT_SETTINGS.lyrics)
+    }
+  })
+
+  test('audio and performance options are opt-in and service corrections can only attenuate', () => {
+    expect(mergeSettings({})).toMatchObject({ lowPower: false, normalizeVolume: false })
+    expect(mergeSettings({ lowPower: true, normalizeVolume: true, serviceTrim: { vk: 7, sc: -20, spotify: -3 } }))
+      .toMatchObject({ lowPower: true, normalizeVolume: true, serviceTrim: { vk: 0, sc: -12, spotify: -3, youtube: 0 } })
+  })
+
   test('wave comments are on unless turned off', () => {
     expect(mergeSettings(null).waveComments).toBe(true)
     expect(mergeSettings({ waveComments: false }).waveComments).toBe(false)
@@ -86,7 +102,7 @@ describe('mergeSettings', () => {
     expect(s.island.enabled).toBe(DEFAULT_SETTINGS.island.enabled)
   })
 
-  test('validates lyrics ambientBg, wordSync, effects, notifications, particles, particleStyle, whisper, and geminiKey settings', () => {
+  test('validates lyrics ambientBg, wordSync, effects, notifications, particles, and particleStyle settings', () => {
     expect(DEFAULT_SETTINGS.lyrics).toEqual({
       ambientBg: true,
       wordSync: true,
@@ -94,9 +110,11 @@ describe('mergeSettings', () => {
       notifications: false,
       particles: true,
       particleStyle: 'auto',
-      geminiKey: '',
-      whisperModel: 'tiny',
-      whisperAuto: false,
+      particleLevel: 'normal',
+      karaokeStyle: 'silk',
+      semantic: true,
+      textSize: 'normal',
+      centered: false,
     })
     const s = mergeSettings({
       lyrics: {
@@ -106,27 +124,46 @@ describe('mergeSettings', () => {
         notifications: 'bad',
         particles: false,
         particleStyle: 'rain',
-        geminiKey: '  AIzaTestKey123  ',
-        whisperModel: 'base',
-        whisperAuto: true,
       },
     })
     expect(s.lyrics).toEqual({
+      ...DEFAULT_SETTINGS.lyrics,
       ambientBg: false,
       wordSync: false,
       effects: false,
       notifications: false,
       particles: false,
       particleStyle: 'rain',
-      geminiKey: 'AIzaTestKey123',
-      whisperModel: 'base',
-      whisperAuto: true,
     })
-    expect(mergeSettings({ lyrics: { geminiKey: 42, whisperModel: 'large-evil', particleStyle: 'confetti' } }).lyrics).toMatchObject({
-      geminiKey: '',
-      whisperModel: 'tiny',
+    expect(mergeSettings({ lyrics: { particleStyle: 'confetti' } }).lyrics).toMatchObject({
       particleStyle: 'auto',
     })
+  })
+
+  test('offers exactly nine styles and upgrades old choices without turning effects back on', () => {
+    expect(KARAOKE_STYLES).toEqual(['prism', 'bounce', 'orbit', 'spectrum', 'silk', 'neon', 'comet', 'liquid', 'bloom'])
+    for (const [old, next] of Object.entries({ auto: 'silk', wave: 'bounce', swing: 'bounce', echo: 'neon', marker: 'liquid' })) {
+      const settings = mergeSettings({ lyrics: { karaokeStyle: old, effects: false, wordSync: false, particles: false } })
+      expect(settings.lyrics).toMatchObject({ karaokeStyle: next, semantic: true, effects: false, wordSync: false, particles: false })
+      expect(mergeSettings(settings)).toEqual(settings)
+    }
+    expect(mergeSettings({ lyrics: { semantic: false, karaokeStyle: 'orbit' } }).lyrics).toMatchObject({ semantic: false, karaokeStyle: 'orbit' })
+  })
+
+  test('retains every lyrics preset and reading choice, including in low power mode', () => {
+    for (const karaokeStyle of KARAOKE_STYLES) {
+      const lyrics = { karaokeStyle, textSize: 'large', centered: true, effects: false }
+      expect(mergeSettings({ lowPower: true, lyrics }).lyrics).toMatchObject(lyrics)
+    }
+    for (const particleStyle of PARTICLE_STYLES) {
+      const lyrics = { particleStyle, particleLevel: 'soft', particles: false }
+      expect(mergeSettings({ lyrics }).lyrics).toMatchObject(lyrics)
+    }
+  })
+
+  test('does not enable effects on migration or retain unknown display options', () => {
+    const lyrics = { karaokeStyle: 'old', particleLevel: 99, centered: 'true', textSize: 'tiny', effects: false, particles: false }
+    expect(mergeSettings({ lyrics }).lyrics).toEqual({ ...DEFAULT_SETTINGS.lyrics, effects: false, particles: false })
   })
 
   test('validates crossfade duration between 0 and 12 seconds', () => {

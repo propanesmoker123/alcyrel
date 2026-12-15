@@ -1,5 +1,12 @@
 import { beforeEach, describe, expect, test } from 'vitest'
-import { useRouter } from './router'
+import { routeSection, routeService, useRouter } from './router'
+
+test('personal pages stay outside service navigation', () => {
+  for (const name of ['stats', 'saved-queues', 'all-search'] as const) {
+    expect(routeSection({ name })).toBe('mine')
+    expect(routeService({ name })).toBeNull()
+  }
+})
 
 describe('useRouter scroll history', () => {
   beforeEach(() => {

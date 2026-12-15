@@ -139,7 +139,7 @@
   inset: 0;
   background: var(--accent);
   transform-origin: left;
-  transition: transform 120ms ease-out;
+  transition: transform var(--dur-1) var(--ease-out);
 }
 .volumePct {
   min-width: 38px;
@@ -186,10 +186,10 @@
   padding: 0 18px 0 10px;
 }
 .peekTitle {
-  font: 600 14px/18px var(--font);
+  font: var(--t-headline);
 }
 .peekSub {
-  font: 400 12px/16px var(--font);
+  font: var(--t-footnote);
   color: rgba(255, 255, 255, 0.6);
 }
 .badge {
@@ -231,10 +231,10 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font: 600 15px/19px var(--font);
+  font: var(--t-track);
 }
 .artist {
-  font: 400 13px/17px var(--font);
+  font: var(--t-artist);
   color: rgba(255, 255, 255, 0.6);
 }
 .topActions {
@@ -284,9 +284,4 @@
   gap: 10px;
   color: rgba(255, 255, 255, 0.55);
   padding: 0 8px;
-}
-
-.content {
-  position: absolute;
-  inset: 0;
 }

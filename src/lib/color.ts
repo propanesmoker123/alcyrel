@@ -87,6 +87,43 @@ function readableLightness(h: number, l: number, baseMin = 0.52, baseMax = 0.68)
   return Math.min(baseMax + coolBoost * 0.5, Math.max(baseMin + coolBoost, l))
 }
 
+/** Bound actual light output, not HSL lightness: a yellow and a blue at L=.5 differ by 13×. */
+export function relativeLuminance({ r, g, b }: RGB): number {
+  const linear = (channel: number) => {
+    const x = channel / 255
+    return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4
+  }
+  return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+function boundedTone(h: number, s: number, l: number, min: number, max: number): RGB {
+  const raw = hslToRgb(h, s, l)
+  const light = relativeLuminance(raw)
+  if (light >= min && light <= max) return raw
+  // Solve in the original hue plane, only on cover changes. Never clip individual RGB channels.
+  let low = light > max ? 0 : l
+  let high = light > max ? l : 1
+  const target = light > max ? max : min
+  for (let i = 0; i < 10; i++) {
+    const mid = (low + high) / 2
+    if (relativeLuminance(hslToRgb(h, s, mid)) < target) low = mid
+    else high = mid
+  }
+  return hslToRgb(h, s, light > max ? low : high)
+}
+
+// A broad, continuous rolloff around marigold keeps orange/yellow recognizable without a neon cast.
+function warmth(h: number): number {
+  const distance = Math.abs(h - 0.14)
+  return Math.max(0, 1 - Math.min(distance, 1 - distance) / 0.18)
+}
+
+function ambientTone(h: number, saturation: number, lightness: number, peak: number): RGB {
+  const warm = warmth(h)
+  const sat = Math.min(0.59 - 0.17 * warm, 0.24 + 0.43 * saturation)
+  return boundedTone(h, sat, Math.min(0.49, Math.max(0.33, 0.21 + lightness * 0.42)), 0.088, peak - 0.022 * warm)
+}
+
 function pickFromHistogram(
   data: Uint8ClampedArray,
   minSat: number,
@@ -101,7 +138,9 @@ function pickFromHistogram(
   const avg = { r: best.r / best.w, g: best.g / best.w, b: best.b / best.w }
   const { h, s, l } = rgbToHsl(avg)
   const coolExtraSat = Math.min(Math.abs(h - 0.67), 1 - Math.abs(h - 0.67)) < 0.14 ? 0.1 : 0
-  return hslToRgb(h, Math.min(0.92, Math.max(s, liftSat + coolExtraSat)), readableLightness(h, l))
+  const sat = Math.min(0.72 - warmth(h) * 0.18, Math.max(s, liftSat + coolExtraSat))
+  // Accent is foreground or the fill behind dark button text, unlike the subdued mesh.
+  return boundedTone(h, sat, readableLightness(h, l), 0.27, 0.44)
 }
 
 /** Synthesizes a rich 4-tone ambient mesh palette around a single seed color. */
@@ -129,7 +168,6 @@ export function pickPalette(data: Uint8ClampedArray): MeshPalette | null {
     if (vividBins[i]!.w > vividBins[primaryIdx]!.w) primaryIdx = i
   }
   let bins = vividBins
-  let liftSat = 0.68
   if (vividBins[primaryIdx]!.w < 0.5) {
     bins = broadBins
     primaryIdx = 0
@@ -137,13 +175,13 @@ export function pickPalette(data: Uint8ClampedArray): MeshPalette | null {
       if (broadBins[i]!.w > broadBins[primaryIdx]!.w) primaryIdx = i
     }
     if (broadBins[primaryIdx]!.w < 2.0) return null
-    liftSat = 0.54
   }
 
   const b1 = bins[primaryIdx]!
   const h1 = rgbToHsl({ r: b1.r / b1.w, g: b1.g / b1.w, b: b1.b / b1.w })
-  const baseSat = Math.max(h1.s, liftSat)
-  const primary = hslToRgb(h1.h, baseSat, readableLightness(h1.h, h1.l, 0.5, 0.62))
+  const primary = ambientTone(h1.h, h1.s, h1.l, 0.165)
+  // Single-hue covers get adjacent, quieter companions, not synthetic complementary neon.
+  const warm = warmth(h1.h)
 
   // Search broadBins for secondary/tertiary hues so warm cream/pastel regions pair with vivid focal patches
   const refWeight = Math.max(b1.w, broadBins[primaryIdx]!.w * 0.45)
@@ -160,12 +198,8 @@ export function pickPalette(data: Uint8ClampedArray): MeshPalette | null {
           g: broadBins[secIdx]!.g / broadBins[secIdx]!.w,
           b: broadBins[secIdx]!.b / broadBins[secIdx]!.w,
         })
-      : { h: wrapHue(h1.h + 0.19), s: baseSat * 0.94, l: 0.48 }
-  const secondary = hslToRgb(
-    h2.h,
-    Math.max(h2.s, liftSat * 0.92),
-    readableLightness(h2.h, h2.l, 0.46, 0.58),
-  )
+      : { h: wrapHue(h1.h - 0.095), s: h1.s * 0.67, l: 0.4 }
+  const secondary = ambientTone(h2.h, h2.s, h2.l, 0.135)
 
   let tertIdx = -1
   for (let i = 0; i < BINS; i++) {
@@ -174,6 +208,13 @@ export function pickPalette(data: Uint8ClampedArray): MeshPalette | null {
     if (broadBins[i]!.w < refWeight * 0.06) continue
     if (tertIdx < 0 || broadBins[i]!.w > broadBins[tertIdx]!.w) tertIdx = i
   }
+  // Steer gold towards rose instead of lime. Interpolating the two offsets through zero
+  // collapses the third colour into the first or second on orange and yellow-green covers.
+  const rose = wrapHue(h1.h - 0.185)
+  const adjacent = wrapHue(h1.h + 0.115)
+  const preferred = warm > 0.42 ? rose : adjacent
+  const distance = Math.abs(preferred - h2.h)
+  const companion = Math.min(distance, 1 - distance) > 0.065 ? preferred : preferred === rose ? adjacent : rose
   const h3 =
     tertIdx >= 0
       ? rgbToHsl({
@@ -181,14 +222,9 @@ export function pickPalette(data: Uint8ClampedArray): MeshPalette | null {
           g: broadBins[tertIdx]!.g / broadBins[tertIdx]!.w,
           b: broadBins[tertIdx]!.b / broadBins[tertIdx]!.w,
         })
-      : { h: wrapHue(h1.h - 0.23), s: baseSat * 0.9, l: 0.56 }
-  const highlight = hslToRgb(
-    h3.h,
-    Math.max(h3.s, liftSat * 0.88),
-    readableLightness(h3.h, h3.l, 0.5, 0.64),
-  )
-
-  const deep = hslToRgb(wrapHue(h2.h + 0.06), Math.min(0.88, Math.max(baseSat, 0.62)), 0.22)
+      : { h: companion, s: h1.s * 0.54, l: 0.52 }
+  const highlight = ambientTone(h3.h, h3.s, h3.l, 0.19)
+  const deep = boundedTone(h2.h, 0.32, 0.12, 0.009, 0.018)
   return [primary, secondary, highlight, deep]
 }
 
@@ -245,8 +281,8 @@ export function parseCssRgb(value: string): RGB | null {
 }
 
 const MAX_CACHE = 200
-const cache = new Map<string, Promise<RGB | null>>()
-const paletteCache = new Map<string, Promise<MeshPalette | null>>()
+interface CoverColors { accent: RGB | null; palette: MeshPalette | null }
+const cache = new Map<string, Promise<CoverColors | null>>()
 let scratchCtx: CanvasRenderingContext2D | null = null
 
 function getScratchCtx(): CanvasRenderingContext2D | null {
@@ -299,72 +335,42 @@ async function loadBitmap(url: string): Promise<ImageBitmap | HTMLImageElement> 
   return await loadImageDirect(url)
 }
 
-/** Accent color of an artwork URL (cached). Null when the image has no vivid color. */
-export function artworkAccent(url: string | undefined): Promise<RGB | null> {
-  if (!url) return Promise.resolve(null)
+/** One bounded LRU and one decode for the player, hero, wallpaper and lyrics combined. */
+function coverColors(url: string): Promise<CoverColors | null> {
   const existing = cache.get(url)
   if (existing) {
-    // Refresh LRU recency
     cache.delete(url)
     cache.set(url, existing)
     return existing
   }
-  let p: Promise<RGB | null> | undefined
-  p = (async () => {
-    let src: ImageBitmap | HTMLImageElement | null = null
+  const request = loadBitmap(url).then((src) => {
     try {
-      src = await loadBitmap(url)
       const ctx = getScratchCtx()
       if (!ctx) return null
       ctx.clearRect(0, 0, 32, 32)
       ctx.drawImage(src, 0, 0, 32, 32)
-      return pickAccent(ctx.getImageData(0, 0, 32, 32).data)
-    } catch {
-      // Evict transient network/decode errors so later plays can retry.
-      if (p && cache.get(url) === p) cache.delete(url)
-      return null
+      const pixels = ctx.getImageData(0, 0, 32, 32).data
+      return { accent: pickAccent(pixels), palette: pickPalette(pixels) }
     } finally {
-      if (src && 'close' in src && typeof src.close === 'function') src.close()
+      if ('close' in src && typeof src.close === 'function') src.close()
     }
-  })()
+  }).catch(() => {
+    // Do not evict a newer request if this one fell out of the LRU while loading.
+    if (cache.get(url) === request) cache.delete(url)
+    return null
+  })
   if (cache.size >= MAX_CACHE) {
     const oldest = cache.keys().next().value
     if (oldest !== undefined) cache.delete(oldest)
   }
-  cache.set(url, p)
-  return p
+  cache.set(url, request)
+  return request
 }
 
-/** 4-color mesh palette of an artwork URL (cached). Null when the image is grayscale or fails to load. */
-export function artworkPalette(url: string | undefined): Promise<MeshPalette | null> {
-  if (!url) return Promise.resolve(null)
-  const existing = paletteCache.get(url)
-  if (existing) {
-    paletteCache.delete(url)
-    paletteCache.set(url, existing)
-    return existing
-  }
-  let p: Promise<MeshPalette | null> | undefined
-  p = (async () => {
-    let src: ImageBitmap | HTMLImageElement | null = null
-    try {
-      src = await loadBitmap(url)
-      const ctx = getScratchCtx()
-      if (!ctx) return null
-      ctx.clearRect(0, 0, 32, 32)
-      ctx.drawImage(src, 0, 0, 32, 32)
-      return pickPalette(ctx.getImageData(0, 0, 32, 32).data)
-    } catch {
-      if (p && paletteCache.get(url) === p) paletteCache.delete(url)
-      return null
-    } finally {
-      if (src && 'close' in src && typeof src.close === 'function') src.close()
-    }
-  })()
-  if (paletteCache.size >= MAX_CACHE) {
-    const oldest = paletteCache.keys().next().value
-    if (oldest !== undefined) paletteCache.delete(oldest)
-  }
-  paletteCache.set(url, p)
-  return p
+export async function artworkAccent(url: string | undefined): Promise<RGB | null> {
+  return url ? (await coverColors(url))?.accent ?? null : null
+}
+
+export async function artworkPalette(url: string | undefined): Promise<MeshPalette | null> {
+  return url ? (await coverColors(url))?.palette ?? null : null
 }

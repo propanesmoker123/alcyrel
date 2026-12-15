@@ -47,10 +47,9 @@ function PlaylistBody({ id, urn, title }: { id: number; urn?: string; title?: st
       <div className={s.hero}>
         <Artwork className={s.heroArt} src={art.src ?? p?.cover ?? tracks[0]?.cover?.l} mosaic={art.mosaic} size={232} radius={14} seed={name || String(id)} />
         <div style={{ minWidth: 0 }}>
-          <div className={s.heroKind}>{urn ? 'Подборка SoundCloud' : p?.type === 'album' ? 'Альбом' : 'Плейлист'}</div>
           <h1 className={s.heroTitle}>{name || '…'}</h1>
           {p?.ownerName && <div className={s.heroOwner}>{p.ownerName}</div>}
-          <div className={s.heroMeta}>{[count ? `${count} ${pluralRu(count, 'трек', 'трека', 'треков')}` : null, totalSec ? formatLongDuration(totalSec) : null].filter(Boolean).join(' · ')}</div>
+          <div className={s.heroMeta}>{[urn ? 'Подборка SoundCloud' : p?.type === 'album' ? 'Альбом' : 'Плейлист', count ? `${count} ${pluralRu(count, 'трек', 'трека', 'треков')}` : null, totalSec ? formatLongDuration(totalSec) : null].filter(Boolean).join(' · ')}</div>
           {p?.description && <p className={s.heroDesc}>{p.description}</p>}
           <div className={s.heroActions}>
             <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source })}>

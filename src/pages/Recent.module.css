@@ -1,0 +1,102 @@
+.page { container: recent / inline-size; min-width: 0; }
+.page .slot {
+  grid-template-columns: minmax(0, 1fr) 34px;
+  align-content: stretch;
+  align-items: stretch;
+  justify-items: stretch;
+  gap: 0;
+  container: service / inline-size;
+  background: #11121a8e;
+  padding: 0;
+  cursor: default;
+}
+.page .slot[data-on]:not([data-empty]) {
+  --tone: color-mix(in oklab, var(--ring) 64%, #92a4d5);
+  background: radial-gradient(120% 142% at 1% 0%, color-mix(in oklab,var(--tone) 21%,transparent), transparent 83%),
+    linear-gradient(155deg,#222431e0,#171822d1);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--tone) 25%, #ffffff08);
+}
+.page .slot[data-on][data-solo]:not([data-empty]) {
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--tone) 74%,white), 0 4px 18px #0001;
+}
+.slot .tile {
+  position: relative;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 3px;
+  align-content: start;
+  justify-items: start;
+  padding: 13px 11px 13px 14px;
+  border-radius: 16px 9px 9px 16px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.slot .tile strong { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
+.slot .logo { align-self: start; }
+.page .slot:not([data-on]) .logo { opacity: .84; filter: saturate(.5) brightness(1.13); }
+.slot .check, .slot .art { pointer-events: none; }
+.slot .art { display: flex; right: 12px; bottom: 13px; }
+.slot .art > :not(:first-child) { display: block; }
+.page .slot:is(:hover, :focus-within) { filter: brightness(1.09); }
+.solo {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: 0 16px 16px 0;
+  cursor: pointer;
+  color: #b7c1d9;
+}
+.solo::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 10px;
+  bottom: 10px;
+  width: 1px;
+  background: #ffffff10;
+}
+.solo:hover, .solo[aria-pressed=true] {
+  background: color-mix(in oklab,var(--ring) 16%,#ffffff0d);
+  color: white;
+}
+.page .solo:focus-visible, .page .tile:focus-visible { outline: 2px solid #c1e6ff; outline-offset: -2px; }
+.page .reset {
+  min-height: 34px;
+  padding: 0 9px;
+  margin: 0;
+  white-space: nowrap;
+  border-radius: 9px;
+}
+.page .reset:hover { background: #ffffff0b; text-decoration: none; }
+@container recent (max-width: 420px) {
+  .shuffleLabel { display: none; }
+  .page .slot { grid-template-columns: minmax(0,1fr) 30px; }
+}
+@container service (max-width: 226px) {
+  .slot .tile { padding: 11px 8px 11px 11px; }
+  .slot .tile .art > :not(:first-child) { display: none; }
+}
+@container service (max-width: 192px) {
+  .slot .tile .art { display: none; }
+}
+@container service (max-width: 156px) {
+  .slot .tile { padding-inline: 9px 5px; }
+  .slot .tile strong { font-size: 13px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .page .slot {
+    animation: fan .37s cubic-bezier(.15,.83,.3,1) calc(var(--i) * 34ms) backwards;
+    transition: filter .2s ease, box-shadow .22s ease, transform .2s var(--ease-out);
+  }
+  :global(html:not([data-low-power])) .slot .tile:active { transform: translateY(1px) scale(.989); }
+  :global(html:not([data-low-power])) .slot .solo { transition: background-color .18s ease, color .18s ease; }
+  :global(html:not([data-low-power])) .slot .check svg { animation: check .28s var(--ease-out); }
+  @keyframes fan { from { opacity: .43; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+  @keyframes check { from { opacity: .35; transform: scale(.65); } to { opacity: 1; transform: none; } }
+}
+@media (forced-colors: active) {
+  .slot .tile[aria-pressed=true] { border: 1px solid Highlight; }
+  .slot .check { border: 1px solid currentColor; }
+}

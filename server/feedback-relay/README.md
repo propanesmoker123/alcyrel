@@ -1,39 +1,29 @@
 # Alcyrel Feedback Relay
 
-Лёгкий релей без сторонних npm-пакетов: принимает отчёты и логи из Alcyrel по `POST /nocturne-feedback` и отправляет их в Telegram от вашего бота, скрывая ваш личный аккаунт и токен.
+Сервис принимает обращения из Alcyrel и доставляет их через Telegram. Публичный адрес и SSH-доступ здесь не задаются. Перед обновлением сверяйте сервер и пользователя с владельцем инфраструктуры.
 
-## Установка на VPS (где уже работает Caddy с HTTPS на 64.188.95.211)
+## Обновление существующей установки
 
-1. Проверьте, что установлен Node.js 18+ (`node -v`). Если нет:
-   ```bash
-   curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs
+1. Проверьте установленную поддерживаемую версию Node.js, доступность `/usr/bin/node` и целевой каталог `/opt/nocturne-feedback`. У `server.mjs` есть относительный импорт `./soundcloud-oauth.mjs`: модуль должен быть установлен и совместим, даже когда используется только форма обратной связи.
+2. Файл `.env` создаёт и обслуживает администратор отдельно. Обновление приложения не должно его заменять. В репозитории не храните реальные значения переменных, журналы или данные пользователей.
+3. До замены файлов проверьте путь действующей службы, права доступа и контрольные суммы. Сохраните предыдущие `server.mjs` и `nocturne-feedback.service` в отдельном закрытом каталоге. Не перезаписывайте существующий unit вслепую: учтите локальные правки и drop-in-файлы.
+4. Подготовьте новые файлы в отдельной папке, выполните `node --check server.mjs` и `systemd-analyze verify ./nocturne-feedback.service`. Убедитесь, что [EnvironmentFile](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html) указывает на ожидаемый файл. Не выводите значения переменных. На действующей системе для проверки достаточно метаданных:
+
+   ```sh
+   systemctl show nocturne-feedback.service --property=FragmentPath,DropInPaths,EnvironmentFiles
+   stat -c '%U:%G %a %n' /opt/nocturne-feedback/.env
+   test -s /opt/nocturne-feedback/.env
    ```
-2. Скопируйте `server.mjs` и создайте `.env`:
-   ```bash
-   mkdir -p /opt/nocturne-feedback
-   cp server.mjs soundcloud-oauth.mjs /opt/nocturne-feedback/
-   cp .env.example /opt/nocturne-feedback/.env
-   chmod 600 /opt/nocturne-feedback/.env
-   nano /opt/nocturne-feedback/.env   # впишите TELEGRAM_BOT_TOKEN и TELEGRAM_CHAT_ID
+
+5. Только после согласования обновите код и unit, перечитайте конфигурацию systemd и перезапустите службу. Проверьте её состояние и локальный маршрут. Здесь указан адрес по умолчанию, не публичный адрес VPS:
+
+   ```sh
+   systemctl is-active nocturne-feedback.service
+   curl --fail --silent --show-error --max-time 5 http://127.0.0.1:8787/health
    ```
-   *(Узнать `TELEGRAM_CHAT_ID` можно у бота `@userinfobot`, затем обязательно напишите `/start` своему созданному боту, иначе Telegram запретит боту писать вам первым.)*
-3. Запустите systemd-сервис:
-   ```bash
-   cp nocturne-feedback.service /etc/systemd/system/nocturne-feedback.service
-   systemctl daemon-reload
-   systemctl enable --now nocturne-feedback
-   curl http://127.0.0.1:8787/health
-   ```
-4. Пробросьте маршрут в существующем `/etc/caddy/Caddyfile` внутри блока `64.188.95.211` (перед остальными правилами Lyra):
-   ```caddyfile
-   handle /nocturne-feedback* {
-       reverse_proxy 127.0.0.1:8787
-   }
-   ```
-   И перезагрузите Caddy:
-   ```bash
-   caddy validate --config /etc/caddy/Caddyfile && systemctl reload caddy
-   ```
+
+   Ожидается HTTP 200 и `{"ok":true}`. Это не проверяет доставку в Telegram или авторизацию на площадках.
+6. Если проверка не пройдена, верните оба предыдущих файла и исходные права, затем повторите `systemctl daemon-reload`, `systemctl restart nocturne-feedback.service` и проверку состояния. Файл настроек, данные в `/var/lib/nocturne-feedback` и конфигурацию прокси не заменяйте.
 
 ## Вход SoundCloud через браузер
 

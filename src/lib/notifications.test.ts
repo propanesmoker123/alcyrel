@@ -175,3 +175,33 @@ describe('notifications store and feed helpers', () => {
     expect(reversed.map((i) => i.itemId)).toEqual(expected)
   })
 })
+
+describe('Nocturne to Alcyrel release notices', () => {
+  const note = (version: string) => ({ version, title: version, notes: '', publishedAt: '2026-12-01', url: '' })
+  const payload = { currentVersion: '0.4.0', replies: [], announcements: [], releases: [note('0.4.0'), note('v0.4.0+build.2'), note('0.4.1'), note('0.4.2')] }
+
+  it('lists one canonical entry per version and highlights only the native offer', () => {
+    const items = buildFeedItems(payload, { phase: 'available', version: 'v0.4.2' })
+    expect(items.map(x => x.itemId)).toEqual(['rel:0.4.2', 'rel:0.4.0', 'rel:0.4.1'])
+    expect(items.filter(x => x.kind === 'release' && x.isAvailable)).toHaveLength(1)
+    expect(buildFeedItems(payload, { phase: 'none' }).filter(x => x.kind === 'release' && x.isAvailable)).toHaveLength(0)
+    expect(buildFeedItems(payload, { phase: 'available', version: '0.4.0' }).filter(x => x.kind === 'release' && x.isAvailable)).toHaveLength(0)
+    expect(compareSemver('0.4.0-rc.12', '0.4.0-rc.9')).toBeGreaterThan(0)
+    expect(compareSemver('0.4.0-rc.1', '0.4.0')).toBeLessThan(0)
+  })
+
+  it('migrates read markers without making the current release unread on every launch', async () => {
+    h.storeData.set('notifications-read', { seeded: true, seenIds: ['rel:v0.4.0+old', 'reply:9'] })
+    for (let run = 0; run < 3; run++) {
+      useNotifications.setState({ hydrated: false, seeded: false, seenIds: [], items: [] })
+      h.invokeImpl.mockResolvedValueOnce({ ...payload, releases: [note('v0.4.0'), note('0.4.0')], sentReports: [], inboxOk: true, releasesOk: true })
+      await useNotifications.getState().refresh(true)
+      const { items, seenIds } = useNotifications.getState()
+      expect(items).toHaveLength(1)
+      expect(seenIds).toContain('reply:9')
+      expect(unreadNotificationCount(items, seenIds)).toBe(0)
+      await useNotifications.getState().markSeen('rel:v0.4.0')
+      expect(useNotifications.getState().seenIds.filter(id => id.startsWith('rel:'))).toEqual(['rel:0.4.0'])
+    }
+  })
+})

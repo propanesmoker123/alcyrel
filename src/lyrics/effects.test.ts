@@ -248,6 +248,13 @@ describe('contextual & prosodic lyrics choreography engine', () => {
     })
   })
 
+  test('varies the atmosphere across a mood, never during the same song', () => {
+    const choices = ['song-1', 'song-2', 'song-3'].map(key => resolveParticleStyle('auto', 'intimate', false, key))
+    expect(new Set(choices)).toEqual(new Set(['petals', 'fireflies', 'rain']))
+    expect(resolveParticleStyle('auto', 'intimate', false, 'song-2')).toBe(choices[1])
+    expect(resolveParticleStyle('snow', 'energetic', true, 'song-1')).toBe('snow')
+  })
+
   test('resolves manual and auto particle styles from track mood and instrumental state', () => {
     // Manual selections always override mood
     expect(resolveParticleStyle('rain', 'energetic', false)).toBe('rain')

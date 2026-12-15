@@ -1,11 +1,14 @@
-import { AnimatePresence, motion, useIsPresent, useReducedMotion } from 'motion/react'
-import { Bell, Megaphone, MessageCircle, RefreshCw, Sparkles, X } from 'lucide-react'
-import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { Button, IconButton, Segmented, Spinner, Switch } from '../components/controls'
+import { AnimatePresence, motion, useIsPresent } from 'motion/react'
+import { Bell, Bug, ChevronDown, Lightbulb, Megaphone, MessageCircle, MessageSquareText, RefreshCw, Send, Sparkles, X } from 'lucide-react'
+import { Fragment, useId, useLayoutEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Button, IconButton, Spinner, Switch } from '../components/controls'
+import { useModalFocus } from '../components/useModalFocus'
 import { sendFeedback, type FeedbackKind } from '../lib/feedback'
 import { journalTail } from '../lib/journal'
 import { compareSemver, formatNotificationDate, useNotifications } from '../lib/notifications'
 import { useUpdates } from '../lib/updates'
+import { choiceIndex } from '../lib/choiceNavigation'
+import { useStill } from '../lib/useStill'
 import { useScSession } from '../sc/session'
 import * as vk from '../vk/api'
 import { LinkDevice } from '../connect/DevicesPanel'
@@ -20,6 +23,48 @@ import { toast } from './toast'
 import { addTracksToPlaylist, copyTrackLink, myPlaylistsKey } from './trackActions'
 import { splitNotes } from '../lib/whatsNew'
 import { AlbumJoinBody, AlbumNameForm, AlbumShareBody } from '../albums/AlbumSheets'
+import { savePlaylist } from '../player/localPlaylists'
+import { ShareStats } from '../pages/ShareStats'
+import { useUi } from './ui'
+
+function SaveQueueForm({ req }: { req: Extract<SheetRequest, { kind: 'save-queue' }> }) {
+  const [title, setTitle] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const close = useSheet((x) => x.close)
+  async function submit(event: FormEvent) {
+    event.preventDefault()
+    if (busy || !title.trim()) return
+    setBusy(true)
+    setError(false)
+    try {
+      const { id } = await savePlaylist(title, req.tracks)
+      if (useSheet.getState().sheet === req) close()
+      toast('Плейлист сохранён в «Моё»', 'added', { label: 'Открыть', run: () => {
+        useUi.getState().closeNowPlaying()
+        useRouter.getState().push({ name: 'saved-queues', id })
+      } })
+    } catch {
+      setError(true)
+      setBusy(false)
+    }
+  }
+  return (
+    <form onSubmit={submit}>
+      <h2 className={s.sheetTitle}>Сохранить очередь</h2>
+      <p className={s.sheetText}>Все треки сохранятся в текущем порядке в разделе «Мои плейлисты» на этом устройстве.</p>
+      <label className={s.field}>
+        <span className={s.fieldLabel}>Название плейлиста</span>
+        <input className={s.input} value={title} maxLength={128} onChange={(e) => setTitle(e.target.value)} />
+      </label>
+      {error && <p className={s.error} role="alert">Не удалось сохранить плейлист. Проверьте свободное место и повторите попытку.</p>}
+      <div className={s.sheetActions}>
+        <Button onClick={close}>Отмена</Button>
+        <Button variant="primary" type="submit" disabled={busy || !title.trim()}>{busy ? <Spinner size={16} /> : 'Сохранить'}</Button>
+      </div>
+    </form>
+  )
+}
 
 function PlaylistForm({ req }: { req: Extract<SheetRequest, { kind: 'playlist-create' | 'playlist-edit' }> }) {
   const editing = req.kind === 'playlist-edit' ? req.playlist : null
@@ -300,7 +345,40 @@ function ScGoogleHelpBody() {
   )
 }
 
+function PanelTabs<T extends string>({ id, label, value, options, onChange, disabled }: {
+  id: string
+  label: string
+  value: T
+  options: { value: T; label: string; icon?: ReactNode }[]
+  onChange(next: T): void
+  disabled?: boolean
+}) {
+  return (
+    <div className={s.panelTabs} role="tablist" aria-label={label}>
+      {options.map((option, index) => (
+        <button key={option.value} type="button" role="tab" id={`${id}-${option.value}`} aria-controls={id}
+          disabled={disabled} tabIndex={value === option.value ? 0 : -1} aria-selected={value === option.value}
+          onClick={() => onChange(option.value)}
+          onKeyDown={(event) => {
+            const next = choiceIndex(event.key, index, options.length)
+            if (next === null) return
+            event.preventDefault()
+            event.stopPropagation()
+            const target = options[next]
+            onChange(target.value)
+            document.getElementById(`${id}-${target.value}`)?.focus()
+          }}>
+          {option.icon}{option.label}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }> }) {
+  const panel = useId()
+  const count = useId()
+  const previewId = useId()
   const initialKind = req.defaultKind ?? 'bug'
   const [kind, setKind] = useState<FeedbackKind>(initialKind)
   const [message, setMessage] = useState('')
@@ -313,6 +391,7 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
 
   const changeKind = (next: FeedbackKind) => {
     setKind(next)
+    setError('')
     if (!logTouched) setIncludeLog(next === 'bug')
   }
 
@@ -327,6 +406,7 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (busy) return
     const trimmed = message.trim()
     if (!trimmed) {
       setError(kind === 'bug' ? 'Опишите, что пошло не так' : 'Напишите вашу идею или отзыв')
@@ -336,7 +416,7 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
     setError('')
     try {
       await sendFeedback({ kind, message: trimmed, includeLog })
-      toast('Спасибо! Отчёт отправлен разработчику', 'added')
+      toast('Спасибо! Обращение отправлено разработчику', 'added')
       close()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -345,57 +425,63 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
   }
 
   return (
-    <form onSubmit={submit}>
+    <form onSubmit={submit} aria-busy={busy}>
       <div className={s.sheetHead}>
-        <h2 className={s.sheetTitle} style={{ margin: 0 }}>Обратная связь</h2>
-        <IconButton size={28} label="Закрыть" onClick={close}>
-          <X size={16} strokeWidth={2.2} />
-        </IconButton>
+        <h2 className={s.sheetTitle}>
+          <span className={s.panelIcon}><MessageSquareText size={20} /></span>Обратная связь
+        </h2>
+        <IconButton size={32} label="Закрыть" onClick={close}><X size={18} /></IconButton>
       </div>
-      <div className={s.feedbackSwitch}>
-        <Segmented
-          id="feedback-kind"
-          value={kind}
-          onChange={changeKind}
-          options={[
-            { value: 'bug', label: 'Ошибка' },
-            { value: 'idea', label: 'Идея / отзыв' },
-          ]}
-        />
-      </div>
-      <label className={s.field}>
-        <span className={s.fieldLabel}>{kind === 'bug' ? 'Что произошло' : 'Ваша идея или отзыв'}</span>
+      <PanelTabs<FeedbackKind> id={panel} label="Тип обращения" value={kind} onChange={changeKind} disabled={busy}
+        options={[
+          { value: 'bug', label: 'Ошибка', icon: <Bug size={16} /> },
+          { value: 'idea', label: 'Идея / отзыв', icon: <Lightbulb size={16} /> },
+        ]}
+      />
+      <div role="tabpanel" id={panel} aria-labelledby={`${panel}-${kind}`}>
+        <div className={s.messageHeading}>
+          <label htmlFor={`${panel}-message`}>{kind === 'bug' ? 'Что произошло?' : 'Ваша идея или отзыв'}</label>
+          <span id={count} data-limit={message.length >= 3800 || undefined}>{message.length} / 4000</span>
+        </div>
         <textarea
+          id={`${panel}-message`}
+          aria-describedby={count}
+          aria-invalid={!!error && !message.trim()}
+          readOnly={busy}
           className={s.textarea}
           value={message}
           maxLength={4000}
           autoFocus
-          onChange={(e) => setMessage(e.target.value)}
-          placeholder={kind === 'bug' ? 'Опишите проблему и шаги, чтобы её повторить…' : 'Расскажите, чего не хватает или что сделать удобнее…'}
+          onChange={(e) => { setMessage(e.target.value); setError('') }}
+          placeholder={kind === 'bug' ? 'Что вы делали и что случилось вместо ожидаемого результата?' : 'Чего не хватает? Что стоит сделать удобнее?'}
         />
-      </label>
+      </div>
       <div className={s.feedbackLogRow}>
         <div className={s.feedbackLogMeta}>
           <span className={s.feedbackLogTitle}>Прикрепить журнал работы</span>
-          <button type="button" className={s.feedbackPreviewBtn} onClick={() => void togglePreview()}>
-            {preview !== null ? 'Скрыть лог' : 'Посмотреть содержимое'}
+          <button type="button" className={s.feedbackPreviewBtn} onClick={() => void togglePreview()}
+            aria-expanded={preview !== null} aria-controls={preview !== null ? previewId : undefined}>
+            {preview !== null ? 'Скрыть журнал' : 'Посмотреть содержимое'}
+            <ChevronDown size={14} aria-hidden="true" />
           </button>
         </div>
         <Switch
           label="Прикрепить журнал работы"
           checked={includeLog}
+          disabled={busy}
           onChange={(v) => {
             setLogTouched(true)
             setIncludeLog(v)
           }}
         />
       </div>
-      {preview !== null && <pre className={s.feedbackLogBox}>{preview}</pre>}
-      {error && <p className={s.error}>{error}</p>}
+      {preview !== null && <pre id={previewId} tabIndex={0} className={s.feedbackLogBox}>{preview}</pre>}
+      {error && <p role="alert" className={s.error}>{error}</p>}
+      <p className={s.feedbackHint}>Ответ разработчика появится в уведомлениях.</p>
       <div className={s.sheetActions}>
         <Button onClick={close}>Отмена</Button>
-        <Button variant="primary" type="submit" disabled={busy}>
-          {busy ? <Spinner size={16} /> : 'Отправить'}
+        <Button variant="primary" type="submit" disabled={busy || !message.trim()}>
+          {busy ? <Spinner size={16} /> : <Send size={15} />}{busy ? 'Отправка…' : 'Отправить'}
         </Button>
       </div>
     </form>
@@ -403,6 +489,7 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
 }
 
 function NotificationsBody() {
+  const panel = useId()
   const [tab, setTab] = useState<'all' | 'replies' | 'updates'>('all')
   const items = useNotifications((n) => n.items)
   const sentReports = useNotifications((n) => n.sentReports)
@@ -425,46 +512,37 @@ function NotificationsBody() {
     return true
   })
 
+  const hasContent = visible.length > 0 || (tab === 'replies' && waitingReports.length > 0)
   return (
     <>
       <div className={s.notifHeader}>
-        <h2 className={s.sheetTitle} style={{ margin: 0 }}>
-          Уведомления
+        <h2 className={s.sheetTitle}>
+          <span className={s.panelIcon}><Bell size={20} /></span>Уведомления
         </h2>
-        <IconButton
-          size={30}
-          label="Проверить ответы и обновления"
-          disabled={loading}
-          onClick={() => void refresh(false)}
-        >
-          <RefreshCw size={15} className={loading ? s.notifSpin : undefined} />
+        <IconButton size={34} label="Проверить ответы и обновления" disabled={loading} onClick={() => void refresh(false)}>
+          <RefreshCw size={17} className={loading ? s.notifSpin : undefined} />
         </IconButton>
       </div>
-
-      <div className={s.notifFilter}>
-        <Segmented
-          id="notifications-filter"
-          value={tab}
-          onChange={setTab}
-          options={[
-            { value: 'all', label: 'Все' },
-            { value: 'replies', label: 'Ответы' },
-            { value: 'updates', label: 'Обновления' },
-          ]}
-        />
-      </div>
-
-      <div className={s.notifList}>
-        {loading && !visible.length && !(tab === 'replies' && waitingReports.length) ? (
+      <PanelTabs<typeof tab> id={panel} label="Раздел уведомлений" value={tab} onChange={setTab}
+        options={[
+          { value: 'all', label: 'Все' },
+          { value: 'replies', label: 'Ответы', icon: <MessageCircle size={15} /> },
+          { value: 'updates', label: 'Обновления', icon: <Sparkles size={15} /> },
+        ]}
+      />
+      {error && hasContent && <p role="status" className={s.refreshError}>{error}</p>}
+      <div key={tab} className={s.notifList} role="tabpanel" id={panel} aria-labelledby={`${panel}-${tab}`}
+        aria-busy={loading} tabIndex={0}>
+        {loading && !hasContent ? (
           <div className={s.notifEmpty}>
             <Spinner />
           </div>
-        ) : error && !visible.length && !(tab === 'replies' && waitingReports.length) ? (
+        ) : error && !hasContent ? (
           <div className={s.notifEmpty}>
-            <p className={s.notifEmptyTitle}>{error}</p>
+            <p role="alert" className={s.notifEmptyTitle}>{error}</p>
             <Button onClick={() => void refresh(false)}>Повторить</Button>
           </div>
-        ) : !visible.length && !(tab === 'replies' && waitingReports.length) ? (
+        ) : !hasContent ? (
           <div className={s.notifEmpty}>
             <Bell size={22} strokeWidth={1.7} className={s.notifEmptyIcon} />
             <p className={s.notifEmptyTitle}>
@@ -472,8 +550,9 @@ function NotificationsBody() {
             </p>
             <p className={s.notifEmptySub}>
               {tab === 'replies'
-                ? 'Когда вы отправите баг через форму обратной связи, ответ придёт прямо сюда.'
-                : 'Здесь появляются релизы Alcyrel и личные ответы на ваши обращения.'}
+                ? 'Здесь появятся ответы на ваши обращения.'
+                : tab === 'updates' ? 'Здесь будут новости и описания новых версий Alcyrel.'
+                : 'Здесь будут новости Alcyrel и ответы разработчика.'}
             </p>
           </div>
         ) : (
@@ -494,7 +573,7 @@ function NotificationsBody() {
                         {r.createdAt > 0 && <span className={s.notifDate}>{formatNotificationDate(r.createdAt)}</span>}
                       </span>
                     </div>
-                    {r.reportMessage && <div className={s.notifQuote}>Ваш отчёт: «{r.reportMessage}»</div>}
+                    {r.reportMessage && <div className={s.notifQuote}>Вы писали: «{r.reportMessage}»</div>}
                     <p className={s.notifBody}>{r.message}</p>
                     <div className={s.notifItemActions}>
                       <button type="button" className={s.feedbackPreviewBtn} onClick={openFeedback}>
@@ -593,20 +672,11 @@ function NotificationsBody() {
 
       <div className={s.notifFooter}>
         <Button variant="tinted" onClick={openFeedback}>
-          Сообщить о баге
+          <MessageSquareText size={16} /> Обратная связь
         </Button>
         <Button onClick={close}>Закрыть</Button>
       </div>
     </>
-  )
-}
-
-const FOCUSABLE_SELECTOR =
-  'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"]), [contenteditable="true"], [contenteditable=""]'
-
-function focusableInside(root: HTMLElement): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
-    (el) => el.getAttribute('aria-hidden') !== 'true',
   )
 }
 
@@ -633,11 +703,9 @@ export function Sheets() {
   const sheet = useSheet((x) => x.sheet)
   const seq = useSheet((x) => x.seq)
   const close = useSheet((x) => x.close)
-  const reduced = Boolean(useReducedMotion())
+  const reduced = useStill()
   const baseTitleId = useId()
-  const layerRef = useRef<HTMLDivElement>(null)
-  const dialogRef = useRef<HTMLDivElement>(null)
-  const prevFocusRef = useRef<HTMLElement | null>(null)
+  const { layerRef, dialogRef } = useModalFocus(!!sheet, close, seq)
   const [titleId, setTitleId] = useState<string | undefined>(undefined)
 
   useLayoutEffect(() => {
@@ -652,77 +720,7 @@ export function Sheets() {
     } else {
       setTitleId(undefined)
     }
-  }, [sheet, seq, baseTitleId])
-
-  useEffect(() => {
-    if (!sheet) return
-    if (!prevFocusRef.current && document.activeElement instanceof HTMLElement) {
-      prevFocusRef.current = document.activeElement
-    }
-
-    const parent = layerRef.current?.parentElement
-    const madeInert: HTMLElement[] = []
-    if (parent) {
-      for (const child of Array.from(parent.children)) {
-        if (child !== layerRef.current && child instanceof HTMLElement && !child.inert) {
-          child.inert = true
-          madeInert.push(child)
-        }
-      }
-    }
-
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopPropagation()
-        close()
-        return
-      }
-      if (e.key !== 'Tab' || !dialogRef.current) return
-      const nodes = focusableInside(dialogRef.current)
-      if (nodes.length === 0) {
-        e.preventDefault()
-        dialogRef.current.focus()
-        return
-      }
-      const first = nodes[0]
-      const last = nodes[nodes.length - 1]
-      const active = document.activeElement
-      if (e.shiftKey) {
-        if (active === first || !dialogRef.current.contains(active)) {
-          e.preventDefault()
-          last.focus()
-        }
-      } else if (active === last || !dialogRef.current.contains(active)) {
-        e.preventDefault()
-        first.focus()
-      }
-    }
-
-    const focusInitial = () => {
-      const dlg = dialogRef.current
-      if (!dlg) return
-      if (document.activeElement && dlg.contains(document.activeElement)) return
-      const first = focusableInside(dlg)[0]
-      ;(first ?? dlg).focus()
-    }
-    const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(focusInitial) : 0
-    if (!raf) focusInitial()
-
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('keydown', onKey, true)
-      if (raf && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(raf)
-      for (const el of madeInert) el.inert = false
-    }
-  }, [sheet, seq, close])
-
-  useEffect(() => {
-    if (sheet) return
-    const prev = prevFocusRef.current
-    prevFocusRef.current = null
-    if (prev && prev.isConnected) prev.focus()
-  }, [sheet])
+  }, [sheet, seq, baseTitleId, dialogRef])
 
   return (
     <AnimatePresence>
@@ -735,7 +733,8 @@ export function Sheets() {
             aria-labelledby={titleId}
             aria-label={titleId ? undefined : 'Диалог'}
             tabIndex={-1}
-            className={sheet.kind === 'notifications' ? `${s.sheet} ${s.sheetWide}` : s.sheet}
+            data-panel={sheet.kind === 'feedback' || sheet.kind === 'notifications' ? sheet.kind : undefined}
+            className={sheet.kind === 'notifications' || sheet.kind === 'share-stats' ? `${s.sheet} ${s.sheetWide}` : s.sheet}
             initial={reduced ? { opacity: 0 } : { y: 16, scale: 0.98, opacity: 0 }}
             animate={reduced ? { opacity: 1 } : { y: 0, scale: 1, opacity: 1 }}
             exit={reduced ? { opacity: 0 } : { y: 8, scale: 0.99, opacity: 0 }}
@@ -743,7 +742,11 @@ export function Sheets() {
           >
             {/* a new opening is a new body: a form opened again starts empty */}
             <Fragment key={seq}>
-              {sheet.kind === 'confirm' ? (
+              {sheet.kind === 'share-stats' ? (
+                <ShareStats report={sheet.report} palette={sheet.palette} />
+              ) : sheet.kind === 'save-queue' ? (
+                <SaveQueueForm req={sheet} />
+              ) : sheet.kind === 'confirm' ? (
                 <ConfirmBody req={sheet} />
               ) : sheet.kind === 'notes' ? (
                 <NotesBody req={sheet} />

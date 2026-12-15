@@ -101,10 +101,6 @@ export function formatTelegramHtml(data) {
     metaHtml.push(`<b>Контакт:</b> ${escapeHtml(data.contact)}`)
     metaPlain.push(`Контакт: ${data.contact}`)
   }
-  if (data.ip) {
-    metaHtml.push(`<b>IP:</b> <code>${escapeHtml(data.ip)}</code>`)
-    metaPlain.push(`IP: ${data.ip}`)
-  }
   if (data.clientId) {
     metaHtml.push(`<b>Устройство:</b> <code>${escapeHtml(data.clientId.slice(0, 8))}</code> · <i>Ответьте (Reply) сюда для ответа в Alcyrel</i>`)
     metaPlain.push(`Устройство: ${data.clientId.slice(0, 8)} · Ответьте (Reply) сюда для ответа в Alcyrel`)
@@ -157,13 +153,23 @@ export function createRateLimiter({ max = 6, windowMs = 10 * 60 * 1000, maxKeys 
   }
 }
 
+function toNullMap(src) {
+  const out = Object.create(null)
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return out
+  for (const [k, v] of Object.entries(src)) {
+    if (k === '__proto__') continue
+    out[k] = v
+  }
+  return out
+}
+
 export function createRelayStore(stateFile = '') {
   const empty = () => ({
     updateOffset: 0,
     ownerChatId: '',
-    clientTokens: {},
-    reportsByMsg: {},
-    replies: {},
+    clientTokens: Object.create(null),
+    reportsByMsg: Object.create(null),
+    replies: Object.create(null),
     announcements: [],
   })
 
@@ -179,9 +185,9 @@ export function createRelayStore(stateFile = '') {
             ...empty(),
             updateOffset: Number.isFinite(loaded.updateOffset) ? loaded.updateOffset : 0,
             ownerChatId: typeof loaded.ownerChatId === 'string' ? loaded.ownerChatId : '',
-            clientTokens: loaded.clientTokens && typeof loaded.clientTokens === 'object' ? loaded.clientTokens : {},
-            reportsByMsg: loaded.reportsByMsg && typeof loaded.reportsByMsg === 'object' ? loaded.reportsByMsg : {},
-            replies: loaded.replies && typeof loaded.replies === 'object' ? loaded.replies : {},
+            clientTokens: toNullMap(loaded.clientTokens),
+            reportsByMsg: toNullMap(loaded.reportsByMsg),
+            replies: toNullMap(loaded.replies),
             announcements: Array.isArray(loaded.announcements) ? loaded.announcements : [],
           }
         }
@@ -250,8 +256,8 @@ export function createRelayStore(stateFile = '') {
     verifyOrRegisterClient(clientId, token) {
       if (!clientId) return { ok: true, registered: false }
       const incomingHash = hashToken(token)
-      const existing = state.clientTokens[clientId]
-      if (existing) {
+      const existing = Object.hasOwn(state.clientTokens, clientId) ? state.clientTokens[clientId] : undefined
+      if (typeof existing === 'string' && existing) {
         return { ok: safeEqualHex(existing, incomingHash), registered: true }
       }
       // A new token must never inherit reports or replies from an older registration.
@@ -265,8 +271,8 @@ export function createRelayStore(stateFile = '') {
     },
     verifyClient(clientId, token) {
       if (!clientId || !token) return 'invalid'
-      const existing = state.clientTokens[clientId]
-      if (!existing) return 'unknown'
+      const existing = Object.hasOwn(state.clientTokens, clientId) ? state.clientTokens[clientId] : undefined
+      if (typeof existing !== 'string' || !existing) return 'unknown'
       return safeEqualHex(existing, hashToken(token)) ? 'ok' : 'mismatch'
     },
     recordReport({ reportId, clientId, kind, message, messageIds }) {
@@ -285,11 +291,12 @@ export function createRelayStore(stateFile = '') {
       flush()
     },
     findReportByMessageId(msgId) {
-      return state.reportsByMsg[String(msgId)] ?? null
+      const key = String(msgId)
+      return Object.hasOwn(state.reportsByMsg, key) ? state.reportsByMsg[key] : null
     },
     addOrUpdateReply({ clientId, reportId, reportPreview, kind, tgMessageId, message }) {
       if (!clientId) return null
-      const list = Array.isArray(state.replies[clientId]) ? state.replies[clientId] : []
+      const list = Object.hasOwn(state.replies, clientId) && Array.isArray(state.replies[clientId]) ? state.replies[clientId] : []
       const existing = tgMessageId ? list.find((r) => r.tgMessageId === String(tgMessageId)) : null
       if (existing) {
         existing.message = String(message).slice(0, MAX_REPLY_CHARS)
@@ -342,7 +349,7 @@ export function createRelayStore(stateFile = '') {
       flush()
     },
     getInbox(clientId) {
-      const rawReplies = Array.isArray(state.replies[clientId]) ? state.replies[clientId] : []
+      const rawReplies = Object.hasOwn(state.replies, clientId) && Array.isArray(state.replies[clientId]) ? state.replies[clientId] : []
       const replies = rawReplies.map(({ tgMessageId: _tg, ...rest }) => rest).sort((a, b) => b.createdAt - a.createdAt)
       const announcements = state.announcements.map(({ tgMessageId: _tg, ...rest }) => rest)
       return { replies, announcements }
@@ -618,6 +625,7 @@ function jsonReply(res, status, obj) {
   res.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
   })
   res.end(payload)
 }
@@ -702,7 +710,7 @@ export function createRelayHandler({
 
     const reportId = `r_${crypto.randomUUID()}`
     try {
-      const sent = await deliverToTelegram({ ...parsed.data, ip }, { token, chatId, fetchImpl })
+      const sent = await deliverToTelegram(parsed.data, { token, chatId, fetchImpl })
       if (parsed.data.clientId) {
         const reg = store.verifyOrRegisterClient(parsed.data.clientId, parsed.data.clientToken)
         if (!reg.ok) {
@@ -719,7 +727,7 @@ export function createRelayHandler({
           messageIds: sent.messageIds,
         })
       }
-      console.log(`[feedback] delivered kind=${parsed.data.kind} ip=${ip} logBytes=${parsed.data.log.length}`)
+      console.log(`[feedback] delivered kind=${parsed.data.kind} logBytes=${parsed.data.log.length}`)
       return jsonReply(res, 200, { ok: true, reportId })
     } catch (err) {
       console.error(`[feedback] delivery error: ${err?.message || err}`)
@@ -785,12 +793,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
       console.error(`[feedback] unhandled handler error: ${err?.message || err}`)
       try {
         if (!res.headersSent) {
-          res.writeHead(500, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' })
+          res.writeHead(500, {
+            'Content-Type': 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Content-Type-Options': 'nosniff',
+          })
         }
         if (!res.writableEnded) res.end(JSON.stringify({ ok: false, error: 'Internal server error' }))
       } catch {}
     })
   })
+  server.headersTimeout = 15_000
+  server.requestTimeout = 30_000
   server.listen(port, host, () => {
     console.log(`Alcyrel feedback relay listening on http://${host}:${port} (state=${stateFile})`)
   })

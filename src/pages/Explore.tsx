@@ -1,7 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Compass, RefreshCw } from 'lucide-react'
-import { useEffect } from 'react'
-import { useChrome } from '../app/chrome'
+import { PageHeader } from '../components/PageHeader'
 import { Button } from '../components/controls'
 import { CardsSkeleton, EmptyState, TrackListSkeleton } from '../components/cards'
 import * as vk from '../vk/api'
@@ -9,8 +8,6 @@ import { describeError } from '../vk/errors'
 import { BlockView, NearEnd, catalogKey, useSectionRest } from './Home'
 
 export function Explore() {
-  const setTitle = useChrome((c) => c.setTitle)
-  useEffect(() => setTitle(''), [setTitle])
   const catalog = useQuery({ queryKey: catalogKey(), queryFn: vk.getCatalog, staleTime: 10 * 60_000 })
   const sectionId = catalog.data?.find((s) => /section=explore/.test(s.url ?? '') || s.title === 'Обзор')?.id
   const q = useQuery({
@@ -25,6 +22,7 @@ export function Explore() {
 
   return (
     <>
+      <PageHeader title="Обзор" />
       {loading && (
         <>
           <CardsSkeleton />
@@ -49,6 +47,9 @@ export function Explore() {
             </Button>
           }
         />
+      )}
+      {!loading && !error && q.data && !q.data.blocks.length && !rest.blocks.length && !rest.more && (
+        <EmptyState icon={<Compass size={26} />} title="В обзоре пока пусто" action={<Button onClick={() => void q.refetch()}>Обновить</Button>} />
       )}
       {q.data?.blocks.map((b) => <BlockView key={b.id} block={b} />)}
       {rest.blocks.map((b) => <BlockView key={b.id} block={b} />)}

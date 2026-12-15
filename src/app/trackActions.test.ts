@@ -2,6 +2,9 @@ import { beforeEach, expect, test, vi } from 'vitest'
 import type { Playlist, Track } from '../vk/models'
 
 const h = vi.hoisted(() => ({
+  queue: null as { order: number[]; pos: number } | null,
+  remove: vi.fn(),
+  next: vi.fn(),
   played: [] as Track[][],
   playNext: [] as Track[][],
   addToQueue: [] as Track[][],
@@ -11,7 +14,9 @@ const h = vi.hoisted(() => ({
 vi.mock('../player/store', () => ({
   usePlayer: {
     getState: () => ({
-      queue: null,
+      queue: h.queue,
+      removeFromQueue: h.remove,
+      playNextFromQueue: h.next,
       playList: (tracks: Track[]) => void h.played.push(tracks),
       playNext: (tracks: Track[]) => void h.playNext.push(tracks),
       addToQueue: (tracks: Track[]) => void h.addToQueue.push(tracks),
@@ -30,10 +35,35 @@ const { playlistMenuItems, trackMenuItems } = await import('./trackActions')
 
 beforeEach(() => {
   queryClient.clear()
+  h.queue = null
+  h.remove.mockClear()
+  h.next.mockClear()
   h.played.length = 0
   h.playNext.length = 0
   h.addToQueue.length = 0
   h.spPlaylistTracks = []
+})
+
+test('an old queue menu cannot remove the now-playing track or edit a replacement queue', () => {
+  const song = { id: 8, key: '5_8', playable: true, artists: [], title: 'T' } as unknown as Track
+  const order = [0, 1, 2]
+  h.queue = { order, pos: 0 }
+  const menu = trackMenuItems(song, { queuePos: 1, inNowPlaying: true })
+  const remove = menu.find((it) => it.label === 'Убрать из очереди')!.onSelect!
+  const next = menu.find((it) => it.label === 'Играть следующим')!.onSelect!
+  h.queue = { order, pos: 1 }
+  remove()
+  next()
+  h.queue = { order: [0, 2, 1], pos: 0 }
+  remove()
+  next()
+  expect(h.remove).not.toHaveBeenCalled()
+  expect(h.next).not.toHaveBeenCalled()
+  h.queue = { order, pos: 2 }
+  remove()
+  next()
+  expect(h.remove).toHaveBeenCalledWith(1)
+  expect(h.next).toHaveBeenCalledWith(1)
 })
 
 const labels = (t: Track) => trackMenuItems(t).flatMap((i) => ('label' in i && i.label ? [i.label] : []))

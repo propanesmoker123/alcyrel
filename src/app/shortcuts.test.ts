@@ -15,9 +15,15 @@ vi.mock('./ui', () => ({ useUi: { getState: () => ({ toggleFullscreen: vi.fn() }
 
 class FakeElement {
   matchesSet: Set<string>
+  attrs: Set<string>
   isContentEditable = false
-  constructor(selectors: string[] = []) {
+  inert = false
+  constructor(selectors: string[] = [], attrs: string[] = []) {
     this.matchesSet = new Set(selectors)
+    this.attrs = new Set(attrs)
+  }
+  hasAttribute(name: string) {
+    return this.attrs.has(name)
   }
   closest(selector: string) {
     const parts = selector.split(',').map((s) => s.trim())
@@ -82,5 +88,52 @@ describe('in-window shortcuts target isolation', () => {
     handleShortcutKeydown(bodySpace)
     expect(bodySpace.preventDefault).toHaveBeenCalled()
     expect(h.runCommand).toHaveBeenCalledWith({ type: 'toggle' }, expect.any(Object))
+  })
+
+  test('ignores playback shortcuts when an aria-modal dialog is open even if focus is on body', () => {
+    const bodyEl = new FakeElement([])
+    vi.stubGlobal('document', {
+      querySelector: (sel: string) => (sel === '[aria-modal="true"]' ? new FakeElement(['[aria-modal="true"]']) : null),
+    })
+    try {
+      const space = keyEvent('Space', ' ', bodyEl)
+      handleShortcutKeydown(space)
+      expect(space.preventDefault).not.toHaveBeenCalled()
+      expect(h.runCommand).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('allows playback shortcuts inside Now Playing sheet while still blocking real overlay modals', () => {
+    const nowPlayingSheet = new FakeElement(['[role="dialog"]', '[aria-modal="true"]'], ['data-now-playing'])
+    const nestedDialog = new FakeElement(['[role="dialog"]', '[aria-modal="true"]'])
+    vi.stubGlobal('document', {
+      querySelectorAll: (sel: string) => (sel === '[aria-modal="true"]' ? [nowPlayingSheet] : []),
+    })
+    try {
+      const space = keyEvent('Space', ' ', nowPlayingSheet)
+      handleShortcutKeydown(space)
+      expect(space.preventDefault).toHaveBeenCalled()
+      expect(h.runCommand).toHaveBeenCalledWith({ type: 'toggle' }, expect.any(Object))
+
+      h.runCommand.mockClear()
+      const arrow = keyEvent('ArrowRight', 'ArrowRight', nowPlayingSheet)
+      handleShortcutKeydown(arrow)
+      expect(arrow.preventDefault).toHaveBeenCalled()
+      expect(h.runCommand).toHaveBeenCalledWith({ type: 'seekBy', value: 5 }, expect.any(Object))
+
+      // A nested modal (e.g. CoverViewer / PassageDialog / Sheet) on top of Now Playing MUST still block playback shortcuts
+      h.runCommand.mockClear()
+      vi.stubGlobal('document', {
+        querySelectorAll: (sel: string) => (sel === '[aria-modal="true"]' ? [nowPlayingSheet, nestedDialog] : []),
+      })
+      const blocked = keyEvent('Space', ' ', nestedDialog)
+      handleShortcutKeydown(blocked)
+      expect(blocked.preventDefault).not.toHaveBeenCalled()
+      expect(h.runCommand).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 })

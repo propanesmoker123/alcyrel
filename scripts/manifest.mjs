@@ -8,6 +8,10 @@ export function repoFromEndpoint(endpoint) {
 }
 
 export function buildManifest({ version, notes, pubDate, repo, file, signature }) {
+  if (!/^\d+\.\d+\.\d+$/.test(version) || file !== `Alcyrel_${version}_x64-setup.exe`) {
+    throw new Error('Expected the matching Alcyrel x64 NSIS installer')
+  }
+  if (typeof signature !== 'string' || !signature.trim()) throw new Error('Missing installer signature')
   return {
     version,
     notes,

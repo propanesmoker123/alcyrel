@@ -1,4 +1,7 @@
 import { create } from 'zustand'
+import type { Update } from '@tauri-apps/plugin-updater'
+import { compareSemver, releaseVersion } from './releaseVersion'
+import { loadJSON, saveJSON } from './persist'
 import { journal } from './journal'
 import { rememberWhatsNew } from './whatsNew'
 import { isTauri } from './tauri'
@@ -22,74 +25,124 @@ interface UpdateState {
   error?: string
   /** `gap`: how long since the last check before an automatic one runs again. */
   check(manual?: boolean, gap?: number): Promise<void>
+  /** Only hides the banner for this exact release, never the manual update action. */
+  dismissed: boolean
+  dismiss(): Promise<void>
   install(): Promise<void>
 }
 
-type Pending = { version: string; body?: string; downloadAndInstall(cb: (e: { event: string; data?: { contentLength?: number; chunkLength?: number } }) => void): Promise<void> }
-let pending: Pending | null = null
+const DISMISSED = 'update-dismissed'
+const empty = { version: undefined, notes: undefined, progress: 0, dismissed: false, error: undefined }
 let lastCheck: number | null = null
+let checking: Promise<void> | null = null
+let checkManual = false
+let revision = 0
 
-async function latest(): Promise<Pending | null> {
+async function latest(): Promise<Update | null> {
   const { check } = await import('@tauri-apps/plugin-updater')
-  return (await check()) as Pending | null
+  const update = await check()
+  if (!update) return null
+  const order = compareSemver(update.version, update.currentVersion)
+  if (order > 0) return update
+  await update.close().catch(() => {})
+  if (!Number.isFinite(order)) throw new Error('Invalid release version')
+  return null
 }
 
 export const useUpdates = create<UpdateState>((set, get) => ({
+  ...empty,
   phase: 'idle',
-  progress: 0,
+  async dismiss() {
+    const { phase, version } = get()
+    if (phase !== 'available' || !version) return
+    set({ dismissed: true })
+    await saveJSON(DISMISSED, version)
+  },
   async check(manual = false, gap = CHECK_EVERY_MS) {
     if (!isTauri() || get().phase === 'downloading') return
+    if (checking) {
+      if (manual) {
+        checkManual = true
+        if (get().phase !== 'available') set({ ...empty, phase: 'checking' })
+      }
+      return checking
+    }
     if (!manual && !shouldCheck(lastCheck, Date.now(), gap)) return
     lastCheck = Date.now()
-    // background checks never flash «checking»; a found update stays on screen, a newer one replaces it
+    checkManual = manual
+    const id = ++revision
     const offered = get().phase === 'available'
-    if (manual && !offered) set({ phase: 'checking', error: undefined })
-    try {
-      const update = await latest()
-      // the person pressed «Обновить» meanwhile: the download stays on screen
-      if (get().phase === 'downloading') return
-      if (update) {
-        if (update.version !== get().version) journal('update', `available: ${update.version}`)
-        pending = update
-        set({ phase: 'available', version: update.version, notes: update.body })
-      } else if (!offered) {
-        set({ phase: 'none' })
+    if (manual && !offered) set({ ...empty, phase: 'checking' })
+    checking = (async () => {
+      let update: Update | null = null
+      try {
+        update = await latest()
+        if (id !== revision) return
+        // A successful empty response withdraws an offer. A network error does not.
+        if (!update) {
+          set({ ...empty, phase: 'none' })
+          return
+        }
+        const version = releaseVersion(update.version)!
+        const hidden = await loadJSON<string>(DISMISSED)
+        if (id !== revision) return
+        const same = version === get().version
+        if (!same) journal('update', 'available: ' + version)
+        const dismissed = (same && get().dismissed) || releaseVersion(hidden) === version
+        set({ ...empty, phase: 'available', version, notes: update.body, dismissed })
+      } catch {
+        if (id !== revision) return
+        journal('update', 'check failed')
+        if (checkManual && !offered) set({ ...empty, phase: 'error', error: 'Не удалось проверить обновления. Повторите позже.' })
+      } finally {
+        await update?.close().catch(() => {})
+        checking = null
+        checkManual = false
       }
-    } catch (e) {
-      journal('update', `check failed: ${String(e)}`)
-      // No release published yet / offline: stay quiet unless the user asked (an offered update stays)
-      if (manual && !offered && get().phase !== 'downloading') set({ phase: 'error', error: String(e) })
-    }
+    })()
+    return checking
   },
   async install() {
-    if (!pending || get().phase === 'downloading') return
-    set({ phase: 'downloading', progress: 0 })
-    // a release or two may have come out since this one was found: the newest goes in, not every one in turn
+    if (!isTauri() || get().phase !== 'available') return
+    ++revision // A background response can no longer change the installation state.
+    set({ phase: 'downloading', progress: 0, dismissed: false, error: undefined })
+    let update: Update | null = null
+    let marked = false
+    let installed = false
     try {
-      const fresh = await latest()
-      if (fresh) {
-        pending = fresh
-        set({ version: fresh.version, notes: fresh.body })
+      // Never install a stale resource after a release has been withdrawn.
+      update = await latest()
+      if (!update) {
+        set({ ...empty, phase: 'none' })
+        return
       }
-    } catch {
-      // offline for a moment: the one found before still installs
-    }
-    await rememberWhatsNew(pending.version, pending.body).catch(() => {})
-    let total = 0
-    let done = 0
-    try {
-      await pending.downloadAndInstall((e) => {
-        if (e.event === 'Started') total = e.data?.contentLength ?? 0
+      const version = releaseVersion(update.version)!
+      set({ version, notes: update.body })
+      let total = 0
+      let done = 0
+      await update.download((e) => {
+        if (e.event === 'Started') total = e.data.contentLength ?? 0
         if (e.event === 'Progress') {
-          done += e.data?.chunkLength ?? 0
+          done += e.data.chunkLength
           if (total) set({ progress: Math.min(1, done / total) })
         }
       })
+      // The plugin verifies the download. On Windows install() can exit the process immediately.
+      await rememberWhatsNew(version, update.body)
+      marked = true
+      await update.install()
+      installed = true
       const { relaunch } = await import('@tauri-apps/plugin-process')
       await relaunch()
-    } catch (e) {
-      journal('update', `install failed: ${String(e)}`)
-      set({ phase: 'error', error: String(e) })
+    } catch {
+      if (marked && !installed) await rememberWhatsNew('', undefined).catch(() => {})
+      journal('update', installed ? 'restart failed' : 'install failed')
+      const error = installed
+        ? 'Обновление установлено. Перезапустите Alcyrel вручную.'
+        : 'Не удалось обновить Alcyrel. Проверьте обновления ещё раз.'
+      set({ ...empty, phase: 'error', error })
+    } finally {
+      await update?.close().catch(() => {})
     }
   },
 }))

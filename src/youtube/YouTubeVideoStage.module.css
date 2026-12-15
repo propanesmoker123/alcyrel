@@ -13,12 +13,14 @@
   isolation: isolate;
 }
 
+.videoStage:not([data-fullscreen]) {
+  min-height: 0;
+  height: 100%;
+  container-type: size;
+}
+
 .videoStage[data-theater='true'] {
   max-width: none;
-  width: 100%;
-  height: 100%;
-  min-height: 240px;
-  container-type: size;
 }
 
 .videoStage[data-fullscreen] {
@@ -61,7 +63,7 @@
 .screen {
   position: relative;
   z-index: 1;
-  width: 100%;
+  width: min(100cqw, calc(100cqh * 16 / 9));
   aspect-ratio: 16 / 9;
   border-radius: 16px;
   box-shadow:
@@ -296,8 +298,8 @@
   color: #ffffff;
 }
 
-.modeIconBtn:active:enabled {
-  transform: scale(0.94);
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .modeIconBtn:active:enabled { transform: scale(0.95); }
 }
 
 .modeIconBtn:focus-visible {

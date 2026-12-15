@@ -1,4 +1,5 @@
 import { loadJSON, saveJSON } from './persist'
+import { releaseVersion } from './releaseVersion'
 
 /**
  * «Что нового»: the notes of the version being installed are kept, and shown once when that
@@ -11,6 +12,7 @@ interface Kept {
 }
 
 const NAME = 'whats-new'
+let taking = false
 
 /** Before installing `version`: keep its notes for the first start after. */
 export async function rememberWhatsNew(version: string, notes: string | undefined) {
@@ -19,11 +21,17 @@ export async function rememberWhatsNew(version: string, notes: string | undefine
 
 /** The kept notes if `current` is the version they belong to — once; then they are forgotten. */
 export async function takeWhatsNew(current: string): Promise<Kept | null> {
-  const kept = await loadJSON<Partial<Kept>>(NAME)
-  if (!kept || typeof kept.version !== 'string' || typeof kept.notes !== 'string') return null
-  if (kept.version !== current) return null
-  await saveJSON(NAME, null)
-  return { version: kept.version, notes: kept.notes }
+  if (taking) return null
+  taking = true
+  try {
+    const kept = await loadJSON<Partial<Kept>>(NAME)
+    const version = releaseVersion(current)
+    if (!version || !kept || releaseVersion(kept.version) !== version || typeof kept.notes !== 'string') return null
+    await saveJSON(NAME, null)
+    return { version, notes: kept.notes }
+  } finally {
+    taking = false
+  }
 }
 
 function stripInlineMarkdown(text: string): string {

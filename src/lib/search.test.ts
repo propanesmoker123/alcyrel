@@ -1,9 +1,17 @@
 import { describe, expect, test } from 'vitest'
 import type { Track } from '../vk/models'
-import { sameSong, splitOwnFirst } from './search'
+import { mergeSearchResults, sameSong, splitOwnFirst } from './search'
 
 const t = (key: string, title: string, artist: string, extra: Partial<Track> = {}): Track =>
   ({ key, id: 1, ownerId: 1, title, artist, duration: 200, playable: true, liked: false, artists: [], urlFetchedAt: 0, hasLyrics: false, explicit: false, ...extra }) as Track
+
+test('interleaves ranked search results, skipping duplicates within each service', () => {
+  const a = t('a', 'A', 'B')
+  const b = t('b', 'C', 'D')
+  const sc = { ...a, service: 'sc' as const }
+  expect(mergeSearchResults([[a, a, b], [], [sc, sc]])).toEqual([a, sc, b])
+  expect(mergeSearchResults([])).toEqual([])
+})
 
 describe('sameSong', () => {
   test('matches copies by title, artist and near-equal length, ignoring case and ё', () => {

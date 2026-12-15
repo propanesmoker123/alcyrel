@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { allInOrder, append, around, createQueue, current, insertNext, move, moveNext, next, prev, removeAt, setShuffle, upcoming } from './queue'
+import { allInOrder, append, around, createQueue, current, hasUpcoming, insertNext, move, movedPosition, moveNext, next, prev, removeAt, setShuffle, upcoming } from './queue'
 
 const ok = () => true
 
@@ -19,6 +19,16 @@ describe('createQueue', () => {
     expect(current(q)).toBe('b')
     expect(q.order).toEqual([0, 1, 2])
     expect(upcoming(q)).toEqual(['c'])
+  })
+
+  test('does not create holes or an invalid cursor for a malformed index', () => {
+    for (const index of [NaN, Infinity, -Infinity, 1.7]) {
+      for (const shuffle of [true, false]) {
+        const q = createQueue(['a', 'b', 'c'], index, shuffle, 'off')
+        expect(current(q)).toBe(index === 1.7 ? 'b' : 'a')
+        expect([...q.order].sort()).toEqual([0, 1, 2])
+      }
+    }
   })
 
   test('empty queue has no current item', () => {
@@ -106,6 +116,35 @@ describe('setShuffle', () => {
 })
 
 describe('queue editing', () => {
+  test('a drag preview and its inverse agree with the committed move, including duplicates', () => {
+    const q = createQueue(['a', 'b', 'a', 'c', 'd'], 2, true, 'all', () => 0.3)
+    for (const from of q.order) {
+      for (const to of q.order) {
+        const moved = move(q, from, to)
+        expect(moved.pos).toBe(movedPosition(q.pos, from, to))
+        expect(moved.order[moved.pos]).toBe(q.order[q.pos])
+        expect(moved.order).toEqual(q.order.map((_, index) => q.order[movedPosition(index, to, from)]))
+      }
+    }
+  })
+
+  test('bad move coordinates never reorder a different song', () => {
+    const q = createQueue(['a', 'b', 'c'], 2, false, 'off')
+    for (const invalid of [-1, 3, NaN, 1.5, Infinity]) {
+      expect(move(q, invalid, 1)).toBe(q)
+      expect(move(q, 1, invalid)).toBe(q)
+    }
+  })
+
+  test('mix refill checks only as far as the fourth playable song and never wraps', () => {
+    const q = createQueue(['a', 'x', 'b', 'c', 'd', 'e', 'f'], 0, false, 'all')
+    let visited = 0
+    const playable = (name: string) => { visited++; return name !== 'x' }
+    expect(hasUpcoming(q, playable, 4)).toBe(true)
+    expect(visited).toBe(5)
+    expect(hasUpcoming({ ...q, pos: 3 }, playable, 4)).toBe(false)
+  })
+
   test('insertNext places items right after the current track', () => {
     const q = insertNext(createQueue(['a', 'b'], 0, false, 'off'), ['z'])
     expect(current(q)).toBe('a')

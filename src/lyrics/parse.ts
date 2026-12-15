@@ -30,19 +30,11 @@ function pushEnhancedTokens(
   begin: number,
   nextBegin: number | undefined,
 ): void {
-  if (tokens.length === 1) {
-    words.push(nextBegin !== undefined && nextBegin > begin ? { text: tokens[0], begin, end: nextBegin } : { text: tokens[0], begin })
-    textParts.push(tokens[0])
-    return
-  }
-
-  const span = nextBegin !== undefined && nextBegin > begin ? nextBegin - begin : 0
-  for (let j = 0; j < tokens.length; j++) {
-    const tBegin = span ? Math.round(begin + (span * j) / tokens.length) : begin
-    const tEnd = span ? Math.round(begin + (span * (j + 1)) / tokens.length) : undefined
-    words.push(tEnd !== undefined && tEnd > tBegin ? { text: tokens[j], begin: tBegin, end: tEnd } : { text: tokens[j], begin: tBegin })
-    textParts.push(tokens[j])
-  }
+  // A group with one timing is one cue, not N guessed timestamps.
+  if (!tokens.length) return
+  const text = tokens.join(' ')
+  words.push(nextBegin !== undefined && nextBegin > begin ? { text, begin, end: nextBegin } : { text, begin })
+  textParts.push(text)
 }
 
 function parseEnhancedWords(body: string, lineBegin: number): { text: string; words: LyricsWord[] } | null {
@@ -491,8 +483,9 @@ function buildWordsFromSyllables(rawWords: string, lineBegin: number, syllables:
   for (const syl of syllables) {
     const numChars = Number(syl?.numChars)
     const startMs = Number(syl?.startTimeMs)
-    if (!Number.isFinite(numChars) || numChars <= 0 || !Number.isFinite(startMs) || startMs < 0) continue
-    sylSpans.push({ start: cursor, end: cursor + numChars, begin: Math.max(lineBegin, startMs) })
+    if (!Number.isSafeInteger(numChars) || numChars <= 0 || !Number.isFinite(startMs) || startMs < lineBegin ||
+      (typeof syl?.startTimeMs === 'string' && !syl.startTimeMs.trim())) return
+    sylSpans.push({ start: cursor, end: cursor + numChars, begin: startMs })
     cursor += numChars
   }
   if (!sylSpans.length) return undefined
@@ -501,8 +494,11 @@ function buildWordsFromSyllables(rawWords: string, lineBegin: number, syllables:
   for (const match of rawWords.matchAll(/\S+/g)) {
     const text = match[0]
     const charIdx = match.index ?? 0
-    const span = sylSpans.find((s) => charIdx >= s.start && charIdx < s.end) ?? sylSpans.findLast((s) => s.start <= charIdx) ?? sylSpans[0]
-    words.push({ text, begin: span.begin })
+    const span = sylSpans.find((s) => charIdx >= s.start && charIdx < s.end)
+    if (!span) return // Truncated syllable metadata: keep native line timing only.
+    const prior = words.at(-1)
+    if (prior?.begin === span.begin) prior.text += ' ' + text
+    else words.push({ text, begin: span.begin })
   }
   return words.length ? words : undefined
 }
@@ -522,7 +518,11 @@ export function spotifyLines(raw: SpotifyRawLyrics): { synced: boolean; lines: L
     }
 
     const begin = Number(item?.startTimeMs)
-    if (!Number.isFinite(begin) || begin < 0) continue
+    if (!Number.isFinite(begin) || begin < 0 || (typeof item?.startTimeMs === 'string' && !item.startTimeMs.trim())) {
+      if (!trimmed) continue
+      // A missing timestamp should not erase its verse. Do not silently close the gap.
+      return spotifyLines({ syncType: 'UNSYNCED', lines: rawList })
+    }
     const endRaw = item?.endTimeMs !== undefined ? Number(item.endTimeMs) : NaN
     const words =
       raw.syncType === 'SYLLABLE_SYNCED' && trimmed && Array.isArray(item?.syllables) && item.syllables.length > 0
@@ -575,25 +575,16 @@ export function parseNeteaseYrc(raw: string): LyricsLine[] {
       const wDur = Number(m[2])
       const wordText = (m[3] ?? '').trim()
       if (!wordText || !Number.isFinite(wBegin)) continue
-      const tokens = wordText.split(/\s+/).filter(Boolean)
-      const totalSpan = Number.isFinite(wDur) && wDur > 0 ? wDur : 0
-      for (let i = 0; i < tokens.length; i++) {
-        const tok = tokens[i]
-        const subBegin = totalSpan > 0 ? Math.round(wBegin + (totalSpan * i) / tokens.length) : wBegin
-        const subEnd = totalSpan > 0 ? Math.round(wBegin + (totalSpan * (i + 1)) / tokens.length) : undefined
-        if (words.length > 0 && YRC_ATTACH_PREV_RE.test(tok)) {
-          const prev = words[words.length - 1]
-          prev.text += tok
-          if (subEnd !== undefined && (prev.end === undefined || subEnd > prev.end)) {
-            prev.end = subEnd
-          }
-          textParts[textParts.length - 1] += tok
-          continue
-        }
-        const entry: LyricsWord = subEnd !== undefined && subEnd > subBegin ? { text: tok, begin: subBegin, end: subEnd } : { text: tok, begin: subBegin }
-        words.push(entry)
-        textParts.push(tok)
+      const end = Number.isFinite(wDur) && wDur > 0 ? wBegin + wDur : undefined
+      if (words.length > 0 && YRC_ATTACH_PREV_RE.test(wordText)) {
+        const prev = words[words.length - 1]
+        prev.text += wordText
+        if (end !== undefined && (prev.end === undefined || end > prev.end)) prev.end = end
+        textParts[textParts.length - 1] += wordText
+        continue
       }
+      words.push(end !== undefined ? { text: wordText, begin: wBegin, end } : { text: wordText, begin: wBegin })
+      textParts.push(wordText)
     }
 
     const text = textParts.join(' ').trim()

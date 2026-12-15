@@ -1,13 +1,12 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { RotateCw, Rss, Shuffle } from 'lucide-react'
+import { Heart, Music2, Repeat2, RotateCw, Rss, Shuffle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { queryClient } from '../../app/queryClient'
 import { useRouter } from '../../app/router'
 import { Artwork } from '../../components/Artwork'
-import { Button, IconButton, Segmented } from '../../components/controls'
+import { Button, IconButton } from '../../components/controls'
 import { Carousel, EmptyState, PlaylistCard, Section, TrackListSkeleton } from '../../components/cards'
 import { IconPlay } from '../../components/Icons'
-import { PageHeader } from '../../components/PageHeader'
 import { TrackList } from '../../components/TrackList'
 import { usePlayer } from '../../player/store'
 import * as sc from '../../sc/api'
@@ -27,11 +26,11 @@ const AT_ONCE = 3
 const FRESH_MS = 10 * 60_000
 
 type Filter = 'all' | FeedKind
-const FILTERS: { value: Filter; label: string }[] = [
-  { value: 'all', label: 'Всё' },
-  { value: 'post', label: 'Треки' },
-  { value: 'repost', label: 'Репосты' },
-  { value: 'like', label: 'Лайки' },
+const FILTERS: { value: Filter; label: string; icon: typeof Rss }[] = [
+  { value: 'all', label: 'Всё', icon: Rss },
+  { value: 'post', label: 'Треки', icon: Music2 },
+  { value: 'repost', label: 'Репосты', icon: Repeat2 },
+  { value: 'like', label: 'Лайки', icon: Heart },
 ]
 
 /** «Лента»: what the people one follows put up, reposted and liked, newest first. */
@@ -46,7 +45,8 @@ export function ScStream() {
 function FeedBody() {
   const me = useScSession((x) => x.user?.id ?? 0)
   const browser = useScSession((x) => x.browser)
-  const [filter, setFilter] = useState<Filter>('all')
+  const [choice, setFilter] = useState<Filter>('all')
+  const filter = browser && choice === 'like' ? 'all' : choice
   const key = scKeys.feed(me)
   const q = useInfiniteQuery({
     queryKey: key,
@@ -99,31 +99,33 @@ function FeedBody() {
 
   return (
     <>
-      <PageHeader
-        title="Лента"
-        actions={
-          <>
-            {q.data && (
-              <IconButton label="Обновить" disabled={q.isFetching} onClick={refresh}>
-                <RotateCw size={18} strokeWidth={2} />
-              </IconButton>
-            )}
+      {q.data && (
+        <div className={c.feedTools}>
+          {all.length > 0 && (
+            <div className={c.feedFilters} role="group" aria-label="Фильтр ленты">
+              {FILTERS.filter(({ value }) => !browser || value !== 'like').map(({ value, label, icon: Icon }) => (
+                <IconButton key={value} label={label} active={filter === value} aria-pressed={filter === value}
+                  onClick={() => setFilter(value)}>
+                  <Icon size={17} aria-hidden="true" />
+                </IconButton>
+              ))}
+            </div>
+          )}
+          <div className={c.feedActions}>
+            <IconButton label="Обновить" disabled={q.isFetching} onClick={refresh}>
+              <RotateCw size={17} />
+            </IconButton>
             {tracks.length > 0 && (
               <>
-              <Button variant="primary" disabled={!playable} onClick={() => play(false)}>
-                <IconPlay size={15} /> Слушать
-              </Button>
-              <Button variant="tinted" disabled={!playable} onClick={() => play(true)}>
-                <Shuffle size={15} strokeWidth={2.2} /> Перемешать
-              </Button>
+                <IconButton label="Перемешать" disabled={!playable} onClick={() => play(true)}>
+                  <Shuffle size={17} />
+                </IconButton>
+                <Button variant="primary" disabled={!playable} onClick={() => play(false)}>
+                  <IconPlay size={15} /> Слушать
+                </Button>
               </>
             )}
-          </>
-        }
-      />
-      {all.length > 0 && (
-        <div className={c.tabs}>
-          <Segmented id="sc-feed" value={filter} options={browser ? FILTERS.filter(({ value }) => value !== 'like') : FILTERS} onChange={setFilter} />
+          </div>
         </div>
       )}
       {(!me || q.isLoading) && <TrackListSkeleton rows={10} />}
@@ -147,7 +149,7 @@ function FeedBody() {
           </Carousel>
         </Section>
       )}
-      {tracks.length > 0 && <TrackList tracks={tracks} queueSource={queue} note={{ label: 'Кто и когда', render: (_t, i) => rows[i] && <FeedWho item={rows[i]} /> }} />}
+      {tracks.length > 0 && <TrackList tracks={tracks} showHeader={false} queueSource={queue} note={{ label: 'Кто и когда', render: (_t, i) => rows[i] && <FeedWho item={rows[i]} /> }} />}
       {q.hasNextPage && (
         <div className={c.more}>
           {q.isFetchNextPageError && <span className={c.feedNote}>Не загрузилось: {describeScError(q.error)}</span>}
@@ -163,14 +165,16 @@ function FeedBody() {
 /** Who put it up, reposted or liked it, and when: the person opens their profile. */
 function FeedWho({ item, compact = false }: { item: FeedItem; compact?: boolean }) {
   const push = useRouter((r) => r.push)
+  const Kind = item.kind === 'like' ? Heart : item.kind === 'repost' ? Repeat2 : Music2
   return (
     <span className={c.who} data-compact={compact || undefined}>
       <button type="button" className={c.whoPerson} onClick={() => push({ name: 'sc-user', id: item.who.id, title: item.who.name })}>
         <Artwork src={item.who.avatar} size={18} radius={9} seed={item.who.name} />
         <span className="truncate">{item.who.name}</span>
       </button>
-      <span className={`${c.whoWhat} truncate`}>
-        {kindLabel(item)} · {agoRu(item.at)}
+      <span className={c.whoWhat} title={kindLabel(item)}>
+        <Kind size={13} role="img" aria-label={kindLabel(item)} />
+        <span className="truncate">{agoRu(item.at)}</span>
       </span>
     </span>
   )

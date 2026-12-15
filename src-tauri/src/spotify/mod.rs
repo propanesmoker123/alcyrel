@@ -4,7 +4,6 @@ pub(crate) mod oauth;
 
 use std::sync::{atomic::{AtomicBool, AtomicU32, Ordering}, Arc, Mutex};
 use std::time::{Duration, Instant};
-use serde::Deserialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Rect, State, Webview, WebviewUrl};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewBuilder};
@@ -102,7 +101,7 @@ pub fn prewarm_if_active(app: AppHandle) {
         let Ok(url) = rules::target_url("home", None) else { return };
         let st = app.state::<SpotifyState>();
         let _gate = st.gate.lock().await;
-        let _ = ensure_webview(&app, &st, hidden_rect(), url, false, false);
+        let _ = ensure_webview(&app, &st, url);
     });
 }
 fn main_only(window: &Webview) -> Result<(), String> {
@@ -125,8 +124,6 @@ async fn eval(view: &Webview, script: &str) -> Result<String, String> {
     }).map_err(script_error)?;
     tokio::time::timeout(Duration::from_secs(3), rx).await.map_err(script_error)?.map_err(script_error)
 }
-#[derive(Deserialize)]
-pub struct Bounds { x: f64, y: f64, width: f64, height: f64 }
 fn hidden_rect() -> Rect {
     Rect { position: LogicalPosition::new(-4.0, -4.0).into(), size: LogicalSize::new(2.0, 2.0).into() }
 }
@@ -138,22 +135,12 @@ fn has_sp_dc(view: &Webview) -> bool {
 fn spotify_webview_profile(app: &AppHandle) -> Result<std::path::PathBuf, String> {
     Ok(app.path().app_local_data_dir().map_err(script_error)?.join("spotify-webview"))
 }
-fn checked_bounds(app: &AppHandle, b: &Bounds) -> Result<Rect, String> {
-    let window = app.get_window("main").ok_or("Главное окно закрыто")?;
-    let size = window.inner_size().map_err(script_error)?.to_logical::<f64>(window.scale_factor().map_err(script_error)?);
-    if !rules::valid_bounds(b.x,b.y,b.width,b.height,size.width,size.height) { return Err("Недопустимый размер области Spotify".into()); }
-    Ok(Rect { position: LogicalPosition::new(b.x,b.y).into(), size: LogicalSize::new(b.width,b.height).into() })
-}
 
-fn ensure_webview(app: &AppHandle, st: &SpotifyState, rect: Rect, url: url::Url, visible: bool, update_bounds: bool) -> Result<(Webview, bool), String> {
-    let target_rect = if visible { rect } else { hidden_rect() };
+fn ensure_webview(app: &AppHandle, st: &SpotifyState, url: url::Url) -> Result<(Webview, bool), String> {
     if let Some(view) = app.get_webview(LABEL) {
-        if update_bounds {
-            view.set_bounds(target_rect).map_err(script_error)?;
-            let _ = view.show();
-        }
         return Ok((view, false));
     }
+    let target_rect = hidden_rect();
     let profile = spotify_webview_profile(app)?;
     let page_app = app.clone();
     let init = format!("{}\nwindow.__nocturneSpotifyLab?.configure({});\n{}", include_str!("filter.js"), st.enabled.load(Ordering::Relaxed),
@@ -280,7 +267,7 @@ async fn hidden_ready_view(app: &AppHandle, st: &SpotifyState, allow_non_ready: 
     } else {
         st.ready.store(false, Ordering::Relaxed);
         let _gate = st.gate.lock().await;
-        ensure_webview(app, st, hidden_rect(), rules::target_url("home", None)?, false, false)?.0
+        ensure_webview(app, st, rules::target_url("home", None)?)?.0
     };
     let probe = tokio::time::timeout(Duration::from_secs(12), async {
         for step in 0..70 {
@@ -363,59 +350,11 @@ async fn run_lab_job(view: &Webview, spec: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub async fn spotify_open(app: AppHandle, window: Webview, bounds: Bounds, page: String, value: Option<String>, visible: bool, st: State<'_, SpotifyState>) -> Result<(), String> {
-    main_only(&window)?;
-    let _gate = st.gate.lock().await;
-    let rect = checked_bounds(&app, &bounds)?;
-    let url = rules::target_url(&page,value.as_deref())?;
-    let (view, created) = ensure_webview(&app, &st, rect, url.clone(), visible, true)?;
-    if !created && page != "resume" {
-        st.ready.store(false, Ordering::Relaxed);
-        st.harmony_ready.store(false, Ordering::Relaxed);
-        view.navigate(url).map_err(script_error)?;
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn spotify_bounds(app: AppHandle, window: Webview, bounds: Bounds, visible: bool) -> Result<(), String> {
-    main_only(&window)?;
-    let Some(view) = app.get_webview(LABEL) else { return Ok(()) };
-    if !visible {
-        view.set_bounds(hidden_rect()).map_err(script_error)?;
-        let _ = view.show();
-        return Ok(());
-    }
-    view.set_bounds(checked_bounds(&app,&bounds)?).map_err(script_error)?;
-    view.show().map_err(script_error)
-}
-#[tauri::command]
 pub async fn spotify_filter(app: AppHandle, window: Webview, enabled: bool, st: State<'_, SpotifyState>) -> Result<(), String> {
     main_only(&window)?;
     st.enabled.store(enabled,Ordering::Relaxed);
     if let Some(view) = app.get_webview(LABEL) {
         view.eval(format!("window.__nocturneSpotifyLab?.configure({enabled})")).map_err(script_error)?;
-    }
-    Ok(())
-}
-#[tauri::command]
-pub async fn spotify_close(app: AppHandle, window: Webview, st: State<'_, SpotifyState>) -> Result<(), String> {
-    main_only(&window)?;
-    app.state::<crate::browser_login::BrowserLoginState>()
-        .cancel_and_wait(crate::deep_link::AuthService::Spotify)
-        .await;
-    st.next_playback_revision();
-    st.ready.store(false, Ordering::Relaxed);
-    st.harmony_ready.store(false, Ordering::Relaxed);
-    st.cookie_checked.store(false, Ordering::Relaxed);
-    let _gate = st.gate.lock().await;
-    player_login::close(&app, &st)?;
-    if let Some(view) = app.get_webview(LABEL) {
-        view.close().map_err(script_error)?;
-        for _ in 0..40 {
-            if app.get_webview(LABEL).is_none() { break; }
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
     }
     Ok(())
 }
@@ -495,12 +434,10 @@ async fn login_via_browser(app: &AppHandle, st: &SpotifyState) -> Result<bool, S
                     {
                         return HandoffOutcome::Failed("Вход Spotify отменён.".into());
                     }
-                    let (view, _) =
-                        match ensure_webview(&app, &st, hidden_rect(), home_url.clone(), false, false)
-                        {
-                            Ok(v) => v,
-                            Err(err) => return HandoffOutcome::Failed(err),
-                        };
+                    let (view, _) = match ensure_webview(&app, &st, home_url.clone()) {
+                        Ok(v) => v,
+                        Err(err) => return HandoffOutcome::Failed(err),
+                    };
                     wrote_cookies.store(true, Ordering::Release);
                     crate::stop_webview(&view).await;
                     let _ = crate::clear_webview_profile(&view).await;
@@ -705,7 +642,7 @@ pub(crate) async fn apply_extension_cookies(
     let home_url = rules::target_url("home", None)?;
     let (view, started_before) = {
         let _gate = st.gate.lock().await;
-        let (view, _) = ensure_webview(app, &st, hidden_rect(), home_url.clone(), false, false)?;
+        let (view, _) = ensure_webview(app, &st, home_url.clone())?;
         crate::stop_webview(&view).await;
         let _ = crate::clear_webview_profile(&view).await;
         crate::session_cookies::write(
@@ -911,9 +848,10 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
             st.cookie_checked.store(false, Ordering::Relaxed);
             st.has_cookie.store(false, Ordering::Relaxed);
             let home_url = rules::target_url("home", None)?;
-            let (view, _) = ensure_webview(&app, &st, hidden_rect(), home_url.clone(), false, false)?;
+            let (view, _) = ensure_webview(&app, &st, home_url.clone())?;
             crate::clear_webview_profile(&view).await.map_err(|_| "Не удалось очистить сессию Spotify. Повторите выход.")?;
             view.navigate(home_url).map_err(script_error)?;
+            crate::browser_login::clear_saved_profiles(&app).await;
             return Ok(json!({ "ok": true }));
         }
         let view = hidden_ready_view(&app, &st, kind == "init").await?;

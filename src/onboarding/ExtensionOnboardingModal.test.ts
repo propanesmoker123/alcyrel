@@ -25,6 +25,7 @@ import { useSession } from '../app/session'
 import { useScSession } from '../sc/session'
 import { useSpotifySession } from '../spotify/session'
 import { useYtSession } from '../youtube/session'
+import { ChromeLoginButton } from './ChromeLoginButton'
 import { ExtensionOnboardingModal } from './ExtensionOnboardingModal'
 import {
   applyPairBatchResults,
@@ -45,7 +46,7 @@ function setSsrState<T extends object>(
 describe('ExtensionOnboardingModal & multi-platform bridge store', () => {
   beforeEach(() => {
     tauriMocks.isTauri = false
-    tauriMocks.invoke.mockReset()
+    tauriMocks.invoke.mockReset().mockResolvedValue(undefined)
     setSsrState(useYtSession, { phase: 'signed-out', user: null })
     setSsrState(useSession, { phase: 'none', user: null })
     setSsrState(useSpotifySession, { phase: 'signed-out', user: null, regionBlocked: false })
@@ -55,6 +56,8 @@ describe('ExtensionOnboardingModal & multi-platform bridge store', () => {
       modalOpen: true,
       dontShowAgain: false,
       extensionConnected: false,
+      extensionOnline: false,
+      browserConfirmation: false,
       selected: { youtube: true, vk: true, spotify: true, sc: true },
       userToggled: {},
       pairing: false,
@@ -93,6 +96,78 @@ describe('ExtensionOnboardingModal & multi-platform bridge store', () => {
     expect(tauriMocks.invoke).toHaveBeenCalledWith('extension_bridge_pair_start', {
       platforms: ['youtube', 'vk', 'spotify', 'sc'],
       alreadyConnected: [],
+    })
+  })
+
+  test('a service login offers Chrome, shows the confirmation step and can recover from errors', () => {
+    const render = () => renderToStaticMarkup(createElement(ChromeLoginButton, { service: 'sc' }))
+    expect(render()).toContain('Войти через Chrome')
+    setSsrState(useExtensionBridge, { pairing: true, browserConfirmation: true })
+    const pending = render()
+    expect(pending).toContain('Подтвердите вход')
+    expect(pending).toContain('Отменить')
+    expect(pending).not.toContain('Войти через Chrome')
+    setSsrState(useExtensionBridge, { pairing: true, extensionOnline: false, browserConfirmation: false })
+    const offlinePending = render()
+    expect(offlinePending).toContain('Установить расширение')
+    expect(offlinePending).toContain('Отменить')
+    setSsrState(useExtensionBridge, { pairing: true, extensionOnline: true, browserConfirmation: false })
+    const onlinePending = render()
+    expect(onlinePending).toContain('Подтвердите вход')
+    expect(onlinePending).not.toContain('Установить расширение')
+    setSsrState(useExtensionBridge, {
+      pairing: true,
+      extensionOnline: false,
+      extensionInstalled: true,
+      extensionDisabled: true,
+      browserConfirmation: false,
+    })
+    const disabledPending = render()
+    expect(disabledPending).toContain('отключил «Alcyrel Мост» после обновления')
+    expect(disabledPending).not.toContain('Установить расширение')
+    setSsrState(useExtensionBridge, {
+      pairing: false,
+      extensionInstalled: false,
+      extensionDisabled: false,
+      error: 'Ошибка открытия браузера',
+    })
+    const failed = render()
+    expect(failed).toContain('role="alert"')
+    expect(failed).toContain('Ошибка открытия браузера')
+    expect(failed).toContain('Войти через Chrome')
+    setSsrState(useExtensionBridge, { pairing: false, error: null, outcomes: { sc: { platform: 'sc', status: 'not-signed-in' } } })
+    const notSignedIn = render()
+    expect(notSignedIn).toContain('Сначала войдите на сайте площадки в Chrome')
+    expect(notSignedIn).toContain('Войти на сайте площадки')
+  })
+
+  test('the store version confirms in a browser and does not ask users to launch the extension again', async () => {
+    tauriMocks.isTauri = true
+    tauriMocks.invoke.mockResolvedValueOnce({ pairing: true, browserConfirmation: true })
+    await useExtensionBridge.getState().syncFromBrowser()
+    await useExtensionBridge.getState().syncFromBrowser()
+    expect(tauriMocks.invoke).toHaveBeenCalledTimes(1)
+    const state = useExtensionBridge.getState()
+    expect(state.browserConfirmation).toBe(true)
+    Object.assign(useExtensionBridge.getInitialState(), state)
+    const html = renderToStaticMarkup(createElement(ExtensionOnboardingModal))
+    expect(html).toContain('Подтвердите вход')
+    expect(html).not.toContain('нажмите на иконку')
+    await state.cancelPairing()
+    expect(useExtensionBridge.getState().pairing).toBe(false)
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith('extension_bridge_pair_cancel')
+  })
+
+  test('a failed browser launch leaves a retryable login instead of a waiting state', async () => {
+    tauriMocks.isTauri = true
+    tauriMocks.invoke.mockRejectedValueOnce(new Error('Не удалось открыть Chrome'))
+    await useExtensionBridge.getState().startPairing(['sc'])
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: false, error: 'Не удалось открыть Chrome' })
+    tauriMocks.invoke.mockResolvedValueOnce({ pairing: true, browserConfirmation: true })
+    await useExtensionBridge.getState().startPairing(['sc'])
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: true, error: null })
+    expect(tauriMocks.invoke).toHaveBeenLastCalledWith('extension_bridge_pair_start', {
+      platforms: ['sc'], alreadyConnected: [],
     })
   })
 
@@ -178,5 +253,62 @@ describe('ExtensionOnboardingModal & multi-platform bridge store', () => {
     useExtensionBridge.getState().togglePlatform('vk')
     expect(useExtensionBridge.getState().selected.vk).toBe(false)
     expect(useExtensionBridge.getState().selected.youtube).toBe(true)
+  })
+
+  test('renders accessible aria-label on external platform site button when not signed in', () => {
+    setSsrState(useExtensionBridge, {
+      outcomes: { youtube: { platform: 'youtube', status: 'not-signed-in' } },
+    })
+    const html = renderToStaticMarkup(createElement(ExtensionOnboardingModal))
+    expect(html).toContain('aria-label="Открыть сайт YouTube"')
+  })
+})
+
+describe('isolated Chrome connection states', () => {
+  beforeEach(() => {
+    tauriMocks.isTauri = true
+    tauriMocks.invoke.mockReset()
+    useExtensionBridge.setState({ pairing: false, browserConfirmation: false, outcomes: {}, error: null })
+  })
+
+  test('a closed confirmation stops waiting, then the next click starts a fresh confirmation', async () => {
+    tauriMocks.invoke.mockResolvedValueOnce({ pairing: false }).mockResolvedValueOnce({ pairing: true, browserConfirmation: true })
+    await useExtensionBridge.getState().startPairing(['sc'])
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: false, browserConfirmation: false, error: expect.any(String) })
+    await useExtensionBridge.getState().startPairing(['sc'])
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: true, browserConfirmation: true, error: null })
+  })
+
+  test('a late failure from a cancelled click cannot overwrite a fresh confirmation', async () => {
+    let reject!: (reason: Error) => void
+    tauriMocks.invoke.mockImplementationOnce(() => new Promise((_, fail) => { reject = fail }))
+      .mockResolvedValueOnce(undefined).mockResolvedValueOnce({ pairing: true, browserConfirmation: true })
+    const old = useExtensionBridge.getState().startPairing(['vk'])
+    await useExtensionBridge.getState().cancelPairing()
+    await useExtensionBridge.getState().startPairing(['sc'])
+    reject(new Error('Закрыто'))
+    await old
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: true, browserConfirmation: true, error: null })
+  })
+
+  test('a failed cancellation is not reported as completed, and can be retried', async () => {
+    tauriMocks.invoke.mockResolvedValueOnce({ pairing: true, browserConfirmation: true })
+      .mockRejectedValueOnce(new Error('Закрыто')).mockResolvedValueOnce(undefined)
+    await useExtensionBridge.getState().startPairing(['vk'])
+    await useExtensionBridge.getState().cancelPairing()
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: true, error: expect.stringContaining('отменить') })
+    await useExtensionBridge.getState().cancelPairing()
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: false, browserConfirmation: false, error: null })
+  })
+
+  test('expiration offers retry and service errors never expose raw technical data', async () => {
+    applyPairBatchResults([{ platform: 'sc', status: 'error', error: 'expired' }])
+    expect(useExtensionBridge.getState().error).toContain('истекло')
+    applyPairBatchResults([{ platform: 'sc', status: 'error', error: 'bad response: {example: 23}' }])
+    expect(useExtensionBridge.getState().outcomes.sc?.error).toBe('Не удалось подключить площадку. Повторите вход.')
+    expect(useExtensionBridge.getState().error).not.toContain('example')
+    tauriMocks.invoke.mockResolvedValueOnce({ pairing: true, browserConfirmation: true })
+    await useExtensionBridge.getState().startPairing(['sc'])
+    expect(useExtensionBridge.getState()).toMatchObject({ pairing: true, error: null, outcomes: {} })
   })
 })

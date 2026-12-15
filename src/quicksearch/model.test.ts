@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import type { QuickTrack } from '../lib/events'
-import { buildRows, firstTrack, indexOfKey, keyIntent, step } from './model'
+import { buildRows, firstTrack, indexOfKey, keyIntent, serviceSectionLabel, step } from './model'
 
 const t = (key: string, playable = true): QuickTrack => ({ key, title: key, artist: 'A', duration: 100, explicit: false, playable })
 
@@ -17,6 +17,11 @@ describe('quick search rows', () => {
     ])
     expect(buildRows([], [t('b')])[0]).toMatchObject({ kind: 'header', label: 'VK Музыка' })
     expect(buildRows([], [t('sp1')], 'Spotify')[0]).toMatchObject({ kind: 'header', label: 'Spotify' })
+    expect(serviceSectionLabel('vk')).toBe('VK Музыка')
+    expect(serviceSectionLabel('sc')).toBe('SoundCloud')
+    expect(serviceSectionLabel('spotify')).toBe('Spotify')
+    expect(serviceSectionLabel('youtube')).toBe('YouTube')
+    expect(serviceSectionLabel(undefined)).toBe('VK Музыка')
   })
 
   test('arrows walk over tracks, skipping headers and tracks that cannot play, and stop at the ends', () => {

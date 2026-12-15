@@ -1,5 +1,5 @@
 import { Clock3, MoreVertical } from 'lucide-react'
-import type { MouseEvent } from 'react'
+import { useState, type MouseEvent } from 'react'
 import { openTrackMenu } from '../../app/trackActions'
 import { useRouter } from '../../app/router'
 import { toast } from '../../app/toast'
@@ -29,6 +29,27 @@ export function playYouTubeTracks(tracks: Track[], index: number, label = 'YouTu
     },
   })
   useUi.getState().openNowPlaying('queue')
+}
+
+/** No broken-image glyph or blank slot when an old thumbnail expires. */
+function PreviewImage({ src, playlist = false }: { src?: string; playlist?: boolean }) {
+  const [unavailable, setUnavailable] = useState<string>()
+  const className = playlist ? s.playlistThumb : s.thumbImg
+  return src && unavailable !== src ? (
+    <img
+      className={className}
+      src={src}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setUnavailable(src)}
+    />
+  ) : (
+    <span className={`${className} ${s.missingArt}`} aria-hidden="true">
+      <ServiceLogo id="youtube" size={44} tone="dark" shape="circle" />
+    </span>
+  )
 }
 
 export function YtVideoCard({
@@ -95,14 +116,7 @@ export function YtVideoCard({
         aria-label={`Смотреть ${track.title}`}
         onClick={play}
       >
-        <img
-          className={s.thumbImg}
-          src={track.cover?.l || track.cover?.m}
-          alt=""
-          loading="lazy"
-          decoding="async"
-          referrerPolicy="no-referrer"
-        />
+        <PreviewImage src={track.cover?.l ?? track.cover?.m ?? track.cover?.s} />
         <span className={s.thumbHoverOverlay} aria-hidden="true">
           <span className={s.playBadge}>
             {isCurrent && isPlaying ? <EqualizerBars playing height={16} /> : <IconPlay size={20} />}
@@ -117,7 +131,7 @@ export function YtVideoCard({
 
       <div className={s.cardBody}>
         {!hideChannel && (
-          <button type="button" className={s.avatarBtn} title={track.artist} onClick={goChannel}>
+          <button type="button" className={s.avatarBtn} aria-label={`Канал: ${track.artist}`} title={track.artist} onClick={goChannel}>
             {track.channelAvatar ? (
               <img className={s.avatarImg} src={track.channelAvatar} alt="" referrerPolicy="no-referrer" />
             ) : (
@@ -158,12 +172,8 @@ export function YtPlaylistCard({ playlist }: { playlist: Playlist }) {
         }
       }}
     >
-      {playlist.cover ? (
-        <img className={s.playlistThumb} src={playlist.cover} alt="" loading="lazy" referrerPolicy="no-referrer" />
-      ) : (
-        <div className={s.playlistThumb} />
-      )}
-      <div className={s.playlistTitle}>{playlist.title}</div>
+      <PreviewImage src={playlist.cover} playlist />
+      <div className={s.playlistTitle} title={playlist.title}>{playlist.title}</div>
       <div className={`${s.playlistMeta} truncate`}>
         {[playlist.ownerName, playlist.description].filter(Boolean).join(' · ')}
       </div>
@@ -185,7 +195,7 @@ export function YtChannelCard({ channel }: { channel: YtChannelItem }) {
         <ServiceLogo id="youtube" size={44} tone="dark" shape="circle" />
       )}
       <div>
-        <div className={s.playlistTitle}>{channel.name}</div>
+        <div className={s.playlistTitle} title={channel.name}>{channel.name}</div>
         <div className={s.playlistMeta}>
           {[channel.handle, channel.subscribersText].filter(Boolean).join(' · ') || 'Канал YouTube'}
         </div>

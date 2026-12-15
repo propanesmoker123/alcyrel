@@ -9,7 +9,6 @@ import {
   SPOTIFY_FILTER_KEY,
   spotifyError,
   type SpotifyAction,
-  type SpotifyBounds,
   type SpotifyStatus,
   type SpotifyTrack,
 } from './status'
@@ -21,7 +20,6 @@ export {
   SPOTIFY_FILTER_KEY,
   spotifyError,
   type SpotifyAction,
-  type SpotifyBounds,
   type SpotifyStatus,
   type SpotifyTrack,
 }

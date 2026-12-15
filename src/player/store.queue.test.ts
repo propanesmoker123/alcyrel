@@ -22,6 +22,9 @@ const h = vi.hoisted(() => {
       h.activeWaveformKey = null
     },
     seek: vi.fn(),
+    setVolume: vi.fn(),
+    prepareCrossfade: vi.fn(),
+    duration: 0,
     seeking: undefined as number | undefined,
     position: 0,
     playing: false,
@@ -91,12 +94,105 @@ beforeEach(() => {
   h.getByIds.mockReset().mockImplementation(async (tracks) => tracks)
   h.getStreamMix.mockReset().mockResolvedValue([])
   h.getTrackRadio.mockReset().mockResolvedValue([])
-  usePlayer.setState({ queue: null, current: null, source: null, isPlaying: false, isLoading: false, repeat: 'off', shuffle: false })
+  usePlayer.setState({ queue: null, current: null, source: null, isPlaying: false, isLoading: false, repeat: 'off', shuffle: false, history: [] })
 })
 
 afterEach(() => vi.useRealTimers())
 
 describe('player queue changes', () => {
+  test('selecting an unavailable track or a stale position cannot interrupt playback', () => {
+    player().playList([track(1), track(2, { playable: false }), track(3)], 0)
+    const previousQueue = player().queue
+    const previousLoads = h.loads.length
+    for (const pos of [1, -1, 1.25, NaN, 3]) {
+      player().jumpTo(pos)
+      expect(player().queue).toBe(previousQueue)
+      expect(player().current?.id).toBe(1)
+      expect(h.loads).toHaveLength(previousLoads)
+    }
+  })
+
+  test('an automatic end of track keeps a pending user request for a mix', async () => {
+    const fetched = pendingTracks()
+    h.getStreamMix.mockReturnValueOnce(fetched.promise)
+    player().playList([track(1), track(2)], 0)
+    const pending = player().playMix()
+    h.fire('ended')
+    expect(player().current?.id).toBe(2)
+    fetched.resolve([track(3)])
+    await pending
+    expect(player().current?.id).toBe(3)
+  })
+
+  test('a fresh link keeps metadata on another copy in the queue', async () => {
+    player().playList([track(1, { title: 'First' }), track(1, { title: 'Second', urlFetchedAt: 0 })], 1)
+    await flush()
+    expect(player().queue?.items.map((t) => t.title)).toEqual(['First', 'Second'])
+  })
+
+  test('listening time excludes pauses and seeks, and repeat-one counts a second play', async () => {
+    const { clearStats, summarize, useListening } = await import('./stats')
+    clearStats()
+    const stats = () => summarize(useListening.getState().days, 7)
+    const tick = (position: number) => { h.engine.position = position; h.fire('time') }
+    player().playList([track(1, { duration: 4 })], 0)
+    player().cycleRepeat()
+    player().cycleRepeat()
+    tick(1)
+    player().pause()
+    tick(1.25)
+    player().play()
+    player().seek(2)
+    tick(2)
+    expect(stats()).toMatchObject({ seconds: 1, plays: 0 })
+    tick(3)
+    tick(3.5)
+    expect(stats()).toMatchObject({ seconds: 2.5, plays: 1 })
+    h.fire('ended')
+    tick(1)
+    tick(2)
+    expect(stats()).toMatchObject({ seconds: 4.5, plays: 2 })
+  })
+
+  test.each(['pause', 'toggle', 'next'] as const)('a late mix cannot undo %s', async (action) => {
+    const fetched = pendingTracks()
+    h.getStreamMix.mockReturnValueOnce(fetched.promise)
+    player().playList([track(1), track(2)], 0)
+    const pending = player().playMix()
+    player()[action]()
+    fetched.resolve([track(3)])
+    await pending
+    expect(queueKeys()).toEqual(['1_1', '1_2'])
+    expect(player().current?.id).toBe(action === 'next' ? 2 : 1)
+    expect(player().isPlaying).toBe(action === 'next')
+  })
+
+  test('unmute restores the previous non-zero slider value', () => {
+    player().setVolume(0.37)
+    player().setVolume(0)
+    expect(player().muted).toBe(true)
+    player().toggleMute()
+    expect(player()).toMatchObject({ muted: false, volume: 0.37 })
+    expect(h.engine.setVolume).toHaveBeenLastCalledWith(0.37, false)
+  })
+
+  test('the configured duration controls the actual overlap', async () => {
+    const { useSettings } = await import('../lib/settings')
+    const previous = useSettings.getState().crossfade
+    useSettings.setState({ crossfade: 12 })
+    try {
+      player().playList([track(1), track(2)], 0)
+      h.engine.duration = 100
+      h.engine.position = 88.1
+      h.fire('time')
+      expect(h.engine.prepareCrossfade).toHaveBeenCalledWith(100 - 88.1)
+      expect(player().current?.id).toBe(2)
+    } finally {
+      h.engine.duration = 0
+      useSettings.setState({ crossfade: previous })
+    }
+  })
+
   test('events from the outgoing stream cannot advance a track waiting on a fresh link', async () => {
     const fresh = pendingTracks()
     h.getByIds.mockReturnValueOnce(fresh.promise)

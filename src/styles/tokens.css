@@ -11,8 +11,8 @@
 
   /* Labels */
   --label: #fff;
-  --label-2: rgba(235, 235, 245, 0.68);
-  --label-3: rgba(235, 235, 245, 0.56);
+  --label-2: rgba(233, 235, 248, 0.77);
+  --label-3: rgba(225, 227, 247, 0.67);
   --label-4: rgba(235, 235, 245, 0.24);
 
   /* Fills & separators */
@@ -37,8 +37,13 @@
 
   /* Accent — overwritten at runtime from the playing artwork */
   --accent: #ff375f;
-  --accent-soft: color-mix(in oklab, var(--accent) 22%, transparent);
-  --accent-text: color-mix(in oklab, var(--accent) 70%, #fff);
+  /* Keep the raw artwork color for visualizers. Even a manually selected black
+     accent should yield a readable label and a legible action surface. */
+  --accent-base: oklch(from var(--accent) max(0.5, l) c h);
+  --accent-soft: color-mix(in oklab, var(--accent-base) 15%, transparent);
+  --accent-text: color-mix(in oklab, var(--accent-base) 57%, #fff);
+  --action-bg: color-mix(in oklab, var(--accent-base) 54%, #fff);
+  --action-ink: #101018;
 
   /* Materials: tint + blur. Only used where content scrolls under chrome. */
   --mat-thin: rgba(30, 30, 32, 0.42);
@@ -51,18 +56,22 @@
 
   /* Type */
   --font: 'Inter Variable', 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif;
-  --font-lyrics: 'Onest Variable', 'Inter Variable', 'Segoe UI Variable Text', sans-serif;
-  --t-large: 700 34px/41px var(--font);
-  --t-title1: 700 28px/34px var(--font);
-  --t-title2: 700 22px/28px var(--font);
-  --t-title3: 600 19px/24px var(--font);
-  --t-headline: 600 15px/20px var(--font);
+  --font-display: 'Onest Variable', 'Inter Variable', 'Segoe UI Variable Text', sans-serif;
+  --font-lyrics: var(--font-display);
+  --t-large: 640 32px/38px var(--font-display);
+  --t-title1: 650 24px/30px var(--font-display);
+  --t-title2: 600 21px/27px var(--font-display);
+  --t-title3: 600 19px/24px var(--font-display);
+  --t-headline: 550 14px/19px var(--font);
+  --t-track: 520 14.5px/19px var(--font);
+  --t-artist: 410 13px/18px var(--font);
+  --t-meta: 500 12px/16px var(--font);
   --t-body: 400 15px/20px var(--font);
   --t-callout: 400 14px/19px var(--font);
   --t-subhead: 400 13px/18px var(--font);
   --t-footnote: 400 12px/16px var(--font);
   --t-caption: 500 11px/13px var(--font);
-  --track-large: -0.022em;
+  --track-large: -0.034em;
   --track-title: -0.017em;
   --track-body: -0.006em;
 
@@ -85,21 +94,36 @@
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-1: 120ms;
-  --dur-2: 220ms;
-  --dur-3: 380ms;
+  --dur-2: 180ms;
+  --dur-3: 280ms;
+  --dur-palette: 620ms;
 
   /* Layout */
-  --rail-w: 64px;
-  --sidebar-w: 248px;
+  --rail-w: 56px;
+  --sidebar-w: 224px;
   --titlebar-h: 44px;
-  --player-h: 76px;
-  --gutter: 32px;
+  --player-h: 80px;
+  --gutter: clamp(22px, 2.4vw, 36px);
 }
 
+@media (max-width: 1060px) {
+  :root { --t-large: 640 29px/36px var(--font-display); }
+}
+@media (min-width: 1380px) {
+  :root { --rail-w: 60px; --sidebar-w: 230px; }
+}
+
+:root[data-low-power] {
+  --dur-1: 0ms;
+  --dur-2: 0ms;
+  --dur-3: 0ms;
+  --dur-palette: 0ms;
+}
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-1: 0ms;
     --dur-2: 0ms;
     --dur-3: 0ms;
+    --dur-palette: 0ms;
   }
 }

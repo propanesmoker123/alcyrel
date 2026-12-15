@@ -25,6 +25,8 @@ export function fallbackGradient(seed: string): string {
 
 interface ArtworkProps {
   src?: string
+  /** Keep the last decoded cover underneath until the next one has loaded. */
+  crossfade?: boolean
   mosaic?: string[]
   size: number | string
   radius?: number | string
@@ -34,14 +36,16 @@ interface ArtworkProps {
   style?: CSSProperties
 }
 
-export function Artwork({ src, mosaic, size, radius, seed = '', alt = '', className, style }: ArtworkProps) {
+export function Artwork({ src, crossfade = false, mosaic, size, radius, seed = '', alt = '', className, style }: ArtworkProps) {
   const [loaded, setLoaded] = useState<string | null>(null)
+  const [previous, setPrevious] = useState<string | null>(null)
   const [failed, setFailed] = useState<Record<string, true>>({})
   const dim = typeof size === 'number' ? `${size}px` : size
   const rad = radius === undefined ? undefined : typeof radius === 'number' ? `${radius}px` : radius
   const showImg = !!src && !failed[src]
   const mosaicFallback = !showImg && mosaic && mosaic.length > 0 && mosaic.length < 4 && !failed[mosaic[0]] ? mosaic[0] : undefined
   const activeSrc = showImg ? src : mosaicFallback
+  const behind = crossfade && activeSrc && (loaded !== activeSrc ? loaded : previous)
   const tiles = !activeSrc && mosaic && mosaic.length >= 4 ? mosaic.slice(0, 4) : null
 
   return (
@@ -49,8 +53,12 @@ export function Artwork({ src, mosaic, size, radius, seed = '', alt = '', classN
       className={[s.art, className].filter(Boolean).join(' ')}
       style={{ ...style, ['--size' as string]: dim, ...(rad ? { ['--radius' as string]: rad } : null) }}
     >
+      {behind && (
+        <img key={behind} className={s.behind} src={behind} data-loaded alt="" aria-hidden="true" referrerPolicy="no-referrer" />
+      )}
       {activeSrc ? (
         <img
+          key={crossfade ? activeSrc : 'main'}
           src={activeSrc}
           alt={alt}
           loading="lazy"
@@ -58,7 +66,14 @@ export function Artwork({ src, mosaic, size, radius, seed = '', alt = '', classN
           referrerPolicy="no-referrer"
           draggable={false}
           data-loaded={loaded === activeSrc || undefined}
-          onLoad={() => setLoaded(activeSrc)}
+          onLoad={(event) => {
+            if (crossfade && loaded && activeSrc !== loaded) {
+              const fades = getComputedStyle(event.currentTarget).transitionDuration !== '0s'
+              setPrevious(fades ? loaded : null)
+            }
+            setLoaded(activeSrc)
+          }}
+          onTransitionEnd={crossfade ? () => setPrevious(null) : undefined}
           onError={() =>
             setFailed((prev) => {
               if (prev[activeSrc]) return prev
@@ -74,7 +89,11 @@ export function Artwork({ src, mosaic, size, radius, seed = '', alt = '', classN
           ))}
         </div>
       ) : (
-        <div className={s.artFallback} style={{ background: fallbackGradient(seed || alt) }}>
+        <div
+          className={s.artFallback}
+          data-sleeve={size === '100%' || (typeof size === 'number' && size >= 80) || undefined}
+          style={{ background: fallbackGradient(seed || alt), ['--art-angle' as string]: `${hash(seed || alt) % 180}deg` }}
+        >
           <IconNote />
         </div>
       )}

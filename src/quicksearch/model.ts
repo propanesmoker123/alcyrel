@@ -1,6 +1,20 @@
 import type { QuickTrack } from '../lib/events'
+import type { ServiceId } from '../vk/models'
 
 export type Row = { kind: 'header'; id: string; label: string } | { kind: 'track'; id: string; track: QuickTrack }
+
+export function serviceSectionLabel(service?: ServiceId): string {
+  switch (service) {
+    case 'spotify':
+      return 'Spotify'
+    case 'sc':
+      return 'SoundCloud'
+    case 'youtube':
+      return 'YouTube'
+    default:
+      return 'VK Музыка'
+  }
+}
 
 /** «В моей музыке» first, then the rest of the catalog; a section shows only when it found something. */
 export function buildRows(own: QuickTrack[], others: QuickTrack[], othersLabel = 'VK Музыка'): Row[] {

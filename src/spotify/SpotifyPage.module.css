@@ -33,7 +33,7 @@
   left: 12px;
   top: 50%;
   transform: translateY(-50%);
-  color: var(--text-3);
+  color: var(--label-3);
   pointer-events: none;
 }
 
@@ -44,7 +44,7 @@
   border-radius: 10px;
   border: 1px solid rgba(255, 255, 255, 0.08);
   background: rgba(255, 255, 255, 0.055);
-  color: var(--text-1);
+  color: var(--label);
   font-size: 13.5px;
   outline: none;
   transition: border-color 160ms ease, background 160ms ease;
@@ -80,7 +80,7 @@
 
 .filterCount {
   font-size: 13px;
-  color: var(--text-2);
+  color: var(--label-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
@@ -93,17 +93,74 @@
   contain: layout style;
 }
 
+.recentGrid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.recentItem {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 4px;
+  padding-right: 8px;
+  border-radius: 11px;
+  background: linear-gradient(104deg, rgba(255, 255, 255, .105), rgba(255, 255, 255, .055));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .05);
+}
+.recentItem:is(:hover, :focus-within), .recentItem[data-current] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 21%, transparent);
+}
+.recentItem > button:last-child { flex: none; color: var(--label-3); }
+.recentItem > button:last-child:hover { color: var(--label); }
+.recentPlay {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  text-align: left;
+  gap: 13px;
+  border-radius: inherit;
+}
+.recentPlay:focus-visible, .recentItem > button:last-child:focus-visible { outline-offset: -2px; }
+.recentPlay:disabled { opacity: .55; }
+.recentArt { position: relative; flex: none; }
+.recentArt > span {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: #080b12aa;
+  opacity: 0;
+  border-radius: 9px;
+  transition: opacity var(--dur-1) var(--ease-out);
+}
+.recentPlay:not(:disabled):is(:hover, :focus-visible) .recentArt > span { opacity: 1; }
+.recentMeta { min-width: 0; }
+.recentMeta > span { display: block; font: var(--t-headline); }
+.recentItem[data-current] .recentMeta > span:first-child { color: var(--accent-text); }
+.recentMeta > span:last-child { font: var(--t-subhead); color: var(--label-2); margin-top: 2px; }
+@media (max-width: 1090px) {
+  .recentGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1880px) {
+  .recentGrid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+}
 .artistCard {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  width: 156px;
+  width: 100%;
+  min-width: 0;
+  scroll-snap-align: start;
   flex-shrink: 0;
   padding: 10px 8px 12px;
   border-radius: 14px;
   text-align: center;
-  color: var(--text-1);
+  color: var(--label);
   transition: background 180ms ease, transform 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
@@ -117,7 +174,7 @@
 }
 
 .artistCard:focus-visible {
-  outline: 2px solid var(--accent, #fff);
+  outline: 2px solid var(--accent-text);
   outline-offset: 2px;
 }
 
@@ -144,6 +201,12 @@
 
 .refreshSpin {
   animation: sp-spin 700ms linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .refreshSpin {
+    animation: none;
+  }
 }
 
 .artistName {
@@ -173,16 +236,6 @@
   min-width: 0;
   content-visibility: auto;
   contain-intrinsic-size: auto 280px;
-}
-
-.spotlightEyebrow {
-  font-size: 13px;
-  font-weight: 500;
-  line-height: 17px;
-  color: var(--label-2, rgba(235, 235, 245, 0.62));
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .spotlightCard {
@@ -356,7 +409,7 @@
 
 .browseCard {
   position: relative;
-  min-height: 112px;
+  min-height: 124px;
   padding: 14px 16px;
   border-radius: 14px;
   overflow: hidden;
@@ -369,7 +422,7 @@
   border: 1px solid rgba(255, 255, 255, 0.08);
   transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 180ms ease;
   content-visibility: auto;
-  contain-intrinsic-size: auto 112px;
+  contain-intrinsic-size: auto 124px;
 }
 
 .browseCard::after {
@@ -393,10 +446,11 @@
 .browseLabel {
   position: relative;
   z-index: 1;
-  font-size: 15.5px;
+  font-size: 17px;
   font-weight: 700;
   line-height: 1.25;
-  max-width: 64%;
+  max-width: 90%;
+  text-wrap: balance;
   overflow-wrap: break-word;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.45);
 }
@@ -420,14 +474,21 @@
   padding: 18px 0 28px;
 }
 
-.searchTracks {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+.browseCard::before {
+  content: '';
+  position: absolute;
+  inset: auto -8px -48px auto;
+  width: 124px;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: repeating-radial-gradient(circle, transparent 0 7px, #ffffff1f 7.5px 8px);
 }
-
-.sectionCount {
-  font-size: 13px;
-  color: var(--text-2);
-  font-variant-numeric: tabular-nums;
+.browseCard:is(:hover, :focus-visible) .browseImg { transform: rotate(13deg) translateY(-3px); }
+.browseImg { transition: transform var(--dur-2) var(--ease-out); }
+@media (prefers-reduced-motion: reduce) {
+  .browseCard:hover, .artistCard:hover { transform: none; }
+  .browseCard:is(:hover, :focus-visible) .browseImg { transform: rotate(22deg); }
 }
+:global(html[data-low-power]) .browseCard:hover,
+:global(html[data-low-power]) .artistCard:hover { transform: none; }
+:global(html[data-low-power]) .browseCard:is(:hover, :focus-visible) .browseImg { transform: rotate(22deg); }

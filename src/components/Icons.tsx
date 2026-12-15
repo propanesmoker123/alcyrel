@@ -77,6 +77,19 @@ export function IconRepeat(p: IconProps & { one?: boolean }) {
   )
 }
 
+/** Two return arrows around a tiny waveform, distinct from repeat-track. */
+export function IconPassage(p: IconProps) {
+  return (
+    <Svg {...p}>
+      <g {...stroke}>
+        <path stroke="var(--passage, currentColor)" d="M2.5 12V10a4.5 4.5 0 0 1 4.5-4.5h11.5M15.5 2.5l3 3-3 3" />
+        <path stroke="var(--mist, currentColor)" d="M21.5 12v2a4.5 4.5 0 0 1-4.5 4.5H5.5m3-3-3 3 3 3" />
+        <path d="M8.5 11v2m3.5-4v6m3.5-4v2" />
+      </g>
+    </Svg>
+  )
+}
+
 export function IconPlus(p: IconProps) {
   return (
     <Svg {...p}>
@@ -153,62 +166,6 @@ export function IconNote(p: IconProps) {
         fill="currentColor"
         d="M18.9 3.6v11.6a2.9 2.9 0 1 1-2-2.8V8.2l-7.5 1.6v8a2.9 2.9 0 1 1-2-2.8V6.5c0-.6.4-1.1 1-1.2l9.1-2c.8-.2 1.4.4 1.4 1.1z"
       />
-    </Svg>
-  )
-}
-
-export function IconIsland(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <rect {...stroke} strokeWidth={1.9} x="2.5" y="4" width="19" height="16" rx="3.5" />
-      <rect fill="currentColor" x="7.5" y="6.6" width="9" height="3" rx="1.5" />
-    </Svg>
-  )
-}
-
-export function IconFxBackdrop(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <circle cx="9.5" cy="10.5" r="5.8" fill="currentColor" fillOpacity={0.28} stroke="currentColor" strokeWidth={1.8} />
-      <circle cx="14.8" cy="13.8" r="5.2" fill="none" stroke="currentColor" strokeWidth={1.8} />
-    </Svg>
-  )
-}
-
-export function IconFxParticles(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <path
-        fill="currentColor"
-        d="M11 3.8c.3 3.1 1.6 4.4 4.7 4.7-3.1.3-4.4 1.6-4.7 4.7-.3-3.1-1.6-4.4-4.7-4.7 3.1-.3 4.4-1.6 4.7-4.7z"
-      />
-      <circle fill="currentColor" cx="18.2" cy="15.2" r="1.7" />
-      <circle fill="currentColor" cx="6.5" cy="17.8" r="1.35" opacity={0.8} />
-    </Svg>
-  )
-}
-
-export function IconFxWordSync(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <rect x="3.5" y="6.5" width="10.5" height="3.2" rx="1.6" fill="currentColor" />
-      <rect x="15.5" y="6.5" width="5" height="3.2" rx="1.6" fill="currentColor" fillOpacity={0.32} />
-      <rect x="3.5" y="13.8" width="6.5" height="3.2" rx="1.6" fill="currentColor" />
-      <rect x="11.5" y="13.8" width="9" height="3.2" rx="1.6" fill="currentColor" fillOpacity={0.32} />
-    </Svg>
-  )
-}
-
-export function IconFxBeat(p: IconProps) {
-  return (
-    <Svg {...p}>
-      <g {...stroke} strokeWidth={2}>
-        <path d="M4.5 13.5v-3" />
-        <path d="M8.2 16.5v-9" />
-        <path d="M12 19.2V4.8" />
-        <path d="M15.8 16.5v-9" />
-        <path d="M19.5 13.5v-3" />
-      </g>
     </Svg>
   )
 }

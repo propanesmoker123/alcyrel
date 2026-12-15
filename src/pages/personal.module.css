@@ -1,0 +1,41 @@
+.playlist:hover {
+  background: var(--fill-4);
+  color: var(--label);
+}
+.notice {
+  font: var(--t-callout);
+  color: var(--label-2);
+}
+.notice button { color: var(--accent-text); }
+.group {
+  border-radius: 16px;
+  background: var(--fill-4);
+  box-shadow: var(--mat-edge);
+}
+.group { padding: 5px; }
+.playlist {
+  display: flex;
+  width: 100%;
+  gap: 14px;
+  align-items: center;
+  text-align: left;
+  border-radius: 12px;
+  padding: 12px 14px;
+  color: var(--label);
+  font: var(--t-callout);
+}
+.playlist > span {
+  min-width: 0;
+  flex: 1;
+}
+.playlist strong {
+  display: block;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.group small {
+  display: block;
+  font: var(--t-footnote);
+  color: var(--label-2);
+}

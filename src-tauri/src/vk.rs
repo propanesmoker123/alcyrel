@@ -78,13 +78,69 @@ pub fn wait_before(last: Option<Instant>, now: Instant, interval: Duration) -> D
     }
 }
 
+const ALLOWED_VK_METHODS: &[&str] = &[
+    "users.get",
+    "friends.get",
+    "messages.send",
+    "catalog.getAudio",
+    "catalog.getSection",
+    "audio.get",
+    "audio.getById",
+    "audio.add",
+    "audio.delete",
+    "audio.restore",
+    "audio.search",
+    "audio.getStreamMixAudios",
+    "audio.getAudiosByArtist",
+    "audio.getLyrics",
+    "audio.setBroadcast",
+    "audio.getPlaylists",
+    "audio.getPlaylistById",
+    "audio.createPlaylist",
+    "audio.editPlaylist",
+    "audio.deletePlaylist",
+    "audio.followPlaylist",
+    "audio.addToPlaylist",
+    "audio.removeFromPlaylist",
+    "audio.searchPlaylists",
+    "audio.searchAlbums",
+];
+
 pub fn valid_method(method: &str) -> bool {
-    let mut parts = method.split('.');
-    let (Some(ns), Some(name), None) = (parts.next(), parts.next(), parts.next()) else { return false };
-    !ns.is_empty()
-        && !name.is_empty()
-        && ns.chars().all(|c| c.is_ascii_alphabetic())
-        && name.chars().all(|c| c.is_ascii_alphanumeric())
+    ALLOWED_VK_METHODS.contains(&method)
+}
+
+fn valid_audio_attachment(raw: &str) -> bool {
+    let Some(rest) = raw.strip_prefix("audio") else { return false };
+    let mut parts = rest.split('_');
+    let (Some(owner), Some(id), access, extra) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if extra.is_some() {
+        return false;
+    }
+    let owner_ok = owner.parse::<i64>().is_ok();
+    let id_ok = id.parse::<u64>().is_ok_and(|n| n > 0);
+    let access_ok = access.is_none_or(|a| !a.is_empty() && a.len() <= 64 && a.bytes().all(|b| b.is_ascii_alphanumeric()));
+    owner_ok && id_ok && access_ok
+}
+
+pub fn validate_method_params(method: &str, params: &Map<String, Value>) -> Result<(), String> {
+    if method == "messages.send" {
+        for key in params.keys() {
+            if !matches!(key.as_str(), "peer_id" | "attachment" | "random_id" | "captcha_sid" | "captcha_key") {
+                return Err(format!("disallowed parameter for messages.send: {key}"));
+            }
+        }
+        let att = params
+            .get("attachment")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "messages.send requires an audio attachment".to_string())?;
+        if !valid_audio_attachment(att) {
+            return Err("messages.send only permits audio attachments".to_string());
+        }
+    }
+    Ok(())
 }
 
 const RESERVED_PARAMS: &[&str] = &["access_token", "v", "client_id"];
@@ -209,9 +265,15 @@ pub(crate) async fn send_auth(
 }
 
 #[tauri::command]
-pub async fn vk_api(app: AppHandle, http: State<'_, Http>, limiter: State<'_, Limiter>, method: String, params: Map<String, Value>) -> Result<Value, VkError> {
+pub async fn vk_api(app: AppHandle, window: tauri::Webview, http: State<'_, Http>, limiter: State<'_, Limiter>, method: String, params: Map<String, Value>) -> Result<Value, VkError> {
+    if window.label() != "main" {
+        return Err(VkError::Invalid { message: "main window only".into() });
+    }
     if !valid_method(&method) {
-        return Err(VkError::Invalid { message: format!("bad method name: {method}") });
+        return Err(VkError::Invalid { message: format!("disallowed method: {method}") });
+    }
+    if let Err(message) = validate_method_params(&method, &params) {
+        return Err(VkError::Invalid { message });
     }
     let form = params_to_form(&params);
     let mut policy = RetryPolicy::default();
@@ -292,10 +354,30 @@ mod tests {
     fn validates_method_names() {
         assert!(valid_method("audio.get"));
         assert!(valid_method("catalog.getSection"));
+        assert!(valid_method("messages.send"));
+        assert!(!valid_method("execute"));
+        assert!(!valid_method("wall.post"));
+        assert!(!valid_method("friends.delete"));
+        assert!(!valid_method("account.ban"));
         assert!(!valid_method("audio.get/../x"));
         assert!(!valid_method("audio"));
         assert!(!valid_method("audio.get?x=1"));
         assert!(!valid_method(""));
+    }
+
+    #[test]
+    fn messages_send_only_allows_audio_attachments() {
+        let ok = json!({ "peer_id": 123, "attachment": "audio-2000123_456789_abc123", "random_id": 1 });
+        assert!(validate_method_params("messages.send", ok.as_object().unwrap()).is_ok());
+
+        let with_text = json!({ "peer_id": 123, "attachment": "audio1_2", "message": "phishing link", "random_id": 1 });
+        assert!(validate_method_params("messages.send", with_text.as_object().unwrap()).is_err());
+
+        let non_audio = json!({ "peer_id": 123, "attachment": "photo1_2", "random_id": 1 });
+        assert!(validate_method_params("messages.send", non_audio.as_object().unwrap()).is_err());
+
+        let no_attachment = json!({ "peer_id": 123, "random_id": 1 });
+        assert!(validate_method_params("messages.send", no_attachment.as_object().unwrap()).is_err());
     }
 
     #[test]

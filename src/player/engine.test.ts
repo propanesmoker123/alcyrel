@@ -116,6 +116,24 @@ afterEach(() => {
 })
 
 describe('Engine seek and buffering', () => {
+  test('sleep gain and service trim respect manual volume changes and reset independently', () => {
+    try {
+      engine.setVolume(0.8, false)
+      engine.setSleepGain(0.5)
+      engine.setTrimDb(-6)
+      expect(engine.audio.volume).toBeCloseTo(0.64 * 0.5 * 10 ** -0.3)
+      engine.setVolume(0.6, false)
+      engine.setSleepGain(1)
+      expect(engine.audio.volume).toBeCloseTo(0.36 * 10 ** -0.3)
+      engine.setTrimDb(0)
+      expect(engine.audio.volume).toBeCloseTo(0.36)
+    } finally {
+      engine.setSleepGain(1)
+      engine.setTrimDb(0)
+      engine.setVolume(0.8, false)
+    }
+  })
+
   test('does not start an HLS stream if paused before its manifest arrives', () => {
     engine.load('https://cdn.example/song/playlist.m3u8', 0, true)
     const audio = engine.audio as unknown as InstanceType<typeof h.MockAudio>

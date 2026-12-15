@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { Artwork } from '../components/Artwork'
 import { EqualizerButton } from '../components/EqualizerPopover'
 import { IconButton } from '../components/controls'
+import { animateHeart } from '../components/likeFeedback'
 import { IconBackward, IconForward, IconPause, IconPlay, IconRepeat, IconShuffle } from '../components/Icons'
 import { WaveformScrubber } from '../components/Waveform'
 import { formatTime } from '../lib/format'
@@ -135,23 +136,28 @@ export function SpotifyMiniPlayer() {
       <div className={s.bar} role="region" aria-label="Плеер Spotify">
         <div className={s.meta}>
           <button type="button" className={s.artButton} onClick={open} aria-label="Открыть Spotify">
-            <Artwork src={track.cover} size={52} radius={8} seed={`spotify:${track.title}`} />
+            <Artwork crossfade src={track.cover} size={52} radius={8} seed={`spotify:${track.title}`} />
           </button>
-          <div className={s.titles}>
+          <div className={s.titles} key={trackKey}>
             <div className={s.title}><button type="button" className={`${s.copyTitle} truncate`} title={track.title} onClick={open}>{track.title}</button></div>
             <div className={`${s.artist} truncate`}><button type="button" onClick={open}>{track.artist}</button></div>
             <div className={`${s.remote} truncate`}>Spotify</div>
           </div>
           {track.liked !== null && (
             <div className={s.marks}>
-              <IconButton size={30} active={track.liked} label={track.liked ? 'Убрать из любимых треков Spotify' : 'Добавить в любимые треки Spotify'} onClick={() => run('like')}>
+              <IconButton size={30} active={track.liked} aria-pressed={track.liked}
+                label={track.liked ? 'Убрать из любимых треков Spotify' : 'Добавить в любимые треки Spotify'}
+                onClick={(event) => {
+                  animateHeart(event.currentTarget)
+                  run('like')
+                }}>
                 <Heart size={17} strokeWidth={2} fill={track.liked ? 'currentColor' : 'none'} />
               </IconButton>
             </div>
           )}
         </div>
         <div className={s.center}>
-          <div className={s.transport}>
+          <div className={s.transport} data-transport>
             <IconButton className={s.transportExtra} size={32} plain active={track.shuffle} label={track.shuffle ? 'Выключить перемешивание' : 'Перемешать'} onClick={() => run('shuffle')}><IconShuffle size={17} /></IconButton>
             <IconButton size={36} plain label="Предыдущий" onClick={() => run('previous')}><IconBackward size={22} /></IconButton>
             <IconButton className={s.play} size={40} plain label={playing ? 'Пауза' : 'Играть'} onClick={() => run('toggle')}>

@@ -84,7 +84,8 @@ describe('feedback relay server', () => {
     expect(String(fetchMock.mock.calls[0]?.[0])).toBe('https://api.telegram.org/botBOT_TOKEN/sendDocument')
     const sentForm = fetchMock.mock.calls[0]?.[1]?.body
     expect(sentForm).toBeInstanceOf(FormData)
-    expect(String(sentForm.get('caption'))).toContain('<b>IP:</b> <code>9.8.7.6</code>')
+    expect(String(sentForm.get('caption'))).not.toContain('9.8.7.6')
+    expect(String(sentForm.get('caption'))).not.toContain('<b>IP:</b>')
   })
 
   it('extracts client IP safely from proxy headers and strips IPv4-mapped prefix', () => {
@@ -348,5 +349,24 @@ describe('feedback relay server', () => {
       { store, token: 'BOT_TOKEN', chatId: '-100222333444', fetchImpl: fetchMock },
     )
     expect(chanRes).toMatchObject({ handled: true, action: 'announce' })
+  })
+
+  it('prevents Object.prototype key collisions on clientId/msgId and sends X-Content-Type-Options: nosniff', async () => {
+    const store = createRelayStore()
+    const protoKey = '__defineGetter__'
+    const token = 'secret-token-0123456789abcdef'
+    expect(store.verifyClient(protoKey, token)).toBe('unknown')
+    expect(store.findReportByMessageId('constructor')).toBeNull()
+    expect(store.verifyOrRegisterClient(protoKey, token)).toEqual({ ok: true, registered: true })
+    expect(store.verifyClient(protoKey, token)).toBe('ok')
+    expect(store.verifyClient(protoKey, 'wrong-token-0123456789abcdef')).toBe('mismatch')
+
+    const handler = createRelayHandler({ store })
+    const res = { writeHead: vi.fn(), end: vi.fn() }
+    await handler({ method: 'GET', url: '/health', headers: {}, socket: {} }, res)
+    expect(res.writeHead).toHaveBeenCalledWith(
+      200,
+      expect.objectContaining({ 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' }),
+    )
   })
 })

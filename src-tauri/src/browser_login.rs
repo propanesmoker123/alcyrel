@@ -506,6 +506,7 @@ fn remove_profile(root: &Path, profile: &Path) {
     let _ = remove_dir_with_retries(&profile_canon);
 }
 
+#[cfg(test)]
 pub(crate) fn has_saved_profiles(root: &Path) -> bool {
     let Ok(root_canon) = root.canonicalize() else {
         return false;
@@ -1809,12 +1810,6 @@ impl BrowserLoginState {
         }
     }
 
-    pub async fn cancel_all_and_wait(&self) {
-        for service in ALL_AUTH_SERVICES {
-            self.cancel_and_wait(service).await;
-        }
-    }
-
     pub fn shutdown_all(&self) {
         let (attempts, releasing_handles): (Vec<ActiveAttempt>, Vec<SharedHandle>) = {
             let mut inner = self.lock_inner();
@@ -1845,6 +1840,31 @@ impl BrowserLoginState {
 
 pub fn shutdown_all(app: &AppHandle) {
     app.state::<BrowserLoginState>().shutdown_all();
+}
+
+/// Removes persisted shared browser-login SSO profiles when the user signs out,
+/// so no Google/Apple/Facebook session cookies remain on disk after logout.
+pub(crate) async fn clear_saved_profiles(app: &AppHandle) {
+    let state = app.state::<BrowserLoginState>();
+    let _reset_guard = state.reset_gate.lock().await;
+    for service in ALL_AUTH_SERVICES {
+        state.cancel_and_wait(service).await;
+    }
+    let Ok(dir) = app.path().app_local_data_dir() else {
+        return;
+    };
+    let root = dir.join(PROFILE_ROOT_NAME);
+    let removed = tauri::async_runtime::spawn_blocking(move || remove_shared_profiles(&root))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .unwrap_or(0);
+    if removed > 0 {
+        crate::journal::write(
+            "auth",
+            &format!("cleared saved browser login profiles on logout ({removed})"),
+        );
+    }
 }
 
 enum PollDecision {
@@ -2109,40 +2129,6 @@ where
             Err(err)
         }
     }
-}
-
-#[tauri::command]
-pub async fn browser_login_status(app: AppHandle) -> Result<bool, String> {
-    let root = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join(PROFILE_ROOT_NAME);
-    tauri::async_runtime::spawn_blocking(move || has_saved_profiles(&root))
-        .await
-        .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub async fn browser_login_reset(
-    app: AppHandle,
-    state: tauri::State<'_, BrowserLoginState>,
-) -> Result<(), String> {
-    let _reset_guard = state.reset_gate.lock().await;
-    state.cancel_all_and_wait().await;
-    let root = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| e.to_string())?
-        .join(PROFILE_ROOT_NAME);
-    let removed = tauri::async_runtime::spawn_blocking(move || remove_shared_profiles(&root))
-        .await
-        .map_err(|e| e.to_string())??;
-    crate::journal::write(
-        "auth",
-        &format!("cleared saved browser login profile ({removed})"),
-    );
-    Ok(())
 }
 
 #[cfg(test)]

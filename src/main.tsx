@@ -32,6 +32,8 @@ import { runCommand } from './player/commands'
 import { initEqualizer } from './player/equalizer'
 import { openQuickSearch, startQuickSearch } from './quicksearch/bridge'
 import { initPlayer, usePlayer } from './player/store'
+import { startAudioPreferences } from './player/preferences'
+import { initStats } from './player/stats'
 import { setDrmAvailable } from './sc/normalize'
 import { probeDrm } from './sc/playback'
 import { hydrateScWarmState, initScSession, useScSession } from './sc/session'
@@ -81,7 +83,7 @@ async function boot() {
   installShortcuts()
   await initSettings()
   // the saved albums before anything shows: one made at once is added to them, not saved over them
-  await loadAlbums()
+  await Promise.all([loadAlbums(), initStats()])
   await initService()
   if (window.location.hash === '#spotify') useService.getState().select('spotify')
   hydrateVkWarmState()
@@ -99,6 +101,18 @@ async function boot() {
     </StrictMode>,
   )
 
+  if (import.meta.env.MODE === 'offline-showcase') {
+    try {
+      await Promise.all([initSession(), initScSession(), initSpotifySession(), initYtSession(), initEqualizer()])
+      await initPlayer()
+      startAudioPreferences()
+      await (await import('./app/nativeShowcase')).runShowcase()
+    } catch {
+      document.title = 'Alcyrel:error'
+    }
+    return
+  }
+
   void initSpotifySession()
   void initScSession()
   void initYtLocal()
@@ -110,6 +124,7 @@ async function boot() {
   void probeDrm().then(setDrmAvailable)
   void showWhatsNew().catch(() => {})
   await initPlayer()
+  startAudioPreferences()
   startSpotifyBridge()
   startServerTimeSync()
   // albums need this device's id and link code, which Connect loads

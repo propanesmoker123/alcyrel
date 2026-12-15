@@ -365,7 +365,7 @@ impl ScState {
 }
 
 pub fn emit_status(app: &AppHandle) {
-    let _ = app.emit(EV_STATUS, app.state::<ScState>().status());
+    let _ = app.emit_to("main", EV_STATUS, app.state::<ScState>().status());
 }
 
 #[tauri::command]

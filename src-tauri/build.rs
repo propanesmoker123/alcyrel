@@ -4,18 +4,11 @@ const COMMANDS: &[&str] = &[
     "vk_api",
     "proxy_fetch",
     "lyrics_fetch",
-    "lyrics_ai",
-    "whisper_probe_asset",
-    "whisper_fetch_asset",
-    "whisper_model_status",
-    "whisper_model_clear",
     "session_status",
     "session_login",
     "session_browser_login",
     "session_browser_cancel",
     "session_logout",
-    "browser_login_status",
-    "browser_login_reset",
     "deep_link_take_return",
     "sc_status",
     "sc_login",
@@ -24,15 +17,10 @@ const COMMANDS: &[&str] = &[
     "sc_logout",
     "sc_api",
     "sc_stream",
-    "spotify_open",
-    "spotify_bounds",
     "spotify_filter",
-    "spotify_close",
     "spotify_control",
     "spotify_status",
     "spotify_browser",
-    "extension_bridge_dir",
-    "extension_bridge_open_dir",
     "extension_bridge_status",
     "extension_bridge_pair_start",
     "extension_bridge_pair_cancel",
@@ -85,11 +73,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_OAUTH_ENDPOINT");
     println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_REDIRECT_URI");
-    // Native fixture executables need the same common-controls activation as the app binary.
-    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
-        println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'");
-    }
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

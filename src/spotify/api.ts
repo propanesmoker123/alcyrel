@@ -1032,18 +1032,6 @@ export async function getArtistRelated(artistId: string): Promise<SpotifyUser[]>
   return (data?.items ?? []).map(normalizeSpotifyUser).filter((u): u is SpotifyUser => u !== null)
 }
 
-export async function getTrackRelated(trackId: string): Promise<{ tracks: Track[]; albums: Playlist[] }> {
-  const data = await callSpotify<{ tracks?: unknown[]; albums?: unknown[] }>({
-    kind: 'api',
-    method: 'GET',
-    path: `/tracks/${trackId}/related`,
-  })
-  return {
-    tracks: (data?.tracks ?? []).map((t) => normalizeSpotifyTrack(t)).filter((t): t is Track => t !== null),
-    albums: (data?.albums ?? []).map((a) => normalizeSpotifyPlaylist(a, 'album')).filter((p): p is Playlist => p !== null),
-  }
-}
-
 export async function getTrackRadio(seedUri: string): Promise<Track[]> {
   const data = await callSpotify<{ tracks?: unknown[]; items?: unknown[] }>({
     kind: 'api',

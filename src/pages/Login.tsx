@@ -3,10 +3,13 @@ import { useSession } from '../app/session'
 import { WindowControls } from '../app/Titlebar'
 import { Button, Spinner } from '../components/controls'
 import { ServiceSignIn } from '../components/ServiceSignIn'
+import { ChromeLoginButton } from '../onboarding/ChromeLoginButton'
 import { Wallpaper } from '../components/Wallpaper'
 import { useState } from 'react'
 import { copyJournal } from '../lib/journal'
 import { useUpdates } from '../lib/updates'
+import { dismissUpdateBanner } from '../lib/notifications'
+import { X } from 'lucide-react'
 import s from './Login.module.css'
 import { useSheet } from '../app/sheetStore'
 
@@ -43,18 +46,22 @@ export function CopyJournalLink() {
 
 /** People stuck on this screen still need to get the update that fixes their login. */
 function UpdateNotice() {
-  const { phase, version, progress, install } = useUpdates()
-  if (phase !== 'available' && phase !== 'downloading') return null
+  const { phase, version, progress, install, dismissed } = useUpdates()
+  if (phase !== 'downloading' && (phase !== 'available' || dismissed)) return null
   return (
-    <button type="button" className={s.update} disabled={phase === 'downloading'} onClick={() => void install()}>
-      {phase === 'downloading' ? (
-        <>
-          <Spinner size={14} /> Загружаем обновление… {Math.round(progress * 100)}%
-        </>
-      ) : (
-        `Обновить Alcyrel до ${version}`
+    <div className={s.update}>
+      <button type="button" disabled={phase === 'downloading'} onClick={() => void install()}>
+        {phase === 'downloading' ? (
+          <><Spinner size={14} /> Загружаем обновление… {Math.round(progress * 100)}%</>
+        ) : 'Обновить Alcyrel до ' + version}
+      </button>
+      {phase === 'available' && (
+        <button type="button" aria-label={'Скрыть уведомление о версии ' + version}
+          title="Скрыть эту версию. Обновить можно в настройках" onClick={() => void dismissUpdateBanner()}>
+          <X size={15} aria-hidden="true" />
+        </button>
       )}
-    </button>
+    </div>
   )
 }
 
@@ -76,9 +83,12 @@ export function VkLoginButtons({ compact = false }: { compact?: boolean }) {
     )
   }
   return (
-    <Button variant="primary" size={compact ? undefined : 'lg'} onClick={() => void login()}>
-      {compact ? 'Войти' : 'Войти в приложении'}
-    </Button>
+    <>
+      <Button variant="primary" size={compact ? undefined : 'lg'} onClick={() => void login()}>
+        {compact ? 'Войти' : 'Войти в приложении'}
+      </Button>
+      {!compact && <ChromeLoginButton service="vk" />}
+    </>
   )
 }
 

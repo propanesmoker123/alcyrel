@@ -52,6 +52,9 @@ const ScSearch = lazyNamed(() => import('../pages/sc/ScSearch'), 'ScSearch')
 const ScStream = lazyNamed(() => import('../pages/sc/ScStream'), 'ScStream')
 const ScUser = lazyNamed(() => import('../pages/sc/ScUser'), 'ScUser')
 const SearchPage = lazyNamed(() => import('../pages/Search'), 'SearchPage')
+const UnifiedSearch = lazyNamed(() => import('../pages/UnifiedSearch'), 'UnifiedSearch')
+const Stats = lazyNamed(() => import('../pages/Stats'), 'Stats')
+const SavedQueues = lazyNamed(() => import('../pages/SavedQueues'), 'SavedQueues')
 const SettingsPage = lazyNamed(() => import('../pages/Settings'), 'SettingsPage')
 const SpotifyArtistPage = lazyNamed(() => import('../spotify/SpotifyPage'), 'SpotifyArtistPage')
 const SpotifyPage = lazyNamed(() => import('../spotify/SpotifyPage'), 'SpotifyPage')
@@ -70,6 +73,12 @@ function Page({ route }: { route: Route }) {
       return <Explore />
     case 'search':
       return <SearchPage q={route.q ?? ''} />
+    case 'all-search':
+      return <UnifiedSearch q={route.q ?? ''} />
+    case 'stats':
+      return <Stats />
+    case 'saved-queues':
+      return <SavedQueues id={route.id} />
     case 'library':
       return <Library />
     case 'playlists':
@@ -131,7 +140,7 @@ function Page({ route }: { route: Route }) {
 
 /** Search keeps one page instance while the query changes. */
 const routeKey = (r: Route) =>
-  r.name === 'search' || r.name === 'sc-search' || r.name === 'spotify-search' || r.name === 'yt-search'
+  r.name === 'all-search' || r.name === 'search' || r.name === 'sc-search' || r.name === 'spotify-search' || r.name === 'yt-search'
     ? r.name
     : JSON.stringify(r)
 
@@ -168,7 +177,8 @@ function Shell() {
   useEffect(() => {
     void import('./NowPlaying').then(() => setNpMounted(true))
   }, [])
-  const reduced = useReducedMotion()
+  const lowPower = useSettings((s) => s.lowPower)
+  const reduced = useReducedMotion() || lowPower
   const needsVkAuth = routeService(route) === 'vk' && vkPhase !== 'ready'
 
   useLayoutEffect(() => {
@@ -232,7 +242,7 @@ function Shell() {
 
   return (
     <ScrollerContext.Provider value={scroller}>
-      <div className={s.root}>
+      <div className={s.root} data-catalog={routeService(route) ?? undefined}>
         <Wallpaper config={wallpaper} look={{ blur, dim }} />
         <ServiceRail />
         <Sidebar />
@@ -286,8 +296,13 @@ function Shell() {
 }
 
 export function App() {
+  const lowPower = useSettings((s) => s.lowPower)
+  useLayoutEffect(() => {
+    document.documentElement.toggleAttribute('data-low-power', lowPower)
+    return () => document.documentElement.removeAttribute('data-low-power')
+  }, [lowPower])
   return (
-    <MotionConfig reducedMotion="user">
+    <MotionConfig reducedMotion={lowPower ? 'always' : 'user'}>
       <Shell />
       <Toasts />
       <Sheets />

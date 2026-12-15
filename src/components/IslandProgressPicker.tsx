@@ -1,3 +1,4 @@
+import { choiceIndex } from '../lib/choiceNavigation'
 import type { IslandProgress } from '../lib/settings'
 import { roundedPath } from '../island/shapes'
 import s from './IslandProgressPicker.module.css'
@@ -64,8 +65,18 @@ function MiniIsland({ style }: { style: IslandProgress }) {
 export function IslandProgressPicker({ value, onChange }: { value: IslandProgress; onChange(v: IslandProgress): void }) {
   return (
     <div className={s.tiles} role="radiogroup" aria-label="Прогресс трека">
-      {OPTIONS.map((o) => (
-        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={s.tile} onClick={() => onChange(o.value)}>
+      {OPTIONS.map((o, index) => (
+        <button key={o.value} type="button" role="radio" aria-checked={value === o.value} className={s.tile}
+          tabIndex={value === o.value ? 0 : -1}
+          onKeyDown={(event) => {
+            const next = choiceIndex(event.key, index, OPTIONS.length, true)
+            if (next === null) return
+            event.preventDefault()
+            event.stopPropagation()
+            onChange(OPTIONS[next].value)
+            event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+          }}
+          onClick={() => onChange(o.value)}>
           <MiniIsland style={o.value} />
           <span className={s.label}>{o.label}</span>
         </button>

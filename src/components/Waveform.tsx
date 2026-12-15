@@ -1,133 +1,100 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useSettings } from '../lib/settings'
 import { resample } from '../player/peaks'
 import { useWaveform } from '../player/waveformStore'
+import { unit } from './scrub'
+import { useWaveGesture, type ScrubProps } from './useWaveGesture'
+import { barCount, paintWave, waveShape } from './wavePaint'
 import s from './Waveform.module.css'
 
-interface WaveformProps {
-  /** Key of the track on screen: peaks of another track are never drawn. */
-  trackKey: string | undefined
-  /** 0..1 */
-  value: number
+interface WaveformProps extends ScrubProps {
   buffered: number
   height: number
   label: string
   valueText?: (v: number) => string
-  step?: number
-  disabled?: boolean
-  onChange?: (v: number) => void
-  onCommit?: (v: number) => void
-  onCancel?: () => void
-  /** Played-part colour; by default the waveform setting or the app accent. */
+  /** Optional, for the expanded player. This does not change the reported play position. */
+  previewText?: (v: number, fine: boolean) => string
+  markers?: (width: number) => number[]
+  /** Noninteractive annotation over the existing waveform. Position stays absolute. */
+  segment?: [number, number]
   color?: string
 }
 
-const BAR = 2
-const GAP = 1
-/** Upper bars take this share of the height; the rest is the soft reflection below. */
-const UPPER = 0.68
-const clamp = (v: number) => Math.min(1, Math.max(0, v))
-
-/** Bumps whenever the app accent (a CSS variable on <html>) changes, so the canvas repaints. */
-function useAccentVersion() {
-  const [n, setN] = useState(0)
-  useEffect(() => {
-    const mo = new MutationObserver(() => setN((x) => x + 1))
-    mo.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
-    return () => mo.disconnect()
-  }, [])
-  return n
+function appAccent() {
+  if (typeof document === 'undefined') return '#ff375f'
+  const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#ff375f'
+  const softened = 'color-mix(in oklab, ' + accent + ' 76%, #faf6fc)'
+  return typeof CSS !== 'undefined' && CSS.supports('color', softened) ? softened : accent
 }
 
-/** Seek bar drawn as the track's real waveform, SoundCloud-style, in the app accent. */
-export function WaveformScrubber({ trackKey, value, buffered, height, label, valueText, step = 0.02, disabled, onChange, onCommit, onCancel, color }: WaveformProps) {
+function useWaveAccent(color?: string) {
+  const preferred = useSettings((x) => x.waveColor)
+  const fixed = color || (preferred !== 'accent' ? preferred : null)
+  const [accent, setAccent] = useState(appAccent)
+  useLayoutEffect(() => {
+    if (fixed) return
+    const update = () => setAccent(appAccent())
+    update()
+    const observer = new MutationObserver(update)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'class'] })
+    return () => observer.disconnect()
+  }, [fixed])
+  return fixed || accent
+}
+
+export function WaveformScrubber(props: WaveformProps) {
+  const { trackKey, value, buffered, height, label, valueText, disabled, color, previewText, markers } = props
   const box = useRef<HTMLDivElement>(null)
   const canvas = useRef<HTMLCanvasElement>(null)
   const peaks = useWaveform((w) => (w.key === trackKey ? w.peaks : null))
-  const [width, setWidth] = useState(0)
-  const [drag, setDrag] = useState<number | null>(null)
-  const [hoverBar, setHoverBar] = useState<number | null>(null)
-  const [pointerFocused, setPointerFocused] = useState(false)
-  const shown = clamp(drag ?? value)
-  const waveColor = useSettings((x) => x.waveColor)
-  const accentVersion = useAccentVersion()
+  const [{ width }, setSize] = useState({ width: 0, dpr: 1 })
+  // Some display changes do not emit resize. Recheck on the next player
+  // update as well, without starting an animation loop on a paused track.
+  const dpr = typeof window === 'undefined' ? 1 : window.devicePixelRatio || 1
+  const { preview, pointerFocused, handlers } = useWaveGesture(props)
+  const shown = unit(preview?.dragging ? preview.value : value)
+  const accent = useWaveAccent(color)
 
-  // Clear local drag preview if the underlying track changes mid-scrub
-  useEffect(() => {
-    setDrag(null)
-  }, [trackKey])
-
-  useEffect(() => {
-    const el = box.current
-    if (!el) return
-    const ro = new ResizeObserver(([e]) => setWidth(Math.floor(e.contentRect.width)))
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-
-  const bars = Math.max(1, Math.floor((width + GAP) / (BAR + GAP)))
-  const levels = useMemo(() => resample(peaks, bars), [peaks, bars])
-  const resolvedAccent = useMemo(() => {
-    if (color) return color
-    if (waveColor !== 'accent') return waveColor
-    if (typeof document === 'undefined') return '#ff375f'
-    return (
-      document.documentElement.style.getPropertyValue('--accent').trim() ||
-      getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() ||
-      '#ff375f'
-    )
-  }, [color, waveColor, accentVersion])
-
-  useEffect(() => {
-    const c = canvas.current
-    if (!c || width <= 0) return
-    const dpr = window.devicePixelRatio || 1
-    const targetW = Math.round(width * dpr)
-    const targetH = Math.round(height * dpr)
-    if (c.width !== targetW || c.height !== targetH) {
-      c.width = targetW
-      c.height = targetH
+  useLayoutEffect(() => {
+    const node = box.current
+    if (!node) return
+    const measure = () => {
+      const w = node.clientWidth, scale = window.devicePixelRatio || 1
+      setSize(old => old.width === w && old.dpr === scale ? old : { width: w, dpr: scale })
     }
-    const g = c.getContext('2d')
-    if (!g) return
-    g.setTransform(dpr, 0, 0, dpr, 0, 0)
-    g.clearRect(0, 0, width, height)
-
-    const upperH = Math.round(height * UPPER)
-    const lowerH = height - upperH - 1
-
-    for (let i = 0; i < bars; i++) {
-      const at = (i + 0.5) / bars
-      const lv = levels[i] < 0 ? 0.05 : 0.07 + 0.93 * levels[i]
-      const played = at <= shown
-      const hovered = hoverBar !== null && i <= hoverBar
-      g.fillStyle = played ? resolvedAccent : '#fff'
-      g.globalAlpha = played ? 1 : hovered ? 0.62 : at <= buffered ? 0.4 : 0.2
-      const x = i * (BAR + GAP)
-      const up = Math.max(1, lv * upperH)
-      g.fillRect(x, upperH - up, BAR, up)
-      g.globalAlpha *= 0.42
-      g.fillRect(x, upperH + 1, BAR, Math.max(1, lv * lowerH))
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    // Moving a window to another display can change density without a
+    // CSS resize. Re-arm the query at the new scale on each transition.
+    const density = window.matchMedia('(resolution: ' + dpr + 'dppx)')
+    density.addEventListener('change', measure)
+    window.addEventListener('resize', measure)
+    window.addEventListener('focus', measure)
+    measure()
+    return () => {
+      observer.disconnect()
+      density.removeEventListener('change', measure)
+      window.removeEventListener('resize', measure)
+      window.removeEventListener('focus', measure)
     }
-    g.globalAlpha = 1
-  }, [levels, bars, width, height, shown, buffered, hoverBar, resolvedAccent])
+  }, [dpr])
 
-  const fromEvent = (e: PointerEvent) => {
-    const r = box.current?.getBoundingClientRect()
-    if (!r || r.width <= 0) return shown
-    return clamp((e.clientX - r.left) / r.width)
-  }
+  const bars = barCount(width)
+  const shape = useMemo(() => waveShape(resample(peaks, bars), width, height), [peaks, bars, width, height])
+  const ticks = useMemo(() => markers?.(width) ?? [], [markers, width])
 
-  const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    setPointerFocused(false)
-    if (disabled) return
-    const map: Record<string, number> = { ArrowRight: value + step, ArrowUp: value + step, ArrowLeft: value - step, ArrowDown: value - step, Home: 0, End: 1 }
-    if (!(e.key in map)) return
-    e.preventDefault()
-    e.stopPropagation()
-    onCommit?.(clamp(map[e.key]))
-  }
+  // The head is exact; only redraw the waveform when a bar changes state.
+  const played = Math.round(shown * bars)
+  const loaded = Math.round(unit(buffered) * bars)
+  const hovered = preview ? Math.round(preview.value * bars) : null
+  useLayoutEffect(() => {
+    if (canvas.current && shape) paintWave(canvas.current, shape, accent, played, loaded, hovered)
+  }, [shape, accent, dpr, played, loaded, hovered])
 
+  const bounds = props.segment
+  const tip = preview && previewText ? previewText(preview.value, preview.fine) : ''
+  const point = (preview?.value ?? shown) * 100 + '%'
+  const margin = 'min(50%, calc(11px + ' + (tip.length / 2) + 'ch))'
   return (
     <div
       ref={box}
@@ -135,6 +102,7 @@ export function WaveformScrubber({ trackKey, value, buffered, height, label, val
       style={{ height }}
       data-disabled={disabled || undefined}
       data-pointer-focus={pointerFocused || undefined}
+      data-scrubbing={preview?.dragging || undefined}
       role="slider"
       tabIndex={disabled ? -1 : 0}
       aria-label={label}
@@ -142,41 +110,21 @@ export function WaveformScrubber({ trackKey, value, buffered, height, label, val
       aria-valuemax={100}
       aria-valuenow={Math.round(shown * 100)}
       aria-valuetext={valueText?.(shown)}
+      aria-description="Стрелки — шаг 5 секунд. С Shift — 1 секунда. Page Up и Page Down — 30 секунд. Esc отменяет перетаскивание."
       aria-disabled={disabled || undefined}
-      onBlur={() => setPointerFocused(false)}
-      onPointerDown={(e) => {
-        if (disabled || e.button !== 0) return
-        setPointerFocused(true)
-        e.currentTarget.setPointerCapture(e.pointerId)
-        const v = fromEvent(e)
-        setDrag(v)
-        onChange?.(v)
-      }}
-      onPointerMove={(e) => {
-        const v = fromEvent(e)
-        if (!disabled) {
-          const idx = Math.min(bars - 1, Math.floor(v * bars))
-          setHoverBar((prev) => (prev === idx ? prev : idx))
-        }
-        if (drag === null) return
-        setDrag(v)
-        onChange?.(v)
-      }}
-      onPointerLeave={() => setHoverBar((prev) => (prev === null ? prev : null))}
-      onPointerUp={(e) => {
-        if (drag === null) return
-        const v = fromEvent(e)
-        setDrag(null)
-        onCommit?.(v)
-      }}
-      onPointerCancel={() => {
-        if (drag === null) return
-        setDrag(null)
-        onCancel?.()
-      }}
-      onKeyDown={onKeyDown}
+      {...handlers}
     >
-      <canvas ref={canvas} className={s.canvas} style={{ width, height }} aria-hidden="true" />
+      <canvas ref={canvas} className={s.canvas} style={{ height }} aria-hidden />
+      {previewText && !disabled && (
+        <div className={s.overlay} aria-hidden>
+          {bounds && <span className={s.segment} data-repeat-band=""
+            style={{ left: unit(bounds[0]) * 100 + '%', right: (1 - unit(bounds[1])) * 100 + '%' }} />}
+          {ticks.map(tick => <i key={tick} className={s.mark} style={{ left: tick * 100 + '%' }} />)}
+          <span className={s.head} data-previewing={!!preview || undefined} style={{ left: point }} />
+          {tip && <span className={s.tip} data-seek-preview="" data-fine={preview?.fine || undefined}
+            style={{ left: 'clamp(' + margin + ', ' + point + ', calc(100% - ' + margin + '))' }}>{tip}</span>}
+        </div>
+      )}
     </div>
   )
 }

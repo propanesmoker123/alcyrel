@@ -1,30 +1,151 @@
 .viewer {
-  /* fixed inside the player sheet: it covers the whole window, under the window buttons */
+  /* Positioned alongside the player layout: over its controls, below the
+     desktop window buttons. No live backdrop filter over the hidden lyrics. */
   position: fixed;
   inset: 0;
-  z-index: 10;
+  z-index: 1;
+  background:
+    radial-gradient(ellipse at 10% 12%, color-mix(in oklab, var(--art-c1,#8294bc) 18%, transparent), transparent 67%),
+    radial-gradient(ellipse at 91% 87%, color-mix(in oklab, var(--art-c2,#9690cc) 14%, transparent), transparent 60%),
+    linear-gradient(132deg, #121620, #090a10 77%);
+  color: #f3f5ff;
+  padding: calc(var(--titlebar-h) + 7px) clamp(10px,2.4vw,36px) clamp(12px,2.4vh,24px);
   display: grid;
-  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
   place-items: center;
-  padding: calc(var(--titlebar-h) + 16px) 32px 32px;
-  background: rgba(0, 0, 0, 0.84);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
+  gap: clamp(12px,2.5vh,24px);
+  outline: none;
+  overscroll-behavior: contain;
+  isolation: isolate;
+}
+.viewer button {
+  display: inline-grid;
+  place-items: center;
+  color: inherit;
+  background: #ffffff10;
+  border: none;
+  border-radius: 12px;
+  min-width: 35px;
+  height: 35px;
+  cursor: pointer;
+}
+.viewer button:not(.surface):is(:hover,:focus-visible):not([aria-disabled=true]) {
+  color: white;
+  background: #ffffff21;
+}
+.viewer button[aria-disabled=true] { opacity: .43; cursor: default; }
+.viewer button:focus-visible { outline: 2px solid #d5e5ff; outline-offset: -2px; }
+.viewer > .close {
+  position: absolute;
+  top: calc(var(--titlebar-h) + 9px);
+  right: 15px;
+  width: 38px;
+  height: 38px;
+  color: white;
+  background: #101523c9;
+  box-shadow: inset 0 0 0 1px #ffffff30, 0 3px 12px #0709143d;
+  border-radius: 50%;
+  z-index: 2;
+}
+.viewer > .close:is(:hover,:focus-visible):enabled { background: #333a50; }
+.viewer .surface {
+  contain: layout paint;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  user-select: none;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 15px;
+  background: transparent;
   cursor: zoom-out;
 }
-.viewer img {
-  max-width: 100%;
-  max-height: 100%;
-  object-fit: contain;
-  border-radius: 12px;
-  box-shadow: 0 30px 90px -20px rgba(0, 0, 0, 0.8);
-}
-.close {
+.viewer .surface[data-enlarged] { cursor: grab; }
+.viewer .surface[data-enlarged][data-dragging] { cursor: grabbing; }
+.surface img {
+  pointer-events: none;
+  display: block;
   position: absolute;
-  top: calc(var(--titlebar-h) + 12px);
-  right: 16px;
-  background: rgba(255, 255, 255, 0.14);
+  inset: 50% auto auto 50%;
+  object-fit: contain;
+  max-width: none;
+  max-height: none;
+  user-select: none;
+  transform-origin: center;
+  box-shadow: 0 0 0 1px #ffffff16, 0 16px 70px -32px #000b;
 }
-.close:hover {
-  background: rgba(255, 255, 255, 0.24);
+.failed {
+  display: grid;
+  place-items: center;
+  gap: 14px;
+  padding: 18px;
+  color: #d3dbef;
+  font: 520 16px/1.3 var(--font);
+}
+.rail {
+  display: flex;
+  gap: 20px;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  width: min(100%, max(454px, min(780px,var(--art-fit,550px))));
+}
+.caption { display: grid; min-width: 0; gap: 4px; }
+.caption > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.caption strong {
+  color: #f5f7ff;
+  font: 645 clamp(16px,2.3vh,21px)/1.16 var(--font-display);
+  letter-spacing: -.02em;
+}
+.caption span {
+  color: #c1c9da;
+  font: 495 14px/17px var(--font);
+}
+.tools {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 15px;
+  background: #ffffff0f;
+  box-shadow: inset 0 0 0 1px #ffffff14;
+  padding: 4px;
+}
+.tools button { background: transparent; }
+.tools .zoom {
+  width: 60px;
+  font: 580 14px/17px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.sr { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 465px) {
+  .viewer { gap: 12px; }
+  .viewer > .close { right: 13px; top: calc(var(--titlebar-h) + 12px); }
+  .rail { gap: 10px; }
+  .caption { gap: 2px; }
+  .caption strong { font-size: 15px; }
+  .caption span { font-size: 13px; }
+  .tools { padding: 3px; border-radius: 13px; }
+  .tools button { min-width: 30px; height: 32px; border-radius: 10px; }
+  .tools .zoom { width: 48px; font-size: 13px; }
+}
+@media (max-height: 475px) {
+  .viewer { gap: 8px; padding-bottom: 8px; }
+  .tools button { height: 30px; }
+  .caption { gap: 1px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .viewer { animation: studio .22s ease-out; }
+  :global(html:not([data-low-power])) .surface img[data-ready] { animation: print .28s var(--ease-out); }
+  :global(html:not([data-low-power])) .viewer button { transition: background-color .15s, opacity .15s; }
+  @keyframes studio { from { opacity: .68; } }
+  @keyframes print { from { opacity: .45; } }
+}
+@media (forced-colors: active) {
+  .viewer { background: Canvas; }
+  .tools, .close { border: 1px solid CanvasText; }
+  .viewer button:focus-visible { outline-color: Highlight; }
 }

@@ -40,16 +40,30 @@
   height: 34px;
   padding: 0 16px;
   border-radius: var(--r-pill);
-  background: var(--accent);
-  color: #fff;
+  background: var(--action-bg);
+  color: var(--action-ink);
   font: 600 13px/1 var(--font);
   white-space: nowrap;
   box-shadow: var(--shadow-1);
   transition: filter var(--dur-1) var(--ease-out);
 }
-.update:hover:not(:disabled) {
-  filter: brightness(1.1);
+.update button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  color: inherit;
+  font: inherit;
+  border-radius: var(--r-pill);
 }
+.update button + button {
+  width: 28px;
+  justify-content: center;
+  margin-right: -12px;
+}
+.update button:first-child:hover:not(:disabled) { text-decoration: underline; }
+.update button + button:hover { background: color-mix(in oklab, currentColor 12%, transparent); }
+.update button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px; }
 .chrome {
   position: absolute;
   top: 0;

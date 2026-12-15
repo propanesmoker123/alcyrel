@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest'
+import { HOTKEY_LABELS } from '../lib/hotkeys'
+import { KARAOKE_META, PARTICLE_STYLE_META } from '../lib/settings'
+import { findSettings, TAB_LABELS } from './settingsIndex'
+
+describe('Settings search', () => {
+  it('normalizes mixed case, ё, punctuation and multiple terms', () => {
+    expect(findSettings('  слЕЗЫ, КАРАОКЕ! ')).toEqual([{ tab: 'appearance', title: 'Эффекты по смыслу' }])
+    expect(findSettings('ОБЛЕГЧЕННЫЙ')[0].title).toBe('Облегчённый режим')
+    expect(findSettings('дождь частицы')[0].title).toBe('Вид фоновых частиц')
+  })
+  it('handles empty and unknown terms without offering unrelated actions', () => {
+    for (const text of ['', '  ', '…', 'xyz987', 'звук слёзы']) expect(findSettings(text)).toEqual([])
+  })
+  it('ranks actual names before synonyms and resolves Russian service names', () => {
+    expect(findSettings('цвет')[0].title).toBe('Цвет волны')
+    expect(findSettings('спотифай')[0]).toEqual({ tab: 'accounts', title: 'Spotify' })
+    expect(findSettings('ютуб')[0]).toEqual({ tab: 'accounts', title: 'YouTube' })
+    expect(findSettings('ответы разработчика')[0]).toEqual({ tab: 'about', title: 'Уведомления' })
+    expect(findSettings('кроссфейд')[0]).toEqual({ tab: 'player', title: 'Плавный переход' })
+  })
+  it('includes the current presentation styles and every hotkey', () => {
+    for (const entry of Object.values(KARAOKE_META)) {
+      expect(findSettings(entry.label)).toContainEqual({ tab: 'appearance', title: 'Стиль караоке' })
+    }
+    for (const entry of Object.values(PARTICLE_STYLE_META)) {
+      expect(findSettings(entry.label)).toContainEqual({ tab: 'appearance', title: 'Вид фоновых частиц' })
+    }
+    for (const title of Object.values(HOTKEY_LABELS)) expect(findSettings(title)[0]).toEqual({ tab: 'hotkeys', title })
+  })
+  it('covers every section without duplicate results', () => {
+    for (const [tab, label] of Object.entries(TAB_LABELS)) {
+      const hits = findSettings(label).filter(x => x.tab === tab)
+      expect(hits.length).toBeGreaterThan(0)
+      expect(new Set(hits.map(x => x.title)).size).toBe(hits.length)
+    }
+  })
+})

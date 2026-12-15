@@ -26,10 +26,34 @@ const MAX_REDIRECT_HOPS: usize = 4;
 /// 1 MiB slice per `206 Partial Content` response: avoids YouTube CDN open-range throttling
 /// and keeps IPC/protocol buffers small while Chromium's MultiBufferDataSource streams seamlessly.
 const MAX_SLICE_BYTES: u64 = 1024 * 1024;
+/// Upper bound for an un-ranged `200 OK` fallback response (e.g. direct MP3 tracks from VK/SC CDN).
+const MAX_FULL_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+/// Upper bound for a `206 Partial Content` slice response (`MAX_SLICE_BYTES` plus small margin).
+const MAX_PARTIAL_RESPONSE_BYTES: usize = (MAX_SLICE_BYTES as usize) + 64 * 1024;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StreamKind {
+    GoogleVideo,
+    Cdn(crate::proxy::Origin),
+    #[cfg(test)]
+    TestLoopback,
+}
+
+impl StreamKind {
+    fn allows_hop(self, url: &str) -> bool {
+        match self {
+            Self::GoogleVideo => is_allowed_googlevideo_url(url),
+            Self::Cdn(expected) => is_allowed_cdn_audio_url(url) == Some(expected),
+            #[cfg(test)]
+            Self::TestLoopback => url.starts_with("http://127.0.0.1:"),
+        }
+    }
+}
 
 #[derive(Clone)]
 struct StreamEntry {
     url: String,
+    kind: StreamKind,
     user_agent: String,
     mime_type: String,
     content_length: Option<u64>,
@@ -71,13 +95,20 @@ impl Registry {
 }
 
 pub fn is_allowed_googlevideo_url(raw: &str) -> bool {
+    let authority_has_at = raw
+        .trim()
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
+    if authority_has_at {
+        return false;
+    }
     let Ok(u) = Url::parse(raw) else {
         return false;
     };
     if u.scheme() != "https"
         || u.port().is_some()
         || !u.username().is_empty()
-        || !u.password().is_some_and(|p| p.is_empty()) && u.password().is_some()
+        || u.password().is_some()
     {
         return false;
     }
@@ -122,8 +153,11 @@ pub fn parse_byte_range(raw: &str, total_len: Option<u64>) -> Option<(u64, Optio
     }
     let (start_s, end_s) = rest.split_once('-')?;
     if start_s.is_empty() {
-        // Suffix range `bytes=-N`
-        let suffix: u64 = end_s.parse().ok()?;
+        // Suffix range `bytes=-N` (must be strictly positive ASCII digits)
+        if end_s.is_empty() || !end_s.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let suffix: u64 = end_s.parse().ok().filter(|&n| n > 0)?;
         let total = total_len.filter(|&t| t > 0)?;
         let n = suffix.min(total);
         return Some((total - n, Some(total - 1)));
@@ -167,14 +201,66 @@ fn format_protocol_url(token: &str) -> String {
     }
 }
 
-fn empty_response(status: u16, extra_headers: &[(&str, &str)]) -> tauri::http::Response<Vec<u8>> {
+fn default_app_origin() -> &'static str {
+    #[cfg(windows)]
+    {
+        "http://tauri.localhost"
+    }
+    #[cfg(not(windows))]
+    {
+        "tauri://localhost"
+    }
+}
+
+fn allowed_cors_origin(req_origin: Option<&str>) -> &'static str {
+    match req_origin.map(str::trim) {
+        Some("http://tauri.localhost") => "http://tauri.localhost",
+        Some("https://tauri.localhost") => "https://tauri.localhost",
+        Some("tauri://localhost") => "tauri://localhost",
+        #[cfg(debug_assertions)]
+        Some("http://127.0.0.1:1420") => "http://127.0.0.1:1420",
+        #[cfg(debug_assertions)]
+        Some("http://localhost:1420") => "http://localhost:1420",
+        _ => default_app_origin(),
+    }
+}
+
+fn sanitize_media_content_type(raw: Option<&str>, fallback: &str) -> String {
+    let pick = |candidate: &str| -> Option<String> {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() || trimmed.contains('\r') || trimmed.contains('\n') {
+            return None;
+        }
+        let essence = trimmed
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if essence.starts_with("audio/")
+            || essence.starts_with("video/")
+            || essence == "application/octet-stream"
+        {
+            Some(trimmed.to_owned())
+        } else {
+            None
+        }
+    };
+    raw.and_then(pick)
+        .or_else(|| pick(fallback))
+        .unwrap_or_else(|| "application/octet-stream".to_owned())
+}
+
+fn empty_response(status: u16, cors_origin: &str, extra_headers: &[(&str, &str)]) -> tauri::http::Response<Vec<u8>> {
     let mut builder = tauri::http::Response::builder()
         .status(status)
-        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Allow-Origin", cors_origin)
+        .header("Vary", "Origin")
         .header("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
         .header("Access-Control-Allow-Headers", "Range")
         .header("Accept-Ranges", "bytes")
         .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
         .header("Content-Length", "0");
     for &(k, v) in extra_headers {
         builder = builder.header(k, v);
@@ -272,12 +358,23 @@ impl StreamServer {
         referer_header: Option<&'static str>,
         allow_loopback: bool,
     ) -> Result<String, String> {
-        let allowed = is_allowed_googlevideo_url(upstream_url)
-            || is_allowed_cdn_audio_url(upstream_url).is_some()
-            || (allow_loopback && upstream_url.starts_with("http://127.0.0.1:"));
-        if !allowed {
-            return Err("disallowed upstream media host".into());
-        }
+        let kind = if is_allowed_googlevideo_url(upstream_url) {
+            StreamKind::GoogleVideo
+        } else if let Some(origin) = is_allowed_cdn_audio_url(upstream_url) {
+            StreamKind::Cdn(origin)
+        } else {
+            #[cfg(test)]
+            if allow_loopback && upstream_url.starts_with("http://127.0.0.1:") {
+                StreamKind::TestLoopback
+            } else {
+                return Err("disallowed upstream media host".into());
+            }
+            #[cfg(not(test))]
+            {
+                let _ = allow_loopback;
+                return Err("disallowed upstream media host".into());
+            }
+        };
         let token = random_token()?;
         let clean_mime = mime_type
             .split(';')
@@ -294,6 +391,7 @@ impl StreamServer {
             token.clone(),
             StreamEntry {
                 url: upstream_url.to_owned(),
+                kind,
                 user_agent: user_agent.to_owned(),
                 mime_type: clean_mime,
                 content_length: content_length.filter(|&n| n > 0),
@@ -310,14 +408,16 @@ impl StreamServer {
         method: &str,
         path: &str,
         raw_range: Option<&str>,
+        req_origin: Option<&str>,
         allow_test_loopback: bool,
     ) -> tauri::http::Response<Vec<u8>> {
+        let cors_origin = allowed_cors_origin(req_origin);
         if method.eq_ignore_ascii_case("OPTIONS") {
-            return empty_response(204, &[]);
+            return empty_response(204, cors_origin, &[]);
         }
         let is_head = method.eq_ignore_ascii_case("HEAD");
         if !method.eq_ignore_ascii_case("GET") && !is_head {
-            return empty_response(405, &[]);
+            return empty_response(405, cors_origin, &[]);
         }
 
         let clean_path = path.split('?').next().unwrap_or(path);
@@ -326,7 +426,7 @@ impl StreamServer {
             .or_else(|| clean_path.strip_prefix('/'))
             .unwrap_or("");
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return empty_response(404, &[]);
+            return empty_response(404, cors_origin, &[]);
         }
 
         let entry = {
@@ -334,16 +434,16 @@ impl StreamServer {
             g.get(token)
         };
         let Some(entry) = entry else {
-            return empty_response(404, &[]);
+            return empty_response(404, cors_origin, &[]);
         };
 
         let parsed_range = raw_range.and_then(|r| parse_byte_range(r, entry.content_length));
         if raw_range.is_some() && parsed_range.is_none() {
             if let Some(total) = entry.content_length {
                 let cr = format!("bytes */{total}");
-                return empty_response(416, &[("Content-Range", &cr)]);
+                return empty_response(416, cors_origin, &[("Content-Range", &cr)]);
             }
-            return empty_response(416, &[]);
+            return empty_response(416, cors_origin, &[]);
         }
 
         let (start, end, client_sent_range) = match parsed_range {
@@ -351,7 +451,7 @@ impl StreamServer {
                 if let Some(total) = entry.content_length {
                     if s >= total {
                         let cr = format!("bytes */{total}");
-                        return empty_response(416, &[("Content-Range", &cr)]);
+                        return empty_response(416, cors_origin, &[("Content-Range", &cr)]);
                     }
                     let cap_end = s.saturating_add(MAX_SLICE_BYTES - 1).min(total - 1);
                     let e = end_opt.map_or(cap_end, |req_e| req_e.min(cap_end));
@@ -379,10 +479,10 @@ impl StreamServer {
         };
 
         let Ok(mut current) = Url::parse(&entry.url) else {
-            return empty_response(502, &[]);
+            return empty_response(502, cors_origin, &[]);
         };
         let mut hops = 0usize;
-        let upstream = loop {
+        let mut upstream = loop {
             let mut req = self
                 .client
                 .get(current.clone())
@@ -403,12 +503,12 @@ impl StreamServer {
                         "youtube",
                         &format!("stream upstream network error: {}", e.without_url()),
                     );
-                    return empty_response(502, &[]);
+                    return empty_response(502, cors_origin, &[]);
                 }
             };
             if matches!(resp.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
                 if hops >= MAX_REDIRECT_HOPS {
-                    return empty_response(502, &[]);
+                    return empty_response(502, cors_origin, &[]);
                 }
                 let Some(loc) = resp
                     .headers()
@@ -418,13 +518,11 @@ impl StreamServer {
                     break resp;
                 };
                 let Ok(next) = current.join(loc.trim()) else {
-                    return empty_response(502, &[]);
+                    return empty_response(502, cors_origin, &[]);
                 };
-                let ok_hop = is_allowed_googlevideo_url(next.as_str())
-                    || is_allowed_cdn_audio_url(next.as_str()).is_some()
-                    || (allow_test_loopback && next.as_str().starts_with("http://127.0.0.1:"));
+                let ok_hop = entry.kind.allows_hop(next.as_str()) && (allow_test_loopback || next.scheme() == "https");
                 if !ok_hop {
-                    return empty_response(502, &[]);
+                    return empty_response(502, cors_origin, &[]);
                 }
                 current = next;
                 hops += 1;
@@ -435,23 +533,23 @@ impl StreamServer {
 
         let upstream_status = upstream.status().as_u16();
         if upstream_status == 416 {
-            return empty_response(416, &[]);
+            return empty_response(416, cors_origin, &[]);
         }
         if !matches!(upstream_status, 200 | 206) {
             crate::journal::write(
                 "youtube",
                 &format!("stream upstream HTTP {upstream_status}"),
             );
-            return empty_response(502, &[]);
+            return empty_response(502, cors_origin, &[]);
         }
 
-        let content_type = upstream
-            .headers()
-            .get(reqwest::header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .filter(|s| !s.contains('\r') && !s.contains('\n'))
-            .unwrap_or(&entry.mime_type)
-            .to_owned();
+        let content_type = sanitize_media_content_type(
+            upstream
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            &entry.mime_type,
+        );
 
         let upstream_cr = upstream
             .headers()
@@ -477,12 +575,14 @@ impl StreamServer {
                 .header("Content-Type", &content_type)
                 .header("Accept-Ranges", "bytes")
                 .header("Content-Length", head_len.to_string())
-                .header("Access-Control-Allow-Origin", "*")
+                .header("Access-Control-Allow-Origin", cors_origin)
+                .header("Vary", "Origin")
                 .header(
                     "Access-Control-Expose-Headers",
                     "Content-Length, Content-Range, Accept-Ranges",
                 )
-                .header("Cache-Control", "no-store");
+                .header("Cache-Control", "no-store")
+                .header("X-Content-Type-Options", "nosniff");
             if client_sent_range {
                 if let Some(cr) = upstream_cr.or_else(|| {
                     total_from_cr.map(|tot| format!("bytes {start}-{end}/{tot}"))
@@ -490,18 +590,50 @@ impl StreamServer {
                     b = b.header("Content-Range", cr);
                 }
             }
-            return b.body(Vec::new()).unwrap_or_else(|_| empty_response(500, &[]));
+            return b.body(Vec::new()).unwrap_or_else(|_| empty_response(500, cors_origin, &[]));
         }
 
-        let Ok(bytes) = upstream.bytes().await else {
-            crate::journal::write("youtube", "stream upstream chunk read failed");
-            return empty_response(502, &[]);
+        let max_body_bytes = if upstream_status == 206 {
+            MAX_PARTIAL_RESPONSE_BYTES
+        } else {
+            MAX_FULL_RESPONSE_BYTES
         };
-        let body_vec = bytes.to_vec();
+        if upstream
+            .content_length()
+            .is_some_and(|declared| declared > max_body_bytes as u64)
+        {
+            crate::journal::write("youtube", "stream upstream response exceeded byte limit");
+            return empty_response(502, cors_origin, &[]);
+        }
+        let mut body_vec = Vec::with_capacity(
+            upstream
+                .content_length()
+                .map(|n| (n as usize).min(max_body_bytes))
+                .unwrap_or(0),
+        );
+        loop {
+            match upstream.chunk().await {
+                Ok(Some(chunk)) => {
+                    if body_vec.len().saturating_add(chunk.len()) > max_body_bytes {
+                        crate::journal::write("youtube", "stream upstream body exceeded byte limit");
+                        return empty_response(502, cors_origin, &[]);
+                    }
+                    body_vec.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(_) => {
+                    crate::journal::write("youtube", "stream upstream chunk read failed");
+                    return empty_response(502, cors_origin, &[]);
+                }
+            }
+        }
         let actual_len = body_vec.len();
 
         let cr_out = if upstream_status == 206 {
             upstream_cr.or_else(|| {
+                if actual_len == 0 {
+                    return None;
+                }
                 let actual_end = start.saturating_add(actual_len.saturating_sub(1) as u64);
                 total_from_cr.map(|tot| format!("bytes {start}-{actual_end}/{tot}"))
             })
@@ -516,12 +648,14 @@ impl StreamServer {
             .header("Content-Type", &content_type)
             .header("Accept-Ranges", "bytes")
             .header("Content-Length", actual_len.to_string())
-            .header("Access-Control-Allow-Origin", "*")
+            .header("Access-Control-Allow-Origin", cors_origin)
+            .header("Vary", "Origin")
             .header(
                 "Access-Control-Expose-Headers",
                 "Content-Length, Content-Range, Accept-Ranges",
             )
-            .header("Cache-Control", "no-store");
+            .header("Cache-Control", "no-store")
+            .header("X-Content-Type-Options", "nosniff");
 
         if let Some(cr_val) = cr_out {
             builder = builder.header("Content-Range", cr_val);
@@ -529,14 +663,22 @@ impl StreamServer {
 
         builder
             .body(body_vec)
-            .unwrap_or_else(|_| empty_response(500, &[]))
+            .unwrap_or_else(|_| empty_response(500, cors_origin, &[]))
     }
 }
 
 pub async fn handle_protocol_request(
     app: &AppHandle,
+    webview_label: &str,
     request: tauri::http::Request<Vec<u8>>,
 ) -> tauri::http::Response<Vec<u8>> {
+    let req_origin = request
+        .headers()
+        .get(tauri::http::header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if webview_label != "main" {
+        return empty_response(403, allowed_cors_origin(req_origin), &[]);
+    }
     let st = app.state::<super::YouTubeState>();
     let method = request.method().as_str();
     let path = request.uri().path();
@@ -544,7 +686,9 @@ pub async fn handle_protocol_request(
         .headers()
         .get(tauri::http::header::RANGE)
         .and_then(|v| v.to_str().ok());
-    st.streamer().serve(method, path, range_hdr, false).await
+    st.streamer()
+        .serve(method, path, range_hdr, req_origin, false)
+        .await
 }
 
 #[cfg(test)]
@@ -632,11 +776,13 @@ mod tests {
         let path = Url::parse(&stream_url).unwrap().path().to_owned();
 
         let bad = srv
-            .serve("GET", &format!("/yt/stream/{}", "0".repeat(64)), Some("bytes=0-10"), true)
+            .serve("GET", &format!("/yt/stream/{}", "0".repeat(64)), Some("bytes=0-10"), None, true)
             .await;
         assert_eq!(bad.status().as_u16(), 404);
 
-        let ok = srv.serve("GET", &path, Some("bytes=10-19"), true).await;
+        let ok = srv
+            .serve("GET", &path, Some("bytes=10-19"), Some("http://tauri.localhost"), true)
+            .await;
         assert_eq!(ok.status().as_u16(), 206);
         assert_eq!(
             ok.headers()
@@ -688,15 +834,100 @@ mod tests {
             .register_for_test(&format!("http://{up_addr}/track.mp3"), "UA/1.0", "audio/mpeg", None)
             .unwrap();
         let path = Url::parse(&stream_url).unwrap().path().to_owned();
-        let resp = srv.serve("GET", &path, Some("bytes=0-"), true).await;
+        let resp = srv
+            .serve("GET", &path, Some("bytes=0-"), Some("https://evil.example"), true)
+            .await;
         assert_eq!(resp.status().as_u16(), 200);
         assert_eq!(
             resp.headers()
                 .get("access-control-allow-origin")
                 .and_then(|v| v.to_str().ok()),
-            Some("*")
+            Some(default_app_origin())
+        );
+        assert_eq!(
+            resp.headers()
+                .get("x-content-type-options")
+                .and_then(|v| v.to_str().ok()),
+            Some("nosniff")
         );
         assert!(resp.headers().get("content-range").is_none());
         assert_eq!(resp.body().as_slice(), payload);
+    }
+
+    #[test]
+    fn sanitizes_media_content_types_and_never_serves_html() {
+        assert_eq!(
+            sanitize_media_content_type(Some("audio/mp4; codecs=\"mp4a.40.2\""), "audio/mpeg"),
+            "audio/mp4; codecs=\"mp4a.40.2\""
+        );
+        assert_eq!(
+            sanitize_media_content_type(Some("text/html; charset=utf-8"), "audio/mpeg"),
+            "audio/mpeg"
+        );
+        assert_eq!(
+            sanitize_media_content_type(Some("text/html"), "image/svg+xml"),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn rejects_zero_suffix_ranges_and_userinfo_in_googlevideo_urls() {
+        assert_eq!(parse_byte_range("bytes=-0", Some(100)), None);
+        assert_eq!(parse_byte_range("bytes=-+5", Some(100)), None);
+        assert_eq!(parse_byte_range("bytes=-", Some(100)), None);
+        assert_eq!(parse_byte_range("bytes=-10", Some(100)), Some((90, Some(99))));
+        assert!(!is_allowed_googlevideo_url("https://:@rr1.googlevideo.com/videoplayback"));
+        assert!(!is_allowed_googlevideo_url("https://:secret@rr1.googlevideo.com/videoplayback"));
+        assert!(!is_allowed_googlevideo_url("https://user@rr1.googlevideo.com/videoplayback"));
+        assert!(is_allowed_googlevideo_url("https://rr1.googlevideo.com/videoplayback"));
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_206_upstream_response() {
+        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = up.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s.read(&mut buf).await;
+                let declared = MAX_PARTIAL_RESPONSE_BYTES + 1;
+                let resp = format!(
+                    "HTTP/1.1 206 Partial Content\r\nContent-Type: audio/mpeg\r\nContent-Range: bytes 0-{}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    declared - 1,
+                    declared,
+                    declared
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let srv = StreamServer::new();
+        let stream_url = srv
+            .register_for_test(&format!("http://{up_addr}/huge.mp3"), "UA/1.0", "audio/mpeg", None)
+            .unwrap();
+        let path = Url::parse(&stream_url).unwrap().path().to_owned();
+        let resp = srv
+            .serve("GET", &path, Some("bytes=0-10"), Some("http://tauri.localhost"), true)
+            .await;
+        assert_eq!(resp.status().as_u16(), 502);
+    }
+
+    #[test]
+    fn isolates_stream_redirects_within_their_own_origin_family() {
+        assert!(StreamKind::GoogleVideo.allows_hop("https://rr2.googlevideo.com/videoplayback"));
+        assert!(!StreamKind::GoogleVideo.allows_hop("https://cs9-4v4.vkuseraudio.net/track.mp3"));
+        assert!(!StreamKind::GoogleVideo.allows_hop("https://cf-media.sndcdn.com/track.mp3"));
+
+        assert!(StreamKind::Cdn(crate::proxy::Origin::Vk)
+            .allows_hop("https://cs9-4v4.vkuseraudio.net/track.mp3"));
+        assert!(!StreamKind::Cdn(crate::proxy::Origin::Vk)
+            .allows_hop("https://cf-media.sndcdn.com/track.mp3"));
+        assert!(!StreamKind::Cdn(crate::proxy::Origin::Vk)
+            .allows_hop("https://rr2.googlevideo.com/videoplayback"));
+
+        assert!(StreamKind::Cdn(crate::proxy::Origin::Sc)
+            .allows_hop("https://cf-media.sndcdn.com/track.mp3"));
+        assert!(!StreamKind::Cdn(crate::proxy::Origin::Sc)
+            .allows_hop("https://cs9-4v4.vkuseraudio.net/track.mp3"));
     }
 }

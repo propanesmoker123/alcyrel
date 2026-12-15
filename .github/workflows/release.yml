@@ -14,7 +14,7 @@ on:
           - test-signing
           - release-signing
       publish_release:
-        description: 'Publish artifacts to GitHub Releases'
+        description: 'Publish from an existing version tag (release-signing and updater signature required)'
         type: boolean
         default: false
       release_notes:
@@ -34,24 +34,25 @@ jobs:
   release-windows:
     name: Build, Sign, and Release (Windows x64)
     runs-on: windows-latest
+    environment: release
     defaults:
       run:
         shell: pwsh
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
 
       - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: 'src-tauri -> target'
 
@@ -99,8 +100,13 @@ jobs:
           }
           $signpathEnabled = ($env:HAS_SP_TOKEN -eq 'true') -and ($env:HAS_SP_ORG -eq 'true')
           $updaterEnabled = ($env:HAS_UPDATER_KEY -eq 'true')
-          $ciCanSign = $signpathEnabled -or $updaterEnabled
-          $shouldPublish = (($env:REF_TYPE -eq 'tag') -and $ciCanSign) -or ($env:INPUT_PUBLISH -eq 'true')
+          # A dry-run on a tag is still a dry-run. The updater feed must stay signed.
+          $ciCanSign = $updaterEnabled -and ($signingPolicy -eq 'release-signing')
+          $requested = ($env:EVENT_NAME -eq 'push' -and $env:REF_TYPE -eq 'tag') -or ($env:INPUT_PUBLISH -eq 'true')
+          if ($env:INPUT_PUBLISH -eq 'true' -and ($env:REF_TYPE -ne 'tag' -or -not $ciCanSign)) {
+            throw 'Publication requires an existing version tag, release-signing and the updater signing key.'
+          }
+          $shouldPublish = $requested -and $ciCanSign
 
           "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
@@ -115,8 +121,8 @@ jobs:
           Write-Host "SignPath enabled: $signpathEnabled (policy: $signingPolicy)"
           Write-Host "Tauri updater signing enabled: $updaterEnabled"
           Write-Host "Publish GitHub Release: $shouldPublish"
-          if (($env:REF_TYPE -eq 'tag') -and -not $ciCanSign -and ($env:INPUT_PUBLISH -ne 'true')) {
-            Write-Host 'Skipping GitHub Release upload on tag push because CI signing secrets are not configured (prevents clobbering locally signed releases).'
+          if ($requested -and -not $ciCanSign) {
+            Write-Host 'Local artifacts only: the release signing policy or updater signature is unavailable.'
           }
 
       - name: Run frontend typecheck and unit tests
@@ -126,12 +132,12 @@ jobs:
           npm test -- --maxWorkers=2
 
       - name: Build Alcyrel.exe (without installer bundle yet)
-        run: npx tauri build --no-bundle --ci
+        run: npx tauri build --no-bundle --ci --features native-bridge
 
       - name: Upload unsigned Alcyrel.exe for SignPath
         id: upload-unsigned-app
         if: steps.meta.outputs.signpath_enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-alcyrel-exe-${{ steps.meta.outputs.tag }}
           path: src-tauri/target/release/${{ steps.meta.outputs.product_name }}.exe
@@ -139,7 +145,7 @@ jobs:
 
       - name: Sign Alcyrel.exe via SignPath Foundation
         if: steps.meta.outputs.signpath_enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -194,7 +200,7 @@ jobs:
       - name: Upload unsigned NSIS installer for SignPath
         id: upload-unsigned-installer
         if: steps.meta.outputs.signpath_enabled == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: unsigned-alcyrel-installer-${{ steps.meta.outputs.tag }}
           path: src-tauri/target/release/bundle/nsis/${{ steps.meta.outputs.installer_name }}
@@ -202,7 +208,7 @@ jobs:
 
       - name: Sign NSIS installer via SignPath Foundation
         if: steps.meta.outputs.signpath_enabled == 'true'
-        uses: signpath/github-action-submit-signing-request@v3
+        uses: signpath/github-action-submit-signing-request@a2c5b60d9c75f073142b653c354b632eedce097b # v3
         with:
           api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
           organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
@@ -288,14 +294,14 @@ jobs:
           Get-Content './release-dist/SHA256SUMS.txt'
 
       - name: Upload final release artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: alcyrel-windows-${{ steps.meta.outputs.tag }}
           path: ./release-dist/*
           retention-days: 14
 
       - name: Publish GitHub Release
-        if: steps.meta.outputs.should_publish == 'true'
+        if: steps.meta.outputs.should_publish == 'true' && steps.meta.outputs.updater_signing_enabled == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ steps.meta.outputs.tag }}
@@ -305,14 +311,13 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $false
           $assets = @(Get-ChildItem -Path './release-dist' -File | ForEach-Object { $_.FullName })
-          gh release view $env:TAG *> $null
-          if ($LASTEXITCODE -eq 0) {
-            gh release upload $env:TAG @assets --clobber
+          if (-not (Test-Path -LiteralPath './release-dist/latest.json' -PathType Leaf)) {
+            throw 'No signed updater manifest. Refusing to publish a broken update channel.'
+          }
+          # Do not overwrite published binaries or auto-create tags on the default branch.
+          if ($env:RELEASE_NOTES) {
+            gh release create $env:TAG --verify-tag @assets --title $env:TITLE --notes $env:RELEASE_NOTES
           } else {
-            if ($env:RELEASE_NOTES) {
-              gh release create $env:TAG @assets --title $env:TITLE --notes $env:RELEASE_NOTES
-            } else {
-              gh release create $env:TAG @assets --title $env:TITLE --generate-notes
-            }
+            gh release create $env:TAG --verify-tag @assets --title $env:TITLE --generate-notes
           }
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

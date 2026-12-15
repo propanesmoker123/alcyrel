@@ -75,6 +75,11 @@ describe('remainingSeconds', () => {
   test('is zero without a queue', () => {
     expect(remainingSeconds(null, 0)).toBe(0)
   })
+
+  test('unavailable songs and unknown lengths do not inflate or break the estimate', () => {
+    const q = createQueue([t(1, { duration: 30 }), t(2, { playable: false }), t(3, { duration: NaN }), t(4, { duration: 60 })], 0, false, 'off')
+    expect(remainingSeconds(q, 45)).toBe(60)
+  })
 })
 
 describe('what counts as listened (for «Недавние»)', () => {

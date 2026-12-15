@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { queryClient } from '../app/queryClient'
 import { EV } from '../lib/events'
 import { setScPhase } from '../lib/sessionPhases'
+import { signInNotice as loginError } from '../lib/signInNotice'
 import { invoke, isTauri, listen } from '../lib/tauri'
 import { clearScCache, hydrateScSnapshots, markScSnapshotsStale, readScSessionSnapshot, writeScSessionSnapshot } from '../lib/warmCache'
 import { clearPreload } from '../player/preload'
@@ -39,12 +40,6 @@ const MOCK_USER: ScUser = { id: 7, name: 'listener', avatar: null, permalink: 'h
 type LoginResult = { message: string; cancelled: boolean }
 type ScStatus = { state: ScPhase; user?: ScUser | null; browser?: boolean; browserAvailable?: boolean }
 
-function loginError(e: unknown, fallback: string): string {
-  if (typeof e === 'string' && e.trim()) return e
-  if (e instanceof Error && e.message.trim()) return e.message
-  return fallback
-}
-
 let liveScReadyConfirmed = false
 let statusVersion = 0
 let loginRequest = 0
@@ -75,7 +70,7 @@ export const useScSession = create<ScSessionState>((set, get) => ({
       await invoke('sc_login')
     } catch (e) {
       const msg = loginError(e, 'Не удалось открыть окно входа SoundCloud')
-      if (request === loginRequest) set({ signingIn: false, error: msg })
+      if (request === loginRequest) set({ signingIn: false, loginGuidance: null, error: msg })
     }
   },
   async loginInBrowser() {
@@ -85,7 +80,9 @@ export const useScSession = create<ScSessionState>((set, get) => ({
     set({ browserPending: true, error: null, loginGuidance: null })
     try {
       const status = await invoke<ScStatus>('sc_browser_login')
-      if (request === loginRequest && status.state === 'signed-in' && status.user?.id) applyStatus(status)
+      if (request !== loginRequest) return
+      if (status.state === 'signed-in' && status.user?.id) applyStatus(status)
+      else set({ error: 'SoundCloud не подтвердил вход. Попробуйте ещё раз.' })
     } catch (e) {
       if (request === loginRequest) set({ error: loginError(e, 'Не удалось завершить вход SoundCloud') })
     } finally {
@@ -114,8 +111,9 @@ export const useScSession = create<ScSessionState>((set, get) => ({
   async refresh() {
     if (!isTauri()) return
     try {
+      const revision = statusVersion
       const status = await invoke<ScStatus>('sc_status')
-      applyStatus(status)
+      if (revision === statusVersion) applyStatus(status)
     } catch {
       /* keep current state */
     }
@@ -164,17 +162,18 @@ export function applyStatus(s: ScStatus) {
 }
 
 export function applyLoginFailed(p: LoginResult) {
-  if (useScSession.getState().browserPending) return
+  const current = useScSession.getState()
+  if (current.browserPending || (current.phase === 'signed-in' && !current.signingIn)) return
   loginRequest++
   useScSession.setState({
     signingIn: false,
-    error: p.cancelled ? null : p.message || 'Не получилось войти в SoundCloud',
+    error: p.cancelled ? null : loginError(p.message, 'Не получилось войти в SoundCloud'),
     loginGuidance: null,
   })
 }
 
 export function applyLoginGuidance({ message }: { message: string }) {
-  if (useScSession.getState().signingIn) useScSession.setState({ loginGuidance: message })
+  if (useScSession.getState().signingIn) useScSession.setState({ loginGuidance: loginError(message, 'Завершите вход в открывшемся окне.') })
 }
 
 const GOOGLE_HANDOFF_GUIDANCE = 'Google не поддерживает вход во встроенном окне — завершите вход в открывшемся окне браузера. Alcyrel откроется автоматически.'
@@ -205,7 +204,7 @@ export function applyBrowserHandoff(event: ScBrowserHandoffEvent) {
     useScSession.setState({
       browserPending: false,
       loginGuidance: null,
-      error: event.message?.trim() || 'Не удалось завершить вход SoundCloud',
+      error: loginError(event.message, 'Не удалось завершить вход SoundCloud'),
     })
     return
   }

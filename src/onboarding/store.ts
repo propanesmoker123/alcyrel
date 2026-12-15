@@ -3,6 +3,7 @@ import { queryClient } from '../app/queryClient'
 import { serviceInfo } from '../app/service'
 import { useSession } from '../app/session'
 import { toast } from '../app/toast'
+import { signInNotice } from '../lib/signInNotice'
 import { loadJSON, saveJSON } from '../lib/persist'
 import { invoke, isTauri, listen } from '../lib/tauri'
 import { useScSession } from '../sc/session'
@@ -19,6 +20,36 @@ export interface PlatformPairOutcome {
 
 interface PairBatchPayload {
   results: PlatformPairOutcome[]
+}
+
+interface BridgeStatus {
+  pairing: boolean
+  browserConfirmation?: boolean
+  extensionOnline?: boolean
+  extensionInstalled?: boolean
+  extensionDisabled?: boolean
+  extensionOutdated?: boolean
+}
+
+export function bridgeWaitingText(
+  state: Pick<
+    ExtensionBridgeStore,
+    'browserConfirmation' | 'extensionOnline' | 'extensionInstalled' | 'extensionDisabled' | 'extensionOutdated'
+  >,
+) {
+  if (state.browserConfirmation || state.extensionOnline) {
+    return 'Подтвердите вход в открывшемся окне браузера'
+  }
+  if (state.extensionDisabled) {
+    return 'Chrome отключил «Alcyrel Мост» после обновления — включите его в расширениях браузера'
+  }
+  if (state.extensionOutdated) {
+    return 'Обновите «Alcyrel Мост» до версии 1.2 в расширениях браузера'
+  }
+  if (state.extensionInstalled) {
+    return 'В Chrome нажмите на значок «Alcyrel Мост» — окно откроется сразу'
+  }
+  return 'В Chrome нажмите на значок «Alcyrel Мост» и проверьте подключение'
 }
 
 const ALL_PLATFORMS: readonly ServiceId[] = ['youtube', 'vk', 'spotify', 'sc']
@@ -74,6 +105,11 @@ export interface ExtensionBridgeStore {
   modalOpen: boolean
   dontShowAgain: boolean
   extensionConnected: boolean
+  extensionOnline: boolean
+  extensionInstalled: boolean
+  extensionDisabled: boolean
+  extensionOutdated: boolean
+  browserConfirmation: boolean
   selected: Record<ServiceId, boolean>
   userToggled: Partial<Record<ServiceId, boolean>>
   pairing: boolean
@@ -130,7 +166,14 @@ function isVkQueryKey(queryKey: readonly unknown[]): boolean {
   return !k.startsWith('sc-') && !k.startsWith('sp-') && !k.startsWith('yt-') && k !== 'wallpapers' && k !== 'lyrics'
 }
 
-export function applyPairBatchResults(results: PlatformPairOutcome[]): void {
+// Order UI responses, not authentication: platform sessions still come only from the native bridge.
+let pairingRevision = 0
+
+export function applyPairBatchResults(raw: PlatformPairOutcome[]): void {
+  pairingRevision++
+  const results = raw.map(item => item.status === 'error'
+    ? { ...item, error: signInNotice(item.error, 'Не удалось подключить площадку. Повторите вход.') }
+    : item)
   const map: Partial<Record<ServiceId, PlatformPairOutcome>> = {}
   const connected: ServiceId[] = []
   for (const item of results) {
@@ -150,6 +193,7 @@ export function applyPairBatchResults(results: PlatformPairOutcome[]): void {
     return {
       outcomes: map,
       pairing: false,
+      browserConfirmation: false,
       error: nextError,
       selected: nextSelected,
       ...(connected.length > 0 ? { extensionConnected: true, modalOpen: false } : {}),
@@ -194,6 +238,11 @@ export const useExtensionBridge = create<ExtensionBridgeStore>((set, get) => ({
   modalOpen: false,
   dontShowAgain: initialPersisted.dontShowAgain,
   extensionConnected: initialPersisted.extensionConnected,
+  extensionOnline: false,
+  extensionInstalled: false,
+  extensionDisabled: false,
+  extensionOutdated: false,
+  browserConfirmation: false,
   selected: defaultSelectedPlatforms(),
   userToggled: {},
   pairing: false,
@@ -237,10 +286,10 @@ export const useExtensionBridge = create<ExtensionBridgeStore>((set, get) => ({
       try {
         const opener = await import('@tauri-apps/plugin-opener')
         await opener.openUrl(CHROME_WEB_STORE_URL)
-        return
       } catch {
-        /* fallback */
+        set({ error: 'Не удалось открыть страницу расширения в браузере' })
       }
+      return
     }
     if (typeof window !== 'undefined') {
       window.open(CHROME_WEB_STORE_URL, '_blank', 'noopener,noreferrer')
@@ -248,6 +297,7 @@ export const useExtensionBridge = create<ExtensionBridgeStore>((set, get) => ({
   },
 
   async startPairing(platformsOverride) {
+    if (get().pairing) return
     const chosen = platformsOverride
       ? ALL_PLATFORMS.filter((id) => platformsOverride.includes(id))
       : ALL_PLATFORMS.filter((k) => get().selected[k])
@@ -261,15 +311,29 @@ export const useExtensionBridge = create<ExtensionBridgeStore>((set, get) => ({
       set({ error: 'Доступно в настольном приложении Alcyrel' })
       return
     }
+    const revision = ++pairingRevision
     try {
-      set({ pairing: true })
-      await invoke('extension_bridge_pair_start', {
+      set({ pairing: true, browserConfirmation: false })
+      const status = await invoke<BridgeStatus>('extension_bridge_pair_start', {
         platforms: chosen,
         alreadyConnected,
       })
+      if (revision !== pairingRevision || !get().pairing) return
+      if (status?.pairing === false) {
+        set({ pairing: false, browserConfirmation: false, error: 'Ожидание завершено. Начните вход ещё раз.' })
+      } else if (status) {
+        set({
+          browserConfirmation: !!status.browserConfirmation,
+          extensionOnline: !!status.extensionOnline,
+          extensionInstalled: !!status.extensionInstalled,
+          extensionDisabled: !!status.extensionDisabled,
+          extensionOutdated: !!status.extensionOutdated,
+        })
+      }
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e)
-      set({ pairing: false, error: msg || 'Не удалось начать подключение' })
+      if (revision !== pairingRevision) return
+      set({ pairing: false, browserConfirmation: false,
+        error: signInNotice(e, 'Не удалось начать подключение. Попробуйте ещё раз.') })
     }
   },
 
@@ -287,22 +351,27 @@ export const useExtensionBridge = create<ExtensionBridgeStore>((set, get) => ({
   },
 
   async cancelPairing() {
-    if (isTauri()) {
-      await invoke('extension_bridge_pair_cancel').catch(() => {})
+    if (!get().pairing) return
+    const revision = ++pairingRevision
+    try {
+      if (isTauri()) await invoke('extension_bridge_pair_cancel')
+      if (revision === pairingRevision) set({ pairing: false, browserConfirmation: false, error: null })
+    } catch {
+      if (revision === pairingRevision) set({ error: 'Не удалось отменить вход. Попробуйте ещё раз.' })
     }
-    set({ pairing: false })
   },
 
   async openPlatformSite(id) {
     const url = SITE_URLS[id]
+    if (!url) return
     if (isTauri()) {
       try {
         const opener = await import('@tauri-apps/plugin-opener')
         await opener.openUrl(url)
-        return
       } catch {
-        /* fallback */
+        set({ error: 'Не удалось открыть сайт в браузере' })
       }
+      return
     }
     if (typeof window !== 'undefined') {
       window.open(url, '_blank', 'noopener,noreferrer')
@@ -351,17 +420,35 @@ export async function initExtensionBridge(): Promise<void> {
   const extensionConnected = Boolean(saved?.extensionConnected || local.extensionConnected)
 
   if (isTauri()) {
-    await listen<{ pairing?: boolean }>('extension:pair-state', (ev) => {
-      useExtensionBridge.setState({ pairing: Boolean(ev.payload?.pairing) })
+    await listen<{ pairing?: boolean; extensionOnline?: boolean }>('extension:pair-state', (ev) => {
+      if (ev.payload?.pairing === false) pairingRevision++
+      useExtensionBridge.setState((st) => ({
+        pairing: ev.payload?.pairing ?? st.pairing,
+        ...(ev.payload?.pairing === false && { browserConfirmation: false }),
+        extensionOnline:
+          typeof ev.payload?.extensionOnline === 'boolean' ? ev.payload.extensionOnline : st.extensionOnline,
+        ...(ev.payload?.extensionOnline === true
+          ? { extensionInstalled: true, extensionDisabled: false, extensionOutdated: false }
+          : {}),
+      }))
     }).catch(() => {})
 
     await listen<PairBatchPayload>('extension:pair-result', (ev) => {
       applyPairBatchResults(ev.payload?.results ?? [])
     }).catch(() => {})
 
-    void invoke<{ pairing: boolean; dir: string }>('extension_bridge_status')
+    const initialRevision = pairingRevision
+    void invoke<BridgeStatus>('extension_bridge_status')
       .then((st) => {
-        useExtensionBridge.setState({ pairing: st.pairing })
+        if (initialRevision !== pairingRevision) return
+        useExtensionBridge.setState((cur) => ({
+          pairing: st.pairing || cur.pairing,
+          browserConfirmation: cur.browserConfirmation || Boolean(st.browserConfirmation),
+          extensionOnline: cur.extensionOnline || Boolean(st.extensionOnline),
+          extensionInstalled: cur.extensionInstalled || Boolean(st.extensionInstalled),
+          extensionDisabled: Boolean(st.extensionDisabled) && !cur.extensionOnline,
+          extensionOutdated: Boolean(st.extensionOutdated) && !cur.extensionOnline,
+        }))
       })
       .catch(() => {})
   }

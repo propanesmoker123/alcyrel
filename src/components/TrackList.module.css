@@ -1,3 +1,13 @@
+.tableWrap { container: tracks / inline-size; }
+/* Keep service-specific notes (e.g. repost attribution) visible. */
+@container tracks (max-width: 664px) {
+  .tableWrap[data-album] .row,
+  .tableWrap[data-album] .head {
+    --cols: 24px minmax(0, 1fr) 62px 52px 30px;
+  }
+  .tableWrap[data-album] .album,
+  .tableWrap[data-album] .head > span:nth-child(3) { display: none; }
+}
 .list {
   position: relative;
   width: 100%;
@@ -7,9 +17,9 @@
   grid-template-columns: var(--cols);
   align-items: center;
   gap: 12px;
-  height: 30px;
+  height: 34px;
   padding: 0 10px;
-  font: 500 12px/16px var(--font);
+  font: var(--t-meta);
   color: var(--label-3);
   box-shadow: 0 0.5px 0 var(--separator-soft);
   margin-bottom: 4px;
@@ -39,7 +49,7 @@
   right: 10px;
   bottom: 0;
   height: 0.5px;
-  background: var(--separator-soft);
+  background: rgba(255,255,255,.055);
 }
 .row:hover,
 .row:focus-visible {
@@ -50,7 +60,7 @@
   opacity: 0;
 }
 .row:focus-visible {
-  box-shadow: inset 0 0 0 2px color-mix(in oklab, var(--accent) 55%, transparent);
+  box-shadow: inset 0 0 0 2px var(--accent-text);
 }
 .row[data-disabled] {
   opacity: 0.38;
@@ -65,7 +75,7 @@
   height: 28px;
   display: grid;
   place-items: center;
-  font: 500 13px/1 var(--font);
+  font: var(--t-meta);
   color: var(--label-3);
   font-variant-numeric: tabular-nums;
 }
@@ -77,11 +87,11 @@
   color: var(--label);
   opacity: 0;
 }
-.row:hover .playHover {
+.row:is(:hover, :focus-within) .playHover {
   opacity: 1;
 }
-.row:hover .indexNum,
-.row:hover .indexEq {
+.row:is(:hover, :focus-within) .indexNum,
+.row:is(:hover, :focus-within) .indexEq {
   opacity: 0;
 }
 .main {
@@ -97,10 +107,12 @@
   display: flex;
   align-items: center;
   gap: 6px;
-  font: 500 14px/18px var(--font);
+  font: var(--t-track);
+  letter-spacing: -.012em;
 }
 .artists {
-  font: 400 13px/17px var(--font);
+  font: var(--t-artist);
+  margin-top: 1px;
   color: var(--label-2);
 }
 .artists button:hover {
@@ -113,14 +125,14 @@
   min-width: 0;
 }
 .album {
-  font: 400 13px/17px var(--font);
+  font: var(--t-artist);
   color: var(--label-2);
 }
 .album button:hover {
   color: var(--label);
 }
 .duration {
-  font: 400 13px/1 var(--font);
+  font: var(--t-artist);
   color: var(--label-2);
   font-variant-numeric: tabular-nums;
   text-align: right;
@@ -156,7 +168,8 @@
   display: grid;
   grid-auto-flow: column;
   grid-template-rows: repeat(3, 60px);
-  grid-auto-columns: minmax(280px, 30%);
+  --columns: 3;
+  grid-auto-columns: calc((100% - 20px * (var(--columns) - 1)) / var(--columns));
   column-gap: 20px;
   overflow-x: auto;
   scroll-snap-type: x mandatory;
@@ -185,7 +198,7 @@
   height: 0.5px;
   background: var(--separator-soft);
 }
-.cell:hover {
+.cell:is(:hover, :focus-within) {
   background: var(--fill-4);
 }
 .cell[data-disabled] {
@@ -199,9 +212,25 @@
   background: rgba(0, 0, 0, 0.42);
   color: #fff;
 }
-.cell:hover .cellArt .playHover {
+.cell:is(:hover, :focus-within) .hoverOnly,
+.cell:is(:hover, :focus-within) .cellArt .playHover {
   opacity: 1;
 }
 .cell[data-current] .title {
   color: var(--accent-text);
 }
+
+@container strip (width < 810px) { .gridScroller { --columns: 2; } }
+@container strip (width < 510px) { .gridScroller { --columns: 1; } }
+@container strip (width >= 1150px) { .gridScroller { --columns: 4; } }
+@container strip (width >= 1500px) { .gridScroller { --columns: 5; } }
+@container strip (width >= 1850px) { .gridScroller { --columns: 6; } }
+.row[data-current], .cell[data-current] {
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.row[data-current]:hover, .cell[data-current]:hover { background: var(--accent-soft); }
+.row, .cell { transition: background-color var(--dur-1) var(--ease-out); }
+.playHover:focus-visible { outline-offset: -2px; border-radius: 7px; }
+.cell .artists { margin-top: 2px; }
+.head { color: var(--label-2); }
+.row .duration { font-size: 12.5px; }

@@ -17,18 +17,24 @@ import { engine } from './engine'
 import { dedupeAppend, heardBetween, heardEnough, needsFreshUrl, prevAction } from './logic'
 import { clearPreload, clearPreloadExcept, syncNextPreload, takePreloadedSource } from './preload'
 import * as Q from './queue'
+import { isValidSavedTrack, packTracks, restoreQueue, type SavedTracks } from './savedQueue'
+import { recordListening } from './stats'
 import { beginWaveform, captureSource } from './waveform'
 
 export interface QueueSource {
   kind: 'list' | 'mix'
   label?: string
+  localPlaylistId?: string
   service?: ServiceId
   seed?: string
   contextUri?: string
+  /** Only the SoundCloud home selection, never an ordinary playlist with the same title. */
+  featureId?: string
 }
 
-interface SavedSession {
-  tracks: Track[]
+interface SavedSession extends SavedTracks {
+  order?: number[]
+  lastVolume?: number
   pos: number
   position: number
   volume: number
@@ -242,6 +248,32 @@ interface TrackLoad {
 let activeLoad: TrackLoad | null = null
 let queueSession = 0
 let selectionToken = 0
+
+export interface ScFeature {
+  id: string
+  label: string
+  tracks(): Promise<Track[]>
+}
+
+/** Use the same last-selection-wins guard as VK, but keep SC's finite list out of mix refill. */
+export async function playScFeature(feature: ScFeature) {
+  const token = ++selectionToken
+  try {
+    const tracks = await feature.tracks()
+    if (token !== selectionToken) return
+    if (!tracks.length) {
+      toast('В подборке пока нет треков', 'info')
+      return
+    }
+    usePlayer.getState().playList(tracks, 0, {
+      shuffle: false,
+      source: { kind: 'list', service: 'sc', label: feature.label, featureId: feature.id },
+    })
+  } catch (e) {
+    if (token === selectionToken) toast(describeScError(e), 'error')
+  }
+}
+
 let extendInFlight: { session: number; promise: Promise<void> } | null = null
 let pendingAdvance: { session: number; manual: boolean; autoplay: boolean } | null = null
 let currentFullyLoaded = false
@@ -253,6 +285,7 @@ function stopStreamWatch() {
 }
 let consecutiveFailures = 0
 let volumeModified = false
+let lastVolume = 0.8
 /** How much of the current load was really heard: it reaches «Недавние» only past half. */
 let heard = { key: '', seconds: 0, last: 0, recorded: false }
 const sessionSaver = debouncedSaver('session', 1200)
@@ -279,7 +312,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
   const replaceTrack = (track: Track) => {
     const q = get().queue
     if (!q) return
-    const items = q.items.map((t) => (t.key === track.key ? track : t))
+    // Refresh only this occurrence. Two copies can carry different playlist IDs.
+    const items = q.items.slice()
+    items[q.order[q.pos]] = track
     const cur = get().current
     set({ queue: { ...q, items }, current: cur && cur.key === track.key ? track : cur })
   }
@@ -290,7 +325,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
   const extendMixIfNeeded = (): Promise<void> => {
     const { source, queue } = get()
-    if (source?.kind !== 'mix' || !queue || Q.upcoming(queue).filter(isPlayable).length > 3) return Promise.resolve()
+    if (source?.kind !== 'mix' || !queue || Q.hasUpcoming(queue, isPlayable, 4)) return Promise.resolve()
     if (source.service === 'spotify' && !source.seed) return Promise.resolve()
     if (extendInFlight && extendInFlight.session === queueSession) return extendInFlight.promise
     const session = queueSession
@@ -624,11 +659,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
         void extendMixIfNeeded()
       } else if (engineLoad()) {
         setPlayback(false)
+        heard = { key: heard.key, seconds: 0, last: 0, recorded: false }
         engine.seek(0)
       }
       return
     }
     if (n === q) {
+      heard = { key: heard.key, seconds: 0, last: 0, recorded: false }
       engine.seek(0)
       setPlayback(autoplay)
       return
@@ -665,14 +702,17 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }
     const cur = st.current
     if (!cur || cur.key !== heard.key) return
+    const elapsed = engine.playing ? heardBetween(heard.last, position) : 0
     if (engine.playing) {
-      heard.seconds += heardBetween(heard.last, position)
+      heard.seconds += elapsed
       if (load.retried && !engine.waiting && (heard.seconds > 2 || Math.abs(position - load.startAt) > 2)) {
         load.retried = false
       }
     }
     heard.last = position
-    if (!heard.recorded && heardEnough(heard.seconds, duration)) {
+    const counted = !heard.recorded && heardEnough(heard.seconds, duration)
+    recordListening(serviceOf(cur), elapsed, counted, undefined, cur)
+    if (counted) {
       heard.recorded = true
       addToHistory(cur)
     }
@@ -691,24 +731,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (rem > 0.15 && rem <= crossfade) {
         const nextTrack = nextPreloadTarget(get().queue)
         if (nextTrack && serviceOf(nextTrack) !== 'spotify' && serviceOf(nextTrack) !== 'youtube') {
-          // Keep current track on screen during the initial pre-fade tail; switch UI only in the final ~1.2s
-          const handoffSec = Math.min(1.5, Math.max(0.9, crossfade * 0.4))
-          if (rem > handoffSec) {
-            const t = Math.min(1, Math.max(0, (crossfade - rem) / Math.max(0.1, crossfade - handoffSec)))
-            const smooth = t * t * (3 - 2 * t)
-            engine.setPreFade?.(1 - smooth * 0.42)
-          } else {
-            const overlapSec = Math.min(2.4, Math.max(1.2, crossfade * 0.6))
-            advance(false, true, Math.min(overlapSec, Math.max(0.4, rem)))
-          }
-        } else {
-          engine.setPreFade?.(1)
+          advance(false, true, rem)
         }
-      } else {
-        engine.setPreFade?.(1)
       }
-    } else {
-      engine.setPreFade?.(1)
     }
   })
   engine.on('state', () => {
@@ -890,7 +915,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const playing = waitingNext && !engine.playing
         ? waitingNext.autoplay
         : isPlaying || Boolean(load?.autoplay && (!load.attached || engine.waiting))
-      if (allow(playing ? 'pause' : 'resume')) setPlayback(!playing)
+      if (allow(playing ? 'pause' : 'resume')) {
+        selectionToken++
+        setPlayback(!playing)
+      }
     },
 
     play() {
@@ -900,11 +928,15 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     pause() {
       if (remote) return remote.pause()
-      if (allow('pause')) setPlayback(false)
+      if (allow('pause')) {
+        selectionToken++
+        setPlayback(false)
+      }
     },
 
     next(manual = true, autoplay = true) {
       if (remote) return remote.next()
+      if (manual) selectionToken++
       advance(manual, autoplay)
     },
 
@@ -939,7 +971,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const load = currentLoad()
       if (load && !load.attached) load.startAt = sec
       set({ position: sec })
-      if (load?.attached) engine.seek(sec)
+      if (load?.attached) {
+        heard.last = sec
+        engine.seek(sec)
+      }
     },
 
     seekBy(delta) {
@@ -956,7 +991,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
         return remote.setVolume(volume)
       }
       volumeModified = true
-      set({ volume, muted: volume === 0 ? get().muted : false })
+      if (volume > 0) lastVolume = volume
+      set({ volume, muted: volume === 0 })
       engine.setVolume(volume, get().muted)
     },
 
@@ -966,6 +1002,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     toggleMute() {
       if (remote) return
+      if (get().volume === 0) return get().setVolume(lastVolume)
       volumeModified = true
       const muted = !get().muted
       set({ muted })
@@ -1045,7 +1082,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     jumpTo(orderPos) {
       if (remote) return
       const q = get().queue
-      if (!q || orderPos < 0 || orderPos >= q.order.length || !allow('pick')) return
+      if (!q || !Number.isInteger(orderPos) || !q.items[q.order[orderPos]]?.playable || !allow('pick')) return
       selectionToken++
       pendingAdvance = null
       set({ queue: { ...q, pos: orderPos } })
@@ -1071,15 +1108,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 })
 
-function snapshot(): SavedSession | null {
+function snapshot(): SavedSession {
   const s = usePlayer.getState()
   const q = s.queue
-  if (!q || !s.current) return null
-  const from = Math.max(0, q.pos - 50)
-  const ordered = q.order.slice(from, q.pos + 300).map((i) => q.items[i])
   return {
-    tracks: ordered,
-    pos: q.pos - from,
+    ...(q ? packTracks(q.items) : { tracks: [] }),
+    order: q?.order,
+    pos: q?.pos ?? 0,
+    lastVolume,
     position: s.position,
     volume: s.volume,
     muted: s.muted,
@@ -1088,9 +1124,6 @@ function snapshot(): SavedSession | null {
     source: s.source,
   }
 }
-
-const isValidSavedTrack = (t: unknown): t is Track =>
-  Boolean(t && typeof t === 'object' && typeof (t as Track).key === 'string' && typeof (t as Track).id === 'number')
 
 /** Restores the last session (paused) and starts persisting changes. Call once. */
 export async function initPlayer() {
@@ -1107,29 +1140,27 @@ export async function initPlayer() {
   const restoredVolume = Number.isFinite(saved?.volume) ? Math.min(1, Math.max(0, saved!.volume)) : undefined
   const restoredMuted = typeof saved?.muted === 'boolean' ? saved.muted : undefined
   if (!volumeModified && !remote && (restoredVolume !== undefined || restoredMuted !== undefined)) {
+    lastVolume = restoredVolume || (saved?.lastVolume && saved.lastVolume > 0 && saved.lastVolume <= 1 ? saved.lastVolume : 0.8)
     usePlayer.setState({
       ...(restoredVolume !== undefined ? { volume: restoredVolume } : {}),
-      ...(restoredMuted !== undefined ? { muted: restoredMuted } : {}),
+      muted: restoredVolume === 0 || restoredMuted === true,
     })
   }
   const st = usePlayer.getState()
-  const validTracks = Array.isArray(saved?.tracks) ? saved.tracks.filter(isValidSavedTrack) : []
+  const queue = saved && !st.queue && !st.current && !remote ? restoreQueue(saved) : null
   // The app can already accept playback commands while the persisted state is being read.
-  if (!st.queue && !st.current && !remote && validTracks.length && saved) {
-    const repeat = saved.repeat === 'one' || saved.repeat === 'all' ? saved.repeat : 'off'
-    const index = Number.isFinite(saved.pos) ? Math.trunc(saved.pos) : 0
-    const queue = Q.createQueue(validTracks, index, false, repeat)
+  if (queue && saved) {
     const track = Q.current(queue)
     const source: QueueSource | null = saved.source?.kind === 'mix' && saved.source.service === 'spotify' && !saved.source.seed
       ? { ...saved.source, kind: 'list', label: 'Spotify' }
       : saved.source
     usePlayer.setState({
-      queue: { ...queue, shuffle: saved.shuffle === true },
+      queue,
       current: track,
       position: Number.isFinite(saved.position) ? Math.max(0, saved.position) : 0,
       duration: track?.duration ?? 0,
-      shuffle: saved.shuffle === true,
-      repeat,
+      shuffle: queue.shuffle,
+      repeat: queue.repeat,
       source,
     })
   }
@@ -1141,12 +1172,13 @@ export async function initPlayer() {
     // what another device plays is never saved as this device's session
     if (remote) return
     const now = Date.now()
-    const important = s.current?.key !== lastKey || s.isPlaying !== prev.isPlaying || s.queue !== prev.queue || s.volume !== prev.volume || s.muted !== prev.muted || s.repeat !== prev.repeat
+    const important = (s.current?.key ?? '') !== lastKey || s.isPlaying !== prev.isPlaying || s.queue !== prev.queue ||
+      s.volume !== prev.volume || s.muted !== prev.muted || s.repeat !== prev.repeat ||
+      (!s.isPlaying && s.position !== prev.position)
     if (important || now - lastSave > 15000) {
       lastKey = s.current?.key ?? ''
       lastSave = now
-      const snap = snapshot()
-      if (snap || prev.current) sessionSaver.save(snap)
+      sessionSaver.save(snapshot())
     }
   })
   window.addEventListener('beforeunload', () => {

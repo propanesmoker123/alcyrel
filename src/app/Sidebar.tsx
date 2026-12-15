@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
-import { Bell, Bug, Clock3, Compass, Disc3, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users } from 'lucide-react'
+import { ArrowUpRight, ChartNoAxesColumn, Globe } from 'lucide-react'
+import { Bell, MessageSquareText, Clock3, Compass, Disc3, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users, X } from 'lucide-react'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Artwork } from '../components/Artwork'
 import { IconButton } from '../components/controls'
@@ -24,29 +25,30 @@ import { useSheet } from './sheetStore'
 import { myPlaylistsKey, playlistMenuItems } from './trackActions'
 import { showMenu } from './menu'
 import { useUpdates } from '../lib/updates'
-import { unreadNotificationCount, useNotifications } from '../lib/notifications'
+import { dismissUpdateBanner, unreadNotificationCount, useNotifications } from '../lib/notifications'
 import { Spinner } from '../components/controls'
 
 const ic = { size: 18, strokeWidth: 2 } as const
 
-function NavItem({ route, icon, label }: { route: Route; icon: ReactNode; label: string }) {
+function NavItem({ route, icon, label, compact }: { route: Route; icon: ReactNode; label: string; compact?: boolean }) {
   const active = useRouter((r) => r.route.name === route.name)
   const push = useRouter.getState().push
   return (
-    <button type="button" className={s.item} aria-current={active ? 'page' : undefined} onClick={() => push(route)}>
+    <button type="button" className={s.item} aria-current={active ? 'page' : undefined} onClick={() => push(route)}
+      aria-label={compact ? label : undefined} title={compact ? label : undefined}>
       <span className={s.itemIcon}>{icon}</span>
-      <span className={`${s.itemLabel} truncate`}>{label}</span>
+      {!compact && <span className={`${s.itemLabel} truncate`}>{label}</span>}
     </button>
   )
 }
 
-/** The search of the selected service: VK's `search`, SoundCloud's `sc-search`, Spotify's `spotify-search`, or YouTube's `yt-search`. */
+/** Service search on the rail, unified search in Alcyrel. */
 function SearchField() {
   const route = useRouter((r) => r.route)
   const mine = routeSection(route) === 'mine'
   const { push, replace } = useRouter.getState()
   const service = useService((x) => x.current)
-  const page =
+  const page = mine ? 'all-search' :
     service === 'youtube'
       ? 'yt-search'
       : service === 'spotify'
@@ -56,7 +58,7 @@ function SearchField() {
           : 'search'
   const here = route.name === page
   const rawRouteQ =
-    route.name === 'search' || route.name === 'sc-search' || route.name === 'spotify-search' || route.name === 'yt-search'
+    route.name === 'all-search' || route.name === 'search' || route.name === 'sc-search' || route.name === 'spotify-search' || route.name === 'yt-search'
       ? (route.q ?? '')
       : ''
   const [value, setValue] = useState(rawRouteQ.startsWith('genre:') ? '' : rawRouteQ)
@@ -74,35 +76,66 @@ function SearchField() {
   }
 
   return (
-    <div className={s.search}>
-      <Search size={15} strokeWidth={2.2} />
-      <input
-        ref={ref}
-        id="global-search"
-        className={s.searchInput}
-        placeholder={
-          mine
-            ? 'Поиск музыки'
-            : service === 'youtube'
-              ? 'Поиск в YouTube'
-              : service === 'spotify'
-                ? 'Поиск в Spotify'
-                : service === 'sc'
-                  ? 'Поиск в SoundCloud'
-                  : 'Поиск в VK'
-        }
-        value={value}
-        spellCheck={false}
-        onFocus={() => !here && push({ name: page, q: value })}
-        onChange={(e) => update(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            if (here && (value || rawRouteQ)) replace({ name: page, q: '' })
-            setValue('')
-            ref.current?.blur()
+    <div className={s.searchArea} data-unified={mine || undefined}>
+      <div className={s.search}>
+        <Search size={15} strokeWidth={2.2} />
+        <input
+          ref={ref}
+          id="global-search"
+          aria-label={mine ? 'Поиск на всех площадках' : `Поиск: ${serviceInfo(service).name}`}
+          aria-keyshortcuts="Control+f"
+          className={s.searchInput}
+          placeholder={
+            mine
+              ? 'Трек или исполнитель'
+              : service === 'youtube'
+                ? 'Поиск в YouTube'
+                : service === 'spotify'
+                  ? 'Поиск в Spotify'
+                  : service === 'sc'
+                    ? 'Поиск в SoundCloud'
+                    : 'Поиск в VK'
           }
-        }}
-      />
+          value={value}
+          spellCheck={false}
+          onFocus={() => !here && push({ name: page, q: value })}
+          onChange={(e) => update(e.target.value)}
+          onKeyDown={(e) => {
+            if (mine && here && !e.nativeEvent.isComposing && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+              const target = (e.key === 'Enter' ? document.querySelector<HTMLElement>('#unified-search [role="row"][tabindex]:not([data-disabled])') : null)
+                ?? document.querySelector<HTMLElement>('#unified-search [data-search-entry]')
+              if (target) { e.preventDefault(); target.focus() }
+            }
+            if (e.key === 'Escape') {
+              if (here && (value || rawRouteQ)) replace({ name: page, q: '' })
+              setValue('')
+              ref.current?.blur()
+            }
+          }}
+        />
+        {value && (
+          <button
+            type="button"
+            className={s.clearSearch}
+            aria-label="Очистить поиск"
+            onClick={() => {
+              update('')
+              ref.current?.focus()
+            }}
+          >
+            <X size={14} />
+          </button>
+        )}
+      </div>
+      <button type="button" className={s.allSearch} aria-current={mine && here ? 'page' : undefined} aria-label="Искать на всех площадках" title="Искать на всех площадках"
+        onClick={() => {
+          if (!mine || !here) push({ name: 'all-search', q: value })
+          requestAnimationFrame(() => ref.current?.focus())
+        }}>
+        <Globe size={17} strokeWidth={1.75} aria-hidden />
+        <span>Все площадки</span>
+        <ArrowUpRight size={15} aria-hidden />
+      </button>
     </div>
   )
 }
@@ -205,18 +238,17 @@ function VkNav() {
 }
 
 function ScNav() {
-  const browser = useScSession((x) => x.browser)
   return (
     <>
-      <div className={s.group}>
-        <NavItem route={{ name: 'sc-home' }} icon={<Home {...ic} />} label={browser ? 'Недавнее' : 'Для вас'} />
-        <NavItem route={{ name: 'sc-stream' }} icon={<Rss {...ic} />} label="Лента" />
+      <div className={`${s.group} ${s.scShortcuts}`}>
+        <NavItem route={{ name: 'sc-home' }} icon={<Home {...ic} />} label="Для вас" />
+        <NavItem route={{ name: 'sc-stream' }} icon={<Rss {...ic} />} label="Лента" compact />
+        <NavItem route={{ name: 'sc-following' }} icon={<Users {...ic} />} label="Подписки" compact />
       </div>
       <div className={s.group}>
         <div className={s.groupHead}>Медиатека</div>
         <NavItem route={{ name: 'sc-likes' }} icon={<Heart {...ic} />} label="Лайки" />
         <NavItem route={{ name: 'sc-playlists' }} icon={<ListMusic {...ic} />} label="Плейлисты" />
-        <NavItem route={{ name: 'sc-following' }} icon={<Users {...ic} />} label="Подписки" />
       </div>
       <div className={s.group}>
         <div className={s.groupHead}>Мои плейлисты</div>
@@ -235,8 +267,10 @@ function MineNav() {
   const albums = list.filter((e) => !e.removedAt && docs[e.id] && !docs[e.id].meta.deletedAt)
   return (
     <>
-      <div className={s.group}>
-        <NavItem route={{ name: 'recent' }} icon={<Clock3 {...ic} />} label="Недавние" />
+      <div className={s.group + ' ' + s.mine}>
+        <NavItem route={{ name: 'recent' }} icon={<History {...ic} />} label="Недавние" />
+        <NavItem route={{ name: 'saved-queues' }} icon={<ListMusic {...ic} />} label="Мои плейлисты" />
+        <NavItem route={{ name: 'stats' }} icon={<ChartNoAxesColumn {...ic} />} label="Статистика" />
         <NavItem route={{ name: 'albums' }} icon={<Disc3 {...ic} />} label="Альбомы" />
       </div>
       <div className={s.group}>
@@ -260,12 +294,12 @@ function MineNav() {
 }
 
 function UpdateCard() {
-  const { phase, version, notes, progress, install } = useUpdates()
-  if (phase !== 'available' && phase !== 'downloading') return null
+  const { phase, version, notes, progress, install, dismissed } = useUpdates()
+  if (phase !== 'downloading' && (phase !== 'available' || dismissed)) return null
   return (
     <div className={s.update}>
       <div className={s.updateText}>
-        <div className={s.updateTitle}>Alcyrel {version}</div>
+        <div className={s.updateTitle} title={'Alcyrel ' + version}>Alcyrel {version}</div>
         {phase === 'downloading' ? (
           <div className={s.updateSub}>Загружаем… {Math.round(progress * 100)}%</div>
         ) : notes?.trim() ? (
@@ -277,9 +311,15 @@ function UpdateCard() {
             Что нового
           </button>
         ) : (
-          <div className={s.updateSub}>Доступно обновление</div>
+          <div className={s.updateSub}>Новая версия</div>
         )}
       </div>
+      {phase === 'available' && (
+        <button type="button" className={s.dismissUpdate} onClick={() => void dismissUpdateBanner()}
+          aria-label={'Скрыть уведомление о версии ' + version} title="Скрыть эту версию. Обновить можно в настройках">
+          <X size={15} aria-hidden="true" />
+        </button>
+      )}
       <button type="button" className={s.updateBtn} disabled={phase === 'downloading'} onClick={() => void install()}>
         {phase === 'downloading' ? <Spinner size={14} /> : 'Обновить'}
       </button>
@@ -318,7 +358,7 @@ export function Sidebar() {
     (service === 'spotify' && spPhase === 'signed-out' && !spBrowserUser) ||
     (service === 'youtube' && ytPhase === 'signed-out')
   const footerTitle = mine ? 'Alcyrel' : signedIn && user?.name ? user.name : svcName
-  const footerSub = mine ? 'Недавние и альбомы' : signedIn ? svcName : signedOut ? 'Войти в аккаунт' : 'Проверка входа…'
+  const footerSub = mine ? 'Моё' : signedIn ? svcName : signedOut ? 'Войти' : 'Проверка…'
   return (
     <nav className={s.sidebar} aria-label="Разделы">
       <div className={s.brand} data-tauri-drag-region>
@@ -341,7 +381,7 @@ export function Sidebar() {
       </div>
       <UpdateCard />
       <div className={s.footer}>
-        <button type="button" className={s.user} data-active={onSettings || undefined} onClick={() => push({ name: 'settings' })}>
+        <button type="button" className={s.user} title="Аккаунты и настройки" data-active={onSettings || undefined} onClick={() => push({ name: 'settings' })}>
           {mine ? (
             <img className={s.avatarApp} src={appIcon} alt="" />
           ) : signedIn && user?.photo ? (
@@ -352,38 +392,42 @@ export function Sidebar() {
             </span>
           ) : (
             <span className={s.avatarLogo} aria-hidden="true">
-              <ServiceLogo id={service} size={30} tone="dark" shape="circle" />
+              <ServiceLogo id={service} size={27} tone="dark" shape="circle" />
             </span>
           )}
           <span className={s.userMeta}>
-            <div className={`${s.userName} truncate`}>{footerTitle}</div>
+            <div className={`${s.userName} truncate`} title={footerTitle}>{footerTitle}</div>
             <div className={`${s.userSub} truncate`} data-action={(!mine && signedOut) || undefined}>{footerSub}</div>
           </span>
         </button>
+        <IconButton size={29} active={onSettings} label="Настройки" onClick={() => push({ name: 'settings' })}>
+          <Settings size={17} strokeWidth={2} />
+        </IconButton>
         <div className={s.footerActions}>
           <IconButton
-            size={28}
+            size={29}
+            aria-haspopup="dialog"
+            aria-expanded={notificationsOpen}
             active={notificationsOpen}
             className={s.bellBtn}
             data-unread={unreadCount > 0 ? 'true' : undefined}
-            label={unreadCount > 0 ? `Уведомления: ${unreadCount} непрочитанных` : 'Уведомления и обновления'}
+            label={unreadCount > 0 ? `Уведомления. Непрочитанных: ${unreadCount}` : 'Уведомления и обновления'}
             onClick={() => useNotifications.getState().openSheet()}
           >
-            <span className={s.bellWrap}>
-              <Bell size={16} strokeWidth={2} />
+            <span key={unreadCount} className={s.bellWrap} aria-hidden="true">
+              <Bell size={17} strokeWidth={2} />
               {unreadCount > 0 && <span className={s.bellBadge}>{unreadCount > 9 ? '9+' : unreadCount}</span>}
             </span>
           </IconButton>
           <IconButton
-            size={28}
+            size={29}
+            aria-haspopup="dialog"
+            aria-expanded={feedbackOpen}
             active={feedbackOpen}
-            label="Обратная связь: баг или идея"
+            label="Написать разработчику · Обратная связь"
             onClick={() => useSheet.getState().open({ kind: 'feedback', defaultKind: 'bug' })}
           >
-            <Bug size={16} strokeWidth={2} />
-          </IconButton>
-          <IconButton size={28} active={onSettings} label="Настройки" onClick={() => push({ name: 'settings' })}>
-            <Settings size={16} strokeWidth={2} />
+            <MessageSquareText size={17} strokeWidth={2} aria-hidden="true" />
           </IconButton>
         </div>
       </div>

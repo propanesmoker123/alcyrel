@@ -3,6 +3,7 @@ import { motion, useReducedMotion } from 'motion/react'
 import { useEffect, useState, type WheelEvent } from 'react'
 import appIcon from '../assets/app-icon.png'
 import { Artwork } from '../components/Artwork'
+import { animateHeart } from '../components/likeFeedback'
 import { Spinner } from '../components/controls'
 import { IconBackward, IconForward, IconPause, IconPlay, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
@@ -34,12 +35,13 @@ export function TrayApp() {
   const [island, setIslandState] = useState<IslandSettings>(DEFAULT_SETTINGS.island)
   const [anchor, setAnchor] = useState<'top' | 'bottom'>('bottom')
   const [openSeq, setOpenSeq] = useState(0)
-  const reduced = Boolean(useReducedMotion())
+  const reduced = Boolean(useReducedMotion() || st?.lowPower)
 
   useEffect(() => {
     const offs = [
       listen<PlayerSnapshot>(EV.playerState, (e) => {
         const next = e.payload
+        document.documentElement.toggleAttribute('data-low-power', !!next.lowPower)
         if (next.accent) document.documentElement.style.setProperty('--accent', next.accent)
         setSt(next)
       }),
@@ -109,7 +111,7 @@ export function TrayApp() {
           <div className={s.playerCard}>
             <div className={s.trackRow}>
               <button type="button" className={s.trackOpen} title="Открыть плеер" onClick={showMain}>
-                <Artwork src={track.cover || track.coverLarge} size={40} radius={9} seed={track.key} />
+                <Artwork crossfade src={track.cover || track.coverLarge} size={40} radius={9} seed={track.key} />
                 <span className={s.trackMeta}>
                   <span className={s.trackTitle}>{track.title}</span>
                   <span className={s.trackArtist}>{track.artist}</span>
@@ -122,7 +124,11 @@ export function TrayApp() {
                   data-liked={track.liked || undefined}
                   aria-label={track.liked ? 'Убрать из любимых' : 'Добавить в любимые'}
                   title={track.liked ? 'Убрать из любимых' : 'В любимые'}
-                  onClick={() => send({ type: 'toggleLike' })}
+                  aria-pressed={track.liked}
+                  onClick={(event) => {
+                    animateHeart(event.currentTarget)
+                    send({ type: 'toggleLike' })
+                  }}
                 >
                   <Heart size={15} strokeWidth={2.1} fill={track.liked ? 'currentColor' : 'none'} />
                 </button>

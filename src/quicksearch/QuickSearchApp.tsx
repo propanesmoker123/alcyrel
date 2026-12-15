@@ -1,12 +1,13 @@
-import { ListPlus, Search } from 'lucide-react'
+import { CircleAlert, Library, ListPlus, RotateCw, Search, SearchX, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { ServiceLogo } from '../components/ServiceLogo'
 import { Artwork } from '../components/Artwork'
 import { EqualizerBars, Spinner } from '../components/controls'
 import { IconCheck, IconPause } from '../components/Icons'
 import { EV, type QuickPlay, type QuickQuery, type QuickResults, type QuickTrack } from '../lib/events'
 import { formatTime } from '../lib/format'
 import { emitTo, invoke, isTauri, listen } from '../lib/tauri'
-import { buildRows, firstTrack, indexOfKey, keyIntent, step } from './model'
+import { buildRows, firstTrack, indexOfKey, keyIntent, serviceSectionLabel, step } from './model'
 import s from './quicksearch.module.css'
 
 /** How the panel talks to the main window; the browser demo swaps in a fake one. */
@@ -118,16 +119,19 @@ export function QuickSearchApp() {
 
   const rows = useMemo(() => {
     if (!res) return []
-    const label = res.service === 'spotify' ? 'Spotify' : res.service === 'sc' ? 'SoundCloud' : 'VK Музыка'
-    return buildRows(res.own, res.others, label)
+    return buildRows(res.own, res.others, serviceSectionLabel(res.service))
   }, [res])
   const at = indexOfKey(rows, selKey)
   const sel = at >= 0 ? at : firstTrack(rows)
 
   const sendQuery = useCallback((value: string) => {
     clearTimeout(timer.current)
+    // Invalidate the previous result before the debounce window. Enter must never play the old query.
+    const seq = ++sent.current
+    setRes(null)
+    setSelKey(null)
     timer.current = setTimeout(
-      () => transport.current.query({ seq: ++sent.current, q: value }),
+      () => transport.current.query({ seq, q: value }),
       value.trim().length < MIN_QUERY ? 0 : DEBOUNCE,
     )
   }, [])
@@ -135,6 +139,7 @@ export function QuickSearchApp() {
   const onResults = useCallback((r: QuickResults) => {
     if (r.seq !== sent.current) return
     if (r.accent) document.documentElement.style.setProperty('--accent', r.accent)
+    document.documentElement.toggleAttribute('data-low-power', !!r.lowPower)
     setRes(r)
   }, [])
 
@@ -146,11 +151,7 @@ export function QuickSearchApp() {
     if (!el) return
     el.focus()
     el.select()
-    if (el.value.trim().length >= MIN_QUERY) {
-      setRes(null)
-      setSelKey(null)
-      sendQuery(el.value)
-    }
+    if (el.value.trim().length >= MIN_QUERY) sendQuery(el.value)
     // No entrance animation: Windows shows the window with its last frame already on screen,
     // so fading in from transparent would flash the panel away and back.
   }, [sendQuery])
@@ -191,6 +192,7 @@ export function QuickSearchApp() {
   }
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
     const intent = keyIntent(e)
     if (!intent) return
     e.preventDefault()
@@ -208,6 +210,10 @@ export function QuickSearchApp() {
   const searching = q.trim().length >= MIN_QUERY
   const loading = searching && (!res || res.loading)
   const selected = rows[sel]
+  const retry = () => { input.current?.focus(); sendQuery(q) }
+  const retryButton = <button className={s.retry} type="button" onClick={retry}>
+    <RotateCw size={14} aria-hidden />Повторить
+  </button>
 
   return (
     <div
@@ -216,7 +222,8 @@ export function QuickSearchApp() {
         if (e.target === e.currentTarget) transport.current.hide()
       }}
     >
-      <div className={s.panel} role="dialog" aria-label="Быстрый поиск">
+      <div className={s.panel} role="dialog" aria-label="Быстрый поиск"
+        onKeyDown={e => { if (!e.defaultPrevented && e.key === 'Escape' && !e.nativeEvent.isComposing) transport.current.hide() }}>
         <div className={s.field}>
           <Search size={20} strokeWidth={2.2} className={s.fieldIcon} aria-hidden="true" />
           <input
@@ -230,16 +237,23 @@ export function QuickSearchApp() {
             role="combobox"
             aria-label="Найти трек"
             aria-expanded={searching && rows.length > 0}
-            aria-controls="quick-results"
+            aria-controls={searching && rows.length > 0 ? "quick-results" : undefined}
+            aria-autocomplete="list"
+            aria-busy={loading}
             aria-activedescendant={selected?.kind === 'track' ? selected.id : undefined}
             onChange={(e) => {
               setQ(e.target.value)
-              setSelKey(null)
               sendQuery(e.target.value)
             }}
             onKeyDown={onKeyDown}
           />
-          {loading ? <Spinner size={16} /> : <span />}
+          <div className={s.tools}>
+            {loading && <Spinner size={15} />}
+            {q && <button type="button" aria-label="Очистить поиск" title="Очистить поиск"
+              onClick={() => { setQ(''); sendQuery(''); input.current?.focus() }}>
+              <X size={16} aria-hidden />
+            </button>}
+          </div>
         </div>
 
         {searching && rows.length > 0 && (
@@ -247,7 +261,9 @@ export function QuickSearchApp() {
             {rows.map((r, i) =>
               r.kind === 'header' ? (
                 <div key={r.id} className={s.header} role="presentation">
+                  {r.id === 'own' ? <Library size={16} aria-hidden /> : <ServiceLogo id={res?.service ?? 'vk'} size={16} />}
                   {r.label}
+                  <span className={s.count}>{r.id === 'own' ? res?.own.length : res?.others.length}</span>
                 </div>
               ) : (
                 <TrackRow
@@ -264,16 +280,26 @@ export function QuickSearchApp() {
                 />
               ),
             )}
-            {res?.ownPartial && <div className={s.note}>Загружаем остальные лайки SoundCloud…</div>}
-            {res?.error && <div className={s.note}>{res.error}</div>}
-          </div>
-        )}
-        {searching && !loading && rows.length === 0 && (
-          <div className={s.empty}>
-            {res?.error ?? (res?.ownPartial ? 'Загружаем остальные лайки SoundCloud…' : 'Ничего не нашлось')}
-          </div>
-        )}
 
+          </div>
+        )}
+        {searching && rows.length > 0 && (res?.ownPartial || res?.error) && (
+          <div className={s.note} role="status">
+            {res?.error ? <><CircleAlert size={15} aria-hidden /><span>{res.error}</span>{retryButton}</>
+              : 'Загружаем остальные лайки SoundCloud…'}
+          </div>
+        )}
+        {searching && !rows.length && (
+          <div className={s.empty} role="status">
+            {loading || res?.ownPartial && !res.error ? (
+              <span>{res?.ownPartial ? 'Загружаем остальные лайки SoundCloud…' : 'Ищем музыку…'}</span>
+            ) : res?.error ? (
+              <><CircleAlert size={19} aria-hidden /><span>{res.error}</span>{retryButton}</>
+            ) : (
+              <><SearchX size={19} aria-hidden /><span>Ничего не нашлось. Попробуйте другое название.</span></>
+            )}
+          </div>
+        )}
         <div className={s.footer} aria-hidden="true">
           <span>
             <kbd className={s.kbd}>↑</kbd>

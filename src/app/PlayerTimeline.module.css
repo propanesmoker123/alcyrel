@@ -1,0 +1,90 @@
+.times, .editor, .chapters {
+  display: flex;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+}
+.times {
+  container: timebar / inline-size;
+  margin-top: 5px;
+  height: 15px;
+  justify-content: space-between;
+  color: #ffffffc9;
+  font: 520 12px/15px var(--font);
+  font-variant-numeric: tabular-nums;
+}
+.times > button, .chapter {
+  background: none;
+  border: none;
+  border-radius: 6px;
+  padding: 3px 4px;
+  margin-inline: -4px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  color: inherit;
+  min-height: 23px;
+  text-shadow: 0 1px 5px #0005;
+}
+.times > button:not(:disabled), .chapter:not(:disabled) { cursor: pointer; }
+.times > button:hover:not(:disabled), .chapter:hover:not(:disabled) {
+  background: #ffffff15;
+  color: white;
+}
+.times > button:disabled, .chapter:disabled { opacity: 1; }
+.chapters {
+  margin-bottom: 4px;
+  gap: 5px;
+  font: 570 12px/16px var(--font);
+  color: #ffffffd6;
+}
+.chapter {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+.editor {
+  min-width: 0;
+  width: 100%;
+  gap: 5px;
+}
+.editor input {
+  flex: none;
+  width: min(94px, 42%);
+  padding: 3px 6px;
+  border-radius: 7px;
+  border: 0;
+  height: 24px;
+  font: 580 13px/18px var(--font);
+  font-variant-numeric: tabular-nums;
+  color: #fff;
+  background: #17171ed9;
+  user-select: text;
+  outline: 1.5px solid var(--accent-text);
+  outline-offset: -1.5px;
+}
+.editor input[aria-invalid="true"] { outline-color: #ffada8; }
+.editor button { flex: none; background: #ffffff18; }
+.editor button:hover { background: #ffffff30; }
+.hint {
+  margin-left: auto;
+  min-width: 0;
+  font-weight: 490;
+  color: #fffd;
+}
+.hint[data-error] { color: #ffd1cd; }
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .editor { animation: editor-in .17s var(--ease-out); }
+}
+@keyframes editor-in {
+  from { transform: translateX(-4px); opacity: .48; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+@media (forced-colors: active) {
+  .editor input:focus { outline: 2px solid Highlight; }
+  .editor input[aria-invalid="true"] { outline-style: dashed; }
+  .hint[data-error] { text-decoration: underline; }
+  .times button:focus-visible, .chapter:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}

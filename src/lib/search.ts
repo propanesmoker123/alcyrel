@@ -28,3 +28,21 @@ export function splitOwnFirst(library: Track[], global: Track[], q: string): { o
     }),
   }
 }
+
+/** Preserve each provider's ranking and keep different versions on different services. */
+export function mergeSearchResults(groups: Track[][]) {
+  const result: Track[] = []
+  const seen = new Set<string>()
+  const max = Math.max(0, ...groups.map((g) => g.length))
+  for (let i = 0; i < max; i++) {
+    for (const group of groups) {
+      const t = group[i]
+      if (!t) continue
+      const key = (t.service ?? 'vk') + '/' + t.key
+      if (seen.has(key)) continue
+      seen.add(key)
+      result.push(t)
+    }
+  }
+  return result
+}

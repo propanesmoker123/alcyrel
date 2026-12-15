@@ -18,26 +18,34 @@ function store(name: string): Promise<StoreLike> {
   return s
 }
 
-/** Reads a JSON document persisted under `name` (Tauri store file, or localStorage in a browser). */
+/** Explicit user edits must surface storage errors instead of replacing an unreadable file. */
+export async function readJSON<T>(name: string): Promise<T | null> {
+  if (isTauri()) return (await (await store(name)).get<T>('data')) ?? null
+  const raw = localStorage.getItem(`nocturne:${name}`)
+  return raw ? (JSON.parse(raw) as T) : null
+}
+
 export async function loadJSON<T>(name: string): Promise<T | null> {
   try {
-    if (isTauri()) return ((await (await store(name)).get<T>('data')) ?? null) as T | null
-    const raw = localStorage.getItem(`nocturne:${name}`)
-    return raw ? (JSON.parse(raw) as T) : null
+    return await readJSON<T>(name)
   } catch {
     return null
   }
 }
 
+export async function writeJSON(name: string, data: unknown): Promise<void> {
+  if (isTauri()) {
+    const s = await store(name)
+    await s.set('data', data)
+    await s.save()
+    return
+  }
+  localStorage.setItem(`nocturne:${name}`, JSON.stringify(data))
+}
+
 export async function saveJSON(name: string, data: unknown): Promise<void> {
   try {
-    if (isTauri()) {
-      const s = await store(name)
-      await s.set('data', data)
-      await s.save()
-      return
-    }
-    localStorage.setItem(`nocturne:${name}`, JSON.stringify(data))
+    await writeJSON(name, data)
   } catch {
     // persistence is best effort; playback never depends on it
   }

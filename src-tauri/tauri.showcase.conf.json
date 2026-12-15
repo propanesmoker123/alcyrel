@@ -1,0 +1,35 @@
+{
+  "identifier": "com.alcyrel.offline-showcase",
+  "build": {
+    "beforeBuildCommand": null,
+    "devUrl": null
+  },
+  "app": {
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; img-src 'self' data: blob:; media-src 'self' blob: data:; connect-src 'self' blob: ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; worker-src 'self' blob:",
+      "assetProtocol": {
+        "enable": false,
+        "scope": []
+      },
+      "capabilities": [
+        {
+          "identifier": "showcase-window",
+          "windows": [
+            "showcase"
+          ],
+          "permissions": [
+            "core:window:allow-is-maximized",
+            "core:window:allow-is-fullscreen",
+            "core:event:allow-listen",
+            "core:event:allow-unlisten"
+          ]
+        }
+      ]
+    }
+  },
+  "bundle": {
+    "active": false,
+    "createUpdaterArtifacts": false
+  }
+}

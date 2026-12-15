@@ -9,7 +9,6 @@ mod journal;
 mod lyrics;
 mod oauth_loopback;
 mod session_cookies;
-mod whisper;
 #[cfg(windows)]
 mod media;
 mod tray;
@@ -389,6 +388,13 @@ use media::media_update;
 #[tauri::command]
 async fn media_update() {}
 
+/// When Chrome/Edge/Brave/etc. launches `Alcyrel.exe` as a Native Messaging host,
+/// runs the headless stdio↔NamedPipe bridge and returns `true` so `main()` exits
+/// without initializing Tauri, WebView2, or the single-instance lock.
+pub fn maybe_run_native_host() -> bool {
+    extension_bridge::maybe_run_native_host()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -413,8 +419,11 @@ pub fn run() {
         .manage(youtube::YouTubeState::new())
         .register_asynchronous_uri_scheme_protocol("ytstream", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
+            let webview_label = ctx.webview_label().to_owned();
             tauri::async_runtime::spawn(async move {
-                let resp = youtube::stream_server::handle_protocol_request(&app, request).await;
+                let resp =
+                    youtube::stream_server::handle_protocol_request(&app, &webview_label, request)
+                        .await;
                 responder.respond(resp);
             });
         })
@@ -425,18 +434,11 @@ pub fn run() {
             vk::vk_api,
             proxy::proxy_fetch,
             lyrics::lyrics_fetch,
-            lyrics::lyrics_ai,
-            whisper::whisper_probe_asset,
-            whisper::whisper_fetch_asset,
-            whisper::whisper_model_status,
-            whisper::whisper_model_clear,
             session::session_status,
             session::session_login,
             vk_oauth::session_browser_login,
             vk_oauth::session_browser_cancel,
             session::session_logout,
-            browser_login::browser_login_status,
-            browser_login::browser_login_reset,
             deep_link::deep_link_take_return,
             sc::sc_status,
             sc::login::sc_login,
@@ -445,15 +447,10 @@ pub fn run() {
             sc::login::sc_logout,
             sc::api::sc_api,
             sc::stream::sc_stream,
-            spotify::spotify_open,
-            spotify::spotify_bounds,
             spotify::spotify_filter,
-            spotify::spotify_close,
             spotify::spotify_control,
             spotify::spotify_status,
             spotify::oauth::spotify_browser,
-            extension_bridge::extension_bridge_dir,
-            extension_bridge::extension_bridge_open_dir,
             extension_bridge::extension_bridge_status,
             extension_bridge::extension_bridge_pair_start,
             extension_bridge::extension_bridge_pair_cancel,

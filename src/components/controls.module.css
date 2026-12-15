@@ -16,7 +16,7 @@
   background: var(--fill-4);
 }
 .iconButton:active {
-  transform: scale(0.88);
+  transform: scale(0.95);
   transition-duration: 60ms;
 }
 .iconButton[data-plain] {
@@ -52,7 +52,7 @@
     filter var(--dur-1) var(--ease-out);
 }
 .button:active {
-  transform: scale(0.95);
+  transform: scale(0.97);
   transition-duration: 60ms;
 }
 .button:disabled {
@@ -60,11 +60,11 @@
   pointer-events: none;
 }
 .button[data-variant='primary'] {
-  background: var(--accent);
-  color: #fff;
+  background: var(--action-bg);
+  color: var(--action-ink);
 }
 .button[data-variant='primary']:hover {
-  filter: brightness(1.1);
+  filter: brightness(1.055);
 }
 .button[data-variant='tinted'] {
   background: var(--accent-soft);
@@ -90,6 +90,12 @@
   font-size: 16px;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .button:active, .iconButton:active { transform: none; transition: none; }
+}
+:global(html[data-low-power]) .button:active,
+:global(html[data-low-power]) .iconButton:active { transform: none; transition: none; }
+
 /* iOS switch */
 .switch {
   position: relative;
@@ -101,7 +107,7 @@
   transition: background-color var(--dur-2) var(--ease-out);
 }
 .switch[aria-checked='true'] {
-  background: var(--sys-green);
+  background: oklch(from var(--accent-base) min(0.62, l) c h);
 }
 .switch::after {
   content: '';
@@ -225,6 +231,10 @@
     transform: scaleY(0.45);
   }
 }
+:global(html[data-low-power]) .eq[data-playing] i {
+  animation: none;
+  transform: scaleY(0.6);
+}
 @media (prefers-reduced-motion: reduce) {
   .eq[data-playing] i {
     animation: none;
@@ -260,6 +270,8 @@
   opacity: 0;
   transition: opacity var(--dur-3) var(--ease-out);
 }
+.art img.behind { position: absolute; inset: 0; pointer-events: none; }
+.art img:not(.behind) { position: relative; }
 .art img[data-loaded] {
   opacity: 1;
 }
@@ -283,3 +295,27 @@
 .artMosaic img {
   opacity: 1;
 }
+
+/* An unlabelled record sleeve instead of a giant generic music note.
+   No image request and no canvas work when a catalog has no cover art. */
+:global([data-catalog]) .artFallback[data-sleeve]::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(var(--art-angle), #080d277d, transparent 62%),
+    radial-gradient(circle at 25% 4%, #ffffff66, transparent 54%);
+}
+:global([data-catalog]) .artFallback[data-sleeve]::after {
+  content: '';
+  position: absolute;
+  width: 94%;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: rotate(var(--art-angle)) translate(20%, -20%);
+  background: radial-gradient(circle, transparent 0 3%, #fff9 3.5% 4%, transparent 4.5% 17%, #fffb 17% 17.5%, transparent 18%),
+    repeating-radial-gradient(circle, #fff4 0 1px, transparent 1.25px 5%),
+    conic-gradient(#080d2755, transparent, #fff4, #080d2740, transparent, #fff3, #080d2755);
+  box-shadow: 0 0 0 1px #fff5, 0 4px 36px #16132e30;
+}
+:global([data-catalog]) .artFallback[data-sleeve] svg { display: none; }

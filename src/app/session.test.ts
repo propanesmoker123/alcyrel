@@ -160,6 +160,19 @@ describe('VK session initialization and events', () => {
     h.me = origMe
   })
 
+  test('closing a previous embedded window does not leave browser progress stuck', async () => {
+    h.status = { state: 'none', browserAvailable: true }
+    let finish!: (status: unknown) => void
+    h.browserLoginHandler = () => new Promise(resolve => { finish = resolve })
+    await initSession()
+    const pending = useSession.getState().loginInBrowser()
+    h.listeners.get(EV.sessionLoginClosed)?.({ payload: null })
+    finish({ state: 'none' })
+    await pending
+    expect(useSession.getState()).toMatchObject({ phase: 'none', browserPending: false,
+      loginGuidance: null, error: expect.stringContaining('не подтвердил') })
+  })
+
   test('VK browser OAuth tracks browser-returned progress and preserves VK ID profile when users.get fails', async () => {
     h.status = { state: 'none', userId: undefined, browser: false, browserAvailable: true }
     h.meError = true

@@ -1,3 +1,6 @@
+import { AMBIENT_FRAME_MS, PARTICLE_OPACITY, canvasScale, drawAtmosphere } from './atmospheres'
+import { useLyricsStill } from './useLyricsStill'
+import { useSettings } from '../lib/settings'
 import { useEffect, useRef, type RefObject } from 'react'
 import { parseCssRgb } from '../lib/color'
 import { useWindowVisibility } from '../lib/windowVisibility'
@@ -23,6 +26,8 @@ interface Props {
   trackKey?: string | null
   duration?: number
   burstsRef?: RefObject<WordBurst[]>
+  wakeRef?: RefObject<(() => void) | null>
+  sampleFrame?: (time: number, pixels: number) => void
   className?: string
 }
 
@@ -48,25 +53,6 @@ interface Ember {
   accented: boolean
 }
 
-interface RainDrop {
-  nx: number
-  ny: number
-  depth: number
-  len: number
-  speed: number
-  alpha: number
-  accented: boolean
-}
-
-interface RainRipple {
-  nx: number
-  ny: number
-  life: number
-  maxLife: number
-  maxR: number
-  accented: boolean
-}
-
 interface StarParticle {
   nx: number
   ny: number
@@ -75,18 +61,8 @@ interface StarParticle {
   twinkle: number
   phase: number
   spin: number
+  fade: number
   accented: boolean
-}
-
-interface MistVeil {
-  nx: number
-  ny: number
-  rx: number
-  ry: number
-  vx: number
-  phase: number
-  alpha: number
-  warm: boolean
 }
 
 interface WordSpark {
@@ -150,12 +126,14 @@ function readAccentRgb(el: HTMLElement): [number, number, number] {
 function makeRadialSprite(
   size: number,
   stops: ReadonlyArray<[number, string]>,
+  reuse?: HTMLCanvasElement | null,
 ): HTMLCanvasElement {
-  const c = document.createElement('canvas')
-  c.width = size
-  c.height = size
+  const c = reuse ?? document.createElement('canvas')
+  if (c.width !== size) c.width = size
+  if (c.height !== size) c.height = size
   const g = c.getContext('2d')
   if (g) {
+    if (reuse) g.clearRect(0, 0, size, size)
     const half = size * 0.5
     const grad = g.createRadialGradient(half, half, 0, half, half, half)
     for (const [offset, color] of stops) grad.addColorStop(offset, color)
@@ -178,7 +156,10 @@ function getSparkGlowSprite(
   const key = `${r},${g},${b},${coreAlpha},${midStop},${midAlpha}`
   let sprite = sparkGlowSprites.get(key)
   if (!sprite) {
-    if (sparkGlowSprites.size >= 64) sparkGlowSprites.clear()
+    if (sparkGlowSprites.size >= 64) {
+      const oldest = sparkGlowSprites.keys().next().value
+      if (oldest) sparkGlowSprites.delete(oldest)
+    }
     sprite = makeRadialSprite(64, [
       [0, `rgba(248, 244, 240, ${coreAlpha})`],
       [midStop, `rgba(${r}, ${g}, ${b}, ${midAlpha})`],
@@ -194,8 +175,8 @@ function spawnWordSparks(
   burst: WordBurst,
   accent: readonly [number, number, number],
 ): void {
-  if (out.length >= 64) out.splice(0, out.length - 48)
   const count = burst.fx === 'haze' ? 3 : burst.variant === 3 ? 6 : 5
+  if (out.length + count > 64) out.splice(0, out.length + count - 64)
   const baseRgb = FX_RGB[burst.fx] ?? [240, 232, 248]
   const primary = blendWithAccent(baseRgb, accent, 0.24)
   const pearl = blendWithAccent([244, 238, 232], baseRgb, 0.45)
@@ -321,7 +302,7 @@ function drawWordSparks(ctx: CanvasRenderingContext2D, sparks: WordSpark[], dt: 
 /**
  * Multi-physics atmosphere canvas:
  * - `sparks`: word-synced burst particles inside the lyrics column
- * - `ambient`: 5 distinct fullscreen atmosphere presets (`bokeh`, `rain`, `embers`, `stars`, `mist`)
+ * - `ambient`: beat-reactive fullscreen scenes, capped at 30 rendered frames per second
  */
 export function ParticlesCanvas({
   enabled,
@@ -331,20 +312,26 @@ export function ParticlesCanvas({
   trackKey = null,
   duration = 0,
   burstsRef,
+  wakeRef,
+  sampleFrame,
   className,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const visible = useWindowVisibility((x) => x.visible)
+  const still = useLyricsStill()
+  const level = useSettings(state => state.lyrics.particleLevel)
+  const active = enabled && !still
+  const mistSurface = mode === 'ambient' && stylePreset === 'mist'
+  const observe = useRef(sampleFrame)
+  observe.current = sampleFrame
+  const sceneTime = useRef(0)
   const waveKey = useWaveform((w) => w.key)
   const wavePeaks = useWaveform((w) => w.peaks)
   const waveBeats = useWaveform((w) => w.beats)
 
   const orbsRef = useRef<BokehOrb[] | null>(null)
   const embersRef = useRef<Ember[] | null>(null)
-  const rainRef = useRef<RainDrop[] | null>(null)
-  const ripplesRef = useRef<RainRipple[]>([])
   const starsRef = useRef<StarParticle[] | null>(null)
-  const mistRef = useRef<MistVeil[] | null>(null)
   const sparksRef = useRef<WordSpark[]>([])
   const beatRef = useRef({ kick: 0, energy: 0 })
   const kickRafRef = useRef<(() => void) | null>(null)
@@ -376,14 +363,14 @@ export function ParticlesCanvas({
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!enabled || !canvas || !visible) return
+    if (!active || !canvas || !visible) return
     const ctx = canvas.getContext('2d')
     if (!ctx) return
 
     const isSparks = mode === 'sparks'
     let width = Math.max(1, canvas.clientWidth)
     let height = Math.max(1, canvas.clientHeight)
-    let dpr = Math.min(window.devicePixelRatio || 1, isSparks ? 2 : 1.5)
+    let density = window.devicePixelRatio || 1
 
     if (!isSparks) {
       orbsRef.current ??= Array.from({ length: 34 }, (_, i) => ({
@@ -406,18 +393,6 @@ export function ParticlesCanvas({
         phase: i * 0.93,
         accented: i % 3 !== 0,
       }))
-      rainRef.current ??= Array.from({ length: 82 }, (_, i) => {
-        const depth = 0.35 + (i % 5) * 0.16
-        return {
-          nx: Math.random(),
-          ny: Math.random(),
-          depth,
-          len: 14 + depth * 28,
-          speed: 240 + depth * 340,
-          alpha: 0.07 + depth * 0.18,
-          accented: i % 2 === 0,
-        }
-      })
       starsRef.current ??= Array.from({ length: 86 }, (_, i) => {
         const depth = 0.3 + (i % 4) * 0.23
         return {
@@ -428,32 +403,19 @@ export function ParticlesCanvas({
           twinkle: 1.1 + (i % 7) * 0.38,
           phase: i * 1.71,
           spin: (i % 4) * (Math.PI / 8),
+          fade: 1,
           accented: i % 3 !== 0,
         }
       })
-      mistRef.current ??= Array.from({ length: 8 }, (_, i) => ({
-        nx: (i / 8) + (Math.random() - 0.5) * 0.1,
-        ny: 0.14 + (i % 4) * 0.23 + (Math.random() - 0.5) * 0.06,
-        rx: 210 + (i % 3) * 85,
-        ry: 68 + (i % 3) * 28,
-        vx: (i % 2 === 0 ? 1 : -1) * (8 + (i % 3) * 4),
-        phase: i * 1.24,
-        alpha: 0.065 + (i % 3) * 0.024,
-        warm: i % 2 === 0,
-      }))
     }
 
     const orbs = orbsRef.current ?? []
     const embers = embersRef.current ?? []
-    const rainDrops = rainRef.current ?? []
-    const ripples = ripplesRef.current
     const stars = starsRef.current ?? []
-    const mistVeils = mistRef.current ?? []
     const sparks = sparksRef.current
     const beatState = beatRef.current
     const accentRgb: [number, number, number] = readAccentRgb(canvas)
     let targetAccentRgb: [number, number, number] = [...accentRgb]
-    let rippleCooldown = 0
 
     const pearlOrbSprite = isSparks
       ? null
@@ -492,7 +454,7 @@ export function ParticlesCanvas({
         [0, `rgba(${ar}, ${ag}, ${ab}, 1)`],
         [0.55, `rgba(${ar}, ${ag}, ${ab}, 0.36)`],
         [1, `rgba(${ar}, ${ag}, ${ab}, 0)`],
-      ])
+      ], accentOrbSprite)
       const er = Math.min(255, ar + 55)
       const eg = Math.min(255, ag + 55)
       const eb = Math.min(255, ab + 55)
@@ -500,16 +462,19 @@ export function ParticlesCanvas({
         [0, `rgba(${er}, ${eg}, ${eb}, 1)`],
         [0.45, `rgba(${er}, ${eg}, ${eb}, 0.42)`],
         [1, `rgba(${er}, ${eg}, ${eb}, 0)`],
-      ])
+      ], accentEmberSprite)
     }
 
     let raf = 0
     let last = performance.now()
     let disposed = false
+    let nextDrawAt = 0
+    const frameInterval = isSparks ? 1000 / 60 : AMBIENT_FRAME_MS
 
     const scheduleFrame = () => {
       if (disposed || raf) return
       last = performance.now()
+      nextDrawAt = last
       raf = requestAnimationFrame(frame)
     }
 
@@ -528,33 +493,42 @@ export function ParticlesCanvas({
         : null
     mo?.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme'] })
 
+    let seekSerial = engine.seekSerial
     const frame = (now: number) => {
       if (disposed) return
+      if (!isSparks && liveRef.current.playing) observe.current?.(now, width * height * density * density)
+      if (now < nextDrawAt - 1) {
+        raf = requestAnimationFrame(frame)
+        return
+      }
+      nextDrawAt = Math.max(now + frameInterval * .5, nextDrawAt + frameInterval)
+      // A monitor/zoom change can leave the CSS box exactly the same.
+      if (density !== (window.devicePixelRatio || 1)) refreshDensity()
       const dtMs = Math.max(1, Math.min(64, now - last))
       const dt = Math.min(0.05, dtMs / 1000)
       last = now
-      const t = now * 0.001
       const { playing: live, stylePreset: preset, duration: dur, beats, peaks } = liveRef.current
 
       if (isSparks) {
         const queue = burstsRef?.current
-        if (queue?.length) {
-          const liveAccent = readAccentRgb(canvas)
-          while (queue.length > 0) {
-            const item = queue.shift()
-            if (item) spawnWordSparks(sparks, item, liveAccent)
-          }
+        if (seekSerial !== engine.seekSerial) {
+          seekSerial = engine.seekSerial
+          sparks.length = 0
         }
+        if (live && queue?.length) {
+          for (const item of queue) spawnWordSparks(sparks, item, accentRgb)
+        }
+        if (queue) queue.length = 0
+        if (!live) sparks.length = 0
         ctx.clearRect(0, 0, width, height)
         if (sparks.length) drawWordSparks(ctx, sparks, dt)
-        if (live || sparks.length > 0) {
-          raf = requestAnimationFrame(frame)
-        } else {
-          raf = 0
-        }
+        // Sleep between words; the lyric clock wakes us only when it emits a burst.
+        raf = sparks.length ? requestAnimationFrame(frame) : 0
         return
       }
 
+      if (live) sceneTime.current += dt
+      const t = sceneTime.current
       const colorStep = 1 - Math.exp(-dt * 5.2)
       accentRgb[0] += (targetAccentRgb[0] - accentRgb[0]) * colorStep
       accentRgb[1] += (targetAccentRgb[1] - accentRgb[1]) * colorStep
@@ -574,7 +548,7 @@ export function ParticlesCanvas({
       stepBeatEnvelope(beatState, targetKick, targetEnergy, dtMs)
       const beat = beatState
       const settling = beat.kick > 0.002 || beat.energy > 0.002 || colorSettling
-      const speedScale = live ? 1 + beat.energy * 0.55 + beat.kick * 1.15 : settling ? 0.25 : 0
+      const speedScale = live ? 1 + beat.energy * 0.42 + beat.kick * .65 : 0
       const area = width * height
       const orbScale = Math.min(1.85, Math.max(1, Math.hypot(width, height) / 980))
 
@@ -583,74 +557,17 @@ export function ParticlesCanvas({
       const ar = Math.round(accentRgb[0])
       const ag = Math.round(accentRgb[1])
       const ab = Math.round(accentRgb[2])
-      syncAccentSprites(ar, ag, ab)
+      // These scenes draw their own light. The rest reuse two tiny surfaces as
+      // the cover accent glides between colours instead of allocating per frame.
+      if (preset !== 'rain' && preset !== 'mist' && preset !== 'snow' && preset !== 'tide' && preset !== 'aurora') {
+        syncAccentSprites(ar, ag, ab)
+      }
 
       const lr = Math.min(255, Math.round(ar * 0.55 + 236 * 0.45))
       const lg = Math.min(255, Math.round(ag * 0.55 + 232 * 0.45))
       const lb = Math.min(255, Math.round(ab * 0.55 + 244 * 0.45))
 
-      if (preset === 'rain') {
-        // Slanted nocturnal rain streaks + soft concentric glass/puddle ripples
-        const slant = 0.23
-        const rainCount = Math.min(rainDrops.length, Math.max(36, Math.round(area / 16000)))
-        ctx.lineCap = 'round'
-        for (let i = 0; i < rainCount; i++) {
-          const d = rainDrops[i]!
-          if (speedScale > 0) {
-            const stepPx = d.speed * dt * (0.72 + beat.energy * 0.52 + beat.kick * 0.35)
-            d.ny += stepPx / height
-            d.nx += (stepPx * slant) / width
-          }
-          if (d.ny > 1.08 || d.nx > 1.08) {
-            d.ny = -0.08 - Math.random() * 0.12
-            d.nx = Math.random() * 1.15 - 0.15
-          }
-          const x = d.nx * width
-          const y = d.ny * height
-          const len = d.len * (1 + beat.energy * 0.25)
-          const alpha = Math.min(0.46, d.alpha * (0.85 + beat.energy * 0.35))
-          ctx.strokeStyle = d.accented
-            ? `rgba(${lr}, ${lg}, ${lb}, ${alpha.toFixed(3)})`
-            : `rgba(205, 218, 238, ${(alpha * 0.85).toFixed(3)})`
-          ctx.lineWidth = 0.75 + d.depth * 0.85
-          ctx.beginPath()
-          ctx.moveTo(x, y)
-          ctx.lineTo(x - len * slant, y - len)
-          ctx.stroke()
-        }
-
-        rippleCooldown -= dt
-        if (live && rippleCooldown <= 0 && ripples.length < 9) {
-          rippleCooldown = beat.kick > 0.35 ? 0.18 : 0.42 + Math.random() * 0.45
-          ripples.push({
-            nx: 0.08 + Math.random() * 0.84,
-            ny: 0.45 + Math.random() * 0.48,
-            life: 0,
-            maxLife: 1.35 + Math.random() * 0.75,
-            maxR: (22 + Math.random() * 34) * orbScale,
-            accented: Math.random() > 0.35,
-          })
-        }
-
-        for (let i = ripples.length - 1; i >= 0; i--) {
-          const rp = ripples[i]!
-          if (speedScale > 0) rp.life += dt * (0.85 + beat.kick * 0.4)
-          if (rp.life >= rp.maxLife) {
-            ripples.splice(i, 1)
-            continue
-          }
-          const u = rp.life / rp.maxLife
-          const rad = rp.maxR * (0.18 + 0.82 * (1 - Math.pow(1 - u, 2)))
-          const a = (1 - u) * (0.24 + beat.kick * 0.12)
-          ctx.strokeStyle = rp.accented
-            ? `rgba(${lr}, ${lg}, ${lb}, ${a.toFixed(3)})`
-            : `rgba(210, 224, 245, ${(a * 0.8).toFixed(3)})`
-          ctx.lineWidth = 1.15
-          ctx.beginPath()
-          ctx.ellipse(rp.nx * width, rp.ny * height, rad, rad * 0.42, 0, 0, Math.PI * 2)
-          ctx.stroke()
-        }
-      } else if (preset === 'embers') {
+      if (preset === 'embers') {
         // Warm basal heat pockets + swirling turbulent embers with glowing velocity tails
         const heatCount = Math.min(14, orbs.length)
         for (let i = 0; i < heatCount; i++) {
@@ -685,16 +602,18 @@ export function ParticlesCanvas({
 
           const px = p.nx * width
           const py = p.ny * height
-          const flicker = 0.7 + 0.3 * Math.sin(t * 5.2 + p.phase)
+          const flicker = .82 + .18 * Math.sin(t * 2.15 + p.phase)
           const alpha = Math.max(0, Math.min(0.68, p.alpha * 1.35 * flicker + beat.kick * 0.2))
-          const tailScale = 0.085 + beat.kick * 0.09
+          ctx.globalAlpha = 1
+          const tailScale = 0.085 + beat.kick * 0.07
           ctx.strokeStyle = p.accented
             ? `rgba(${Math.min(255, ar + 48)}, ${Math.min(255, Math.round(ag * 0.8 + 75))}, ${Math.round(ab * 0.65)}, ${(alpha * 0.72).toFixed(3)})`
             : `rgba(253, 214, 156, ${(alpha * 0.68).toFixed(3)})`
           ctx.lineWidth = Math.max(1, p.r * 0.78)
           ctx.beginPath()
           ctx.moveTo(px, py)
-          ctx.lineTo(px - curlVx * tailScale, py + riseVy * tailScale)
+          ctx.quadraticCurveTo(px - curlVx * tailScale * .8, py + riseVy * tailScale * .45,
+            px - curlVx * tailScale, py + riseVy * tailScale)
           ctx.stroke()
 
           const haloR = p.r * (3.8 + beat.kick * 2.1)
@@ -703,6 +622,11 @@ export function ParticlesCanvas({
             ctx.globalAlpha = alpha
             ctx.drawImage(sprite, px - haloR, py - haloR, haloR * 2, haloR * 2)
           }
+          ctx.globalAlpha = Math.min(.82, alpha * 1.48)
+          ctx.fillStyle = p.accented ? '#ffbf84' : '#ffefba'
+          ctx.beginPath()
+          ctx.arc(px, py, p.r * .52, 0, Math.PI * 2)
+          ctx.fill()
         }
         ctx.globalAlpha = 1
       } else if (preset === 'stars') {
@@ -719,12 +643,13 @@ export function ParticlesCanvas({
             if (st.nx < -0.03 || st.nx > 1.03 || st.ny < -0.03 || st.ny > 1.03) {
               st.nx = 0.15 + Math.random() * 0.7
               st.ny = 0.15 + Math.random() * 0.7
-            }
+              st.fade = 0
+            } else st.fade = Math.min(1, st.fade + dt * .76)
           }
           const sx = st.nx * width
           const sy = st.ny * height
-          const tw = 0.42 + 0.58 * (0.5 + 0.5 * Math.sin(t * st.twinkle + st.phase))
-          const alpha = Math.min(0.82, (0.14 + st.depth * 0.34) * tw + beat.kick * 0.16 * st.depth)
+          const tw = .76 + .24 * Math.sin(t * st.twinkle * .58 + st.phase)
+          const alpha = st.fade * Math.min(.82, (.21 + st.depth * .45) * tw + beat.kick * .11 * st.depth)
           const glowR = st.size * (3.2 + beat.kick * 1.6)
           const sprite = st.accented ? accentEmberSprite : pearlEmberSprite
           if (sprite) {
@@ -737,7 +662,7 @@ export function ParticlesCanvas({
               ctx,
               sx,
               sy,
-              st.size * (0.78 + beat.kick * 0.32),
+              st.size * (.98 + beat.kick * .25),
               st.spin + t * 0.14,
               st.accented
                 ? `rgba(${lr}, ${lg}, ${lb}, ${(alpha * 0.92).toFixed(3)})`
@@ -746,32 +671,7 @@ export function ParticlesCanvas({
           }
         }
         ctx.globalAlpha = 1
-      } else if (preset === 'mist') {
-        // Silky dot-free aurora & mist ribbons drifting across depth layers
-        for (let i = 0; i < mistVeils.length; i++) {
-          const v = mistVeils[i]!
-          if (speedScale > 0) {
-            v.nx += (v.vx * dt * (0.7 + beat.energy * 0.65)) / width
-            if (v.nx < -0.35) v.nx = 1.35
-            else if (v.nx > 1.35) v.nx = -0.35
-          }
-          const cx = v.nx * width
-          const cy = (v.ny + Math.sin(t * 0.42 + v.phase) * 0.045) * height
-          const rx = v.rx * orbScale * (1.15 + beat.energy * 0.22 + beat.kick * 0.14)
-          const ry = v.ry * orbScale * (1 + beat.kick * 0.22)
-          const sprite = v.warm ? accentOrbSprite : pearlOrbSprite
-          if (sprite) {
-            ctx.save()
-            ctx.translate(cx, cy)
-            ctx.rotate(Math.sin(t * 0.28 + v.phase) * 0.16)
-            ctx.scale(rx / 64, ry / 64)
-            ctx.globalAlpha = Math.min(0.26, v.alpha * (0.88 + 0.22 * Math.sin(t * 0.7 + v.phase)) + beat.kick * 0.055)
-            ctx.drawImage(sprite, -64, -64, 128, 128)
-            ctx.restore()
-          }
-        }
-        ctx.globalAlpha = 1
-      } else {
+      } else if (preset === 'bokeh') {
         // Default `'bokeh'`: soft studio optical bokeh circles + gentle warm dust
         const activeOrbs = Math.min(orbs.length, Math.max(14, Math.round(area / 48000)))
         const activeEmbers = Math.min(embers.length, Math.max(22, Math.round(area / 28000)))
@@ -803,6 +703,14 @@ export function ParticlesCanvas({
             ctx.globalAlpha = alpha
             ctx.drawImage(sprite, ox - radius, oy - radius, radius * 2, radius * 2)
           }
+          if (i % 3 === 0) {
+            ctx.globalAlpha = alpha * .92
+            ctx.lineWidth = 1.5
+            ctx.strokeStyle = orb.warm ? '#f9d6ac' : '#dbdbff'
+            ctx.beginPath()
+            ctx.arc(ox, oy, radius * .71, t * .14 + orb.phase, t * .14 + orb.phase + Math.PI * 1.42)
+            ctx.stroke()
+          }
         }
 
         for (let i = 0; i < activeEmbers; i++) {
@@ -832,6 +740,11 @@ export function ParticlesCanvas({
           }
         }
         ctx.globalAlpha = 1
+      } else {
+        drawAtmosphere(preset, {
+          ctx, width, height, time: t, beat: beat.kick, energy: beat.energy,
+          accent: `rgb(${lr}, ${lg}, ${lb})`, pearl: '#e3e7ff', glow: accentEmberSprite,
+        })
       }
 
       if (live || settling) {
@@ -844,17 +757,34 @@ export function ParticlesCanvas({
     }
 
     kickRafRef.current = scheduleFrame
+    if (isSparks && wakeRef) wakeRef.current = scheduleFrame
 
     const resize = () => {
       if (!canvas) return
       width = Math.max(1, canvas.clientWidth)
       height = Math.max(1, canvas.clientHeight)
-      dpr = Math.min(window.devicePixelRatio || 1, isSparks ? 2 : 1.5)
-      canvas.width = Math.round(width * dpr)
-      canvas.height = Math.round(height * dpr)
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      const scale = canvasScale(width, height, density, isSparks, mistSurface)
+      // ResizeObserver also fires once on mount. Never reallocate an identical backing store.
+      const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale))
+      if (canvas.width !== w) canvas.width = w
+      if (canvas.height !== h) canvas.height = h
+      ctx.setTransform(w / width, 0, 0, h / height, 0, 0)
       scheduleFrame()
     }
+    // A paused surface has no frame loop. Listen for resolution changes while
+    // mounted and re-arm the query against the new display, without polling.
+    const densityQuery = () => window.matchMedia('(resolution: ' + density + 'dppx)')
+    let query = densityQuery()
+    const refreshDensity = () => {
+      if (disposed || density === (window.devicePixelRatio || 1)) return
+      query.removeEventListener('change', refreshDensity)
+      density = window.devicePixelRatio || 1
+      query = densityQuery()
+      query.addEventListener('change', refreshDensity)
+      resize()
+    }
+    query.addEventListener('change', refreshDensity)
+    window.addEventListener('focus', refreshDensity)
     resize()
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null
     ro?.observe(canvas)
@@ -862,12 +792,26 @@ export function ParticlesCanvas({
     return () => {
       disposed = true
       if (kickRafRef.current === scheduleFrame) kickRafRef.current = null
+      if (wakeRef?.current === scheduleFrame) wakeRef.current = null
+      if (isSparks) {
+        sparks.length = 0
+        if (burstsRef?.current) burstsRef.current.length = 0
+      }
       if (raf) cancelAnimationFrame(raf)
+      query.removeEventListener('change', refreshDensity)
+      window.removeEventListener('focus', refreshDensity)
       mo?.disconnect()
       ro?.disconnect()
+      // The backing surface can otherwise survive several tab changes until GPU GC.
+      canvas.width = canvas.height = 0
+      for (const sprite of [pearlOrbSprite, pearlEmberSprite, accentOrbSprite, accentEmberSprite]) {
+        if (sprite) sprite.width = sprite.height = 0
+      }
     }
-  }, [enabled, mode, burstsRef, visible])
+  }, [active, mode, burstsRef, wakeRef, visible, mistSurface])
 
-  if (!enabled) return null
-  return <canvas ref={canvasRef} className={className} aria-hidden="true" />
+  if (!active) return null
+  return <canvas ref={canvasRef} className={className} aria-hidden="true"
+    data-atmosphere={mode === 'ambient' ? stylePreset : 'sparks'}
+    style={{ opacity: mode === 'ambient' ? PARTICLE_OPACITY[level] : level === 'soft' ? .6 : 1 }} />
 }

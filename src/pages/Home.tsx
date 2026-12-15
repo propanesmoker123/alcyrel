@@ -126,7 +126,7 @@ export function BlockView({ block }: { block: Block }) {
 
 export function Home() {
   const setTitle = useChrome((c) => c.setTitle)
-  useEffect(() => setTitle(''), [setTitle])
+  useEffect(() => setTitle('Для вас'), [setTitle])
   const history = usePlayer((p) => p.history)
   const q = useQuery({ queryKey: catalogKey(), queryFn: vk.getCatalog, staleTime: 10 * 60_000 })
   const home = q.data?.[0]
@@ -152,6 +152,14 @@ export function Home() {
               <RefreshCw size={15} /> Повторить
             </Button>
           }
+        />
+      )}
+      {q.data && !q.isError && !home?.blocks.length && !rest.blocks.length && !rest.more && !history.length && (
+        <EmptyState
+          icon={<Sparkles size={26} />}
+          title="Рекомендаций пока нет"
+          text="Загляните в обзор или найдите любимого исполнителя."
+          action={<Button variant="tinted" onClick={() => useRouter.getState().push({ name: 'explore' })}>Открыть обзор</Button>}
         />
       )}
       {home?.blocks.map((b) => (b.kind === 'mix' ? <MixHero key={b.id} title={b.title} covers={mixCovers} /> : null))}

@@ -3,6 +3,7 @@ import { journal } from './journal'
 import { loadJSON, saveJSON } from './persist'
 import { invoke, isTauri } from './tauri'
 import { useUpdates } from './updates'
+import { compareSemver, releaseVersion } from './releaseVersion'
 import { useSheet } from '../app/sheetStore'
 import { toast } from '../app/toast'
 
@@ -67,6 +68,7 @@ export type NotificationItem =
       release: ReleaseNote
       isAvailable: boolean
       isCurrent: boolean
+      synthetic?: boolean
     }
 
 interface PersistedReadState {
@@ -79,16 +81,12 @@ const POLL_EVERY_MS = 5 * 60_000
 const MIN_FOCUS_GAP_MS = 60_000
 const MAX_SEEN_IDS = 200
 
-export function compareSemver(a: string, b: string): number {
-  const pa = a.trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0)
-  const pb = b.trim().replace(/^v/i, '').split('.').map((n) => parseInt(n, 10) || 0)
-  const len = Math.max(pa.length, pb.length, 3)
-  for (let i = 0; i < len; i++) {
-    const da = pa[i] ?? 0
-    const db = pb[i] ?? 0
-    if (da !== db) return da > db ? 1 : -1
-  }
-  return 0
+export { compareSemver }
+
+function canonicalId(id: string): string {
+  if (!id.startsWith('rel:')) return id
+  const version = releaseVersion(id.slice(4))
+  return version ? 'rel:' + version : id
 }
 
 export function buildFeedItems(
@@ -115,31 +113,39 @@ export function buildFeedItems(
     })
   }
 
-  const availVer = updateState?.phase === 'available' ? updateState.version : undefined
-  const releases = [...payload.releases]
-  if (availVer && !releases.some((r) => compareSemver(r.version, availVer) === 0)) {
-    releases.unshift({
+  const candidate = updateState?.phase === 'available' || updateState?.phase === 'downloading'
+    ? releaseVersion(updateState.version) : null
+  const availVer = candidate && compareSemver(candidate, payload.currentVersion) > 0 ? candidate : null
+  // GitHub history may contain old product names and multiple tags for a single release.
+  // Only the native updater decides whether an item can actually be installed.
+  const releases = new Map<string, ReleaseNote>()
+  for (const note of payload.releases) {
+    const version = releaseVersion(note.version)
+    if (!version) continue
+    const previous = releases.get(version)
+    if (!previous || (!previous.notes && note.notes)) releases.set(version, { ...note, version })
+  }
+  const synthetic = availVer && !releases.has(availVer)
+  if (availVer && synthetic) {
+    releases.set(availVer, {
       version: availVer,
-      title: `Alcyrel ${availVer}`,
+      title: 'Alcyrel ' + availVer,
       notes: updateState?.notes?.trim() ?? '',
       publishedAt: new Date().toISOString(),
       url: '',
     })
   }
 
-  for (const release of releases) {
+  for (const [version, release] of releases) {
     const parsedTime = release.publishedAt ? Date.parse(release.publishedAt) : 0
-    const isCurrent = compareSemver(release.version, payload.currentVersion) === 0
-    const isAvailable =
-      (Boolean(availVer) && compareSemver(release.version, availVer!) === 0) ||
-      compareSemver(release.version, payload.currentVersion) > 0
     out.push({
       kind: 'release',
-      itemId: `rel:${release.version}`,
+      itemId: 'rel:' + version,
       sortAt: Number.isFinite(parsedTime) ? parsedTime : 0,
       release,
-      isAvailable,
-      isCurrent,
+      isAvailable: version === availVer,
+      isCurrent: compareSemver(version, payload.currentVersion) === 0,
+      synthetic: Boolean(synthetic && version === availVer),
     })
   }
 
@@ -154,7 +160,7 @@ export function buildFeedItems(
 }
 
 export function seedInitialSeenIds(currentVersion: string, items: NotificationItem[], existingSeen: string[]): string[] {
-  const seen = new Set(existingSeen)
+  const seen = new Set(existingSeen.map(canonicalId))
   for (const item of items) {
     if (item.kind === 'release' && compareSemver(item.release.version, currentVersion) < 0) {
       seen.add(item.itemId)
@@ -193,14 +199,16 @@ export interface NotificationsStore {
   openSheet(): void
 }
 
-async function persistRead(seenIds: string[], seeded = true): Promise<void> {
-  await saveJSON(READ_STORE_NAME, {
-    seeded,
-    seenIds: seenIds.slice(-MAX_SEEN_IDS),
-  } satisfies PersistedReadState)
+// Persist in the same order as UI actions. A slow initial save must not overwrite a later dismissal.
+let readQueue = Promise.resolve()
+function persistRead(seenIds: string[], seeded = true): Promise<void> {
+  const snapshot = { seeded, seenIds: seenIds.slice(-MAX_SEEN_IDS) } satisfies PersistedReadState
+  readQueue = readQueue.catch(() => {}).then(() => saveJSON(READ_STORE_NAME, snapshot))
+  return readQueue
 }
 
 let inflightRefresh: Promise<void> | null = null
+let hydration: Promise<void> | null = null
 
 export const useNotifications = create<NotificationsStore>((set, get) => ({
   currentVersion: '',
@@ -218,12 +226,14 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
 
   async hydrate() {
     if (get().hydrated) return
-    const saved = await loadJSON<PersistedReadState>(READ_STORE_NAME)
-    set({
-      seenIds: Array.isArray(saved?.seenIds) ? saved.seenIds.filter((s) => typeof s === 'string') : [],
-      seeded: saved?.seeded === true,
-      hydrated: true,
-    })
+    if (hydration) return hydration
+    hydration = (async () => {
+      const saved = await loadJSON<PersistedReadState>(READ_STORE_NAME)
+      const ids = Array.isArray(saved?.seenIds) ? saved.seenIds.filter((s) => typeof s === 'string') : []
+      const seenIds = [...new Set(ids.map(canonicalId))].slice(-MAX_SEEN_IDS)
+      set({ seenIds, seeded: saved?.seeded === true, hydrated: true })
+    })().finally(() => { hydration = null })
+    return hydration
   },
 
   async refresh(silent = false) {
@@ -251,18 +261,15 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
         })
 
         let seenIds = get().seenIds
-        let seeded = get().seeded
-        if (!seeded) {
+        const initial = !get().seeded
+        if (initial) {
           seenIds = seedInitialSeenIds(payload.currentVersion, items, seenIds)
-          seeded = true
-          await persistRead(seenIds, true)
         }
 
         const sheetOpen = useSheet.getState().sheet?.kind === 'notifications'
         if (sheetOpen) {
           const merged = [...new Set([...seenIds, ...items.map((x) => x.itemId)])].slice(-MAX_SEEN_IDS)
           seenIds = merged
-          await persistRead(seenIds, true)
         }
 
         const hadInitial = get().lastCheckedAt !== null
@@ -278,7 +285,7 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
           items,
           sentReports: payload.sentReports,
           seenIds,
-          seeded,
+          seeded: true,
           loading: false,
           inboxOk: payload.inboxOk,
           releasesOk: payload.releasesOk,
@@ -286,6 +293,7 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
           error: !payload.inboxOk && !payload.releasesOk && !items.length ? 'Не удалось загрузить уведомления' : '',
         })
 
+        if (initial || sheetOpen) await persistRead(seenIds)
         if (newlyArrivedReply) {
           toast('Ответ от разработчика в Alcyrel', 'info', {
             label: 'Открыть',
@@ -315,6 +323,7 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
   },
 
   async markSeen(itemId: string) {
+    itemId = canonicalId(itemId)
     if (!get().hydrated) await get().hydrate()
     const cur = get().seenIds
     if (cur.includes(itemId) && get().seeded) return
@@ -336,6 +345,13 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
   },
 }))
 
+/** Do not suppress installation from Settings or hide any unrelated notification. */
+export async function dismissUpdateBanner() {
+  const update = useUpdates.getState()
+  if (update.phase !== 'available' || !update.version) return
+  await Promise.all([update.dismiss(), useNotifications.getState().markSeen('rel:' + update.version)])
+}
+
 let checksStarted = false
 
 export function startNotificationChecks() {
@@ -345,8 +361,9 @@ export function startNotificationChecks() {
 
   let lastAvailKey = ''
   useUpdates.subscribe((u) => {
-    const key = u.phase === 'available' ? `${u.version ?? ''}:${u.notes ?? ''}` : ''
-    if (!key || key === lastAvailKey) return
+    const offered = u.phase === 'available' || u.phase === 'downloading'
+    const key = offered ? `${u.version ?? ''}:${u.notes ?? ''}` : ''
+    if (key === lastAvailKey) return
     lastAvailKey = key
     const st = useNotifications.getState()
     if (!st.currentVersion) {
@@ -361,7 +378,7 @@ export function startNotificationChecks() {
           .filter((x): x is Extract<NotificationItem, { kind: 'announcement' }> => x.kind === 'announcement')
           .map((x) => x.announcement),
         releases: st.items
-          .filter((x): x is Extract<NotificationItem, { kind: 'release' }> => x.kind === 'release')
+          .filter((x): x is Extract<NotificationItem, { kind: 'release' }> => x.kind === 'release' && !x.synthetic)
           .map((x) => x.release),
       },
       { phase: u.phase, version: u.version, notes: u.notes },

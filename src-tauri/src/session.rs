@@ -69,7 +69,7 @@ macro_rules! trace {
 }
 
 fn redact(url: &Url) -> String {
-    format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or("?"), url.path())
+    format!("{}://{}", url.scheme(), url.host_str().unwrap_or("?"))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -147,12 +147,16 @@ fn extract_expires(obj: &serde_json::Map<String, serde_json::Value>, now: i64) -
     now.saturating_add(DEFAULT_TOKEN_TTL_SECS)
 }
 
+fn is_valid_vk_token(token: &str) -> bool {
+    !token.is_empty() && token.len() <= 2048 && token.bytes().all(|b| b.is_ascii_graphic())
+}
+
 fn extract_from_obj(obj: &serde_json::Map<String, serde_json::Value>, body_uid: Option<i64>, page_uid: Option<i64>, now: i64) -> Option<WebToken> {
     let token = obj
         .get("access_token")
         .or_else(|| obj.get("token"))
         .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())?;
+        .filter(|s| is_valid_vk_token(s))?;
     let user_id = positive_uid(obj.get("user_id"))
         .or_else(|| positive_uid(obj.get("uid")))
         .or(body_uid)
@@ -933,6 +937,9 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .resizable(true)
         .visible(false)
         .center()
+        .on_navigation(is_vk_allowed_navigation)
+        .on_download(|_, _| false)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_page_load(move |window, payload| {
             let url = payload.url();
             trace!("page load {:?} {}", payload.event(), redact(url));
@@ -959,7 +966,37 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 fn is_vk_page(url: &Url) -> bool {
-    url.scheme() == "https" && matches!(url.host_str(), Some("vk.ru" | "vk.com"))
+    url.scheme() == "https"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port_or_known_default() == Some(443)
+        && matches!(url.host_str(), Some("vk.ru" | "vk.com"))
+}
+
+fn is_vk_allowed_navigation(url: &Url) -> bool {
+    if url.as_str() == "about:blank" {
+        return true;
+    }
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port_or_known_default() != Some(443)
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    host == "vk.ru"
+        || host.ends_with(".vk.ru")
+        || host == "vk.com"
+        || host.ends_with(".vk.com")
+}
+
+fn clear_idle_storage(w: &WebviewWindow) {
+    if w.url().ok().is_some_and(|u| is_idle_url(&u)) {
+        let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
+    }
 }
 
 fn is_idle_url(url: &Url) -> bool {
@@ -1032,9 +1069,9 @@ pub fn login_window_closed(app: &AppHandle) {
         }
     }
     if signed_out {
-        let _ = app.emit("session:logged-out", ());
+        let _ = app.emit_to("main", "session:logged-out", ());
     }
-    let _ = app.emit("session:login-closed", ());
+    let _ = app.emit_to("main", "session:login-closed", ());
 }
 
 fn spawn_offline_retry(app: &AppHandle, start_epoch: u64) {
@@ -1044,7 +1081,7 @@ fn spawn_offline_retry(app: &AppHandle, start_epoch: u64) {
     let cancel = Arc::clone(&app.state::<SessionState>().cancel_offline);
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
-        let _ = app.emit("session:busy", true);
+        let _ = app.emit_to("main", "session:busy", true);
         let mut round = 0;
         loop {
             let st = app.state::<SessionState>();
@@ -1085,7 +1122,7 @@ fn spawn_offline_retry(app: &AppHandle, start_epoch: u64) {
         }
         OFFLINE_RETRYING.store(false, Ordering::SeqCst);
         if !BEING_PATIENT.load(Ordering::SeqCst) {
-            let _ = app.emit("session:busy", false);
+            let _ = app.emit_to("main", "session:busy", false);
         }
     });
 }
@@ -1140,7 +1177,7 @@ fn spawn_login_watcher(app: &AppHandle, start_epoch: u64) {
             let Ok(url) = w.url() else { continue };
             if let Some(target) = desktop_redirect_for_mobile(&url, true) {
                 if !is_vk_auth_path(&url) && st.allow_mobile_redirect(Instant::now()) {
-                    trace!("login watcher: redirecting {} to {}", redact(&url), target);
+                    trace!("VK login watcher: redirecting {}", redact(&url));
                     last_url = None;
                     let _ = w.navigate(target.parse().expect("desktop vk url"));
                     continue;
@@ -1184,7 +1221,7 @@ fn on_page_loaded(app: &AppHandle, window: &WebviewWindow, url: &Url) {
     // (throttled so a server redirect can never loop). Both vk.ru and vk.com are supported directly.
     if let Some(target) = desktop_redirect_for_mobile(url, visible) {
         if !is_vk_auth_path(url) && !st.is_logging_out() && st.allow_mobile_redirect(Instant::now()) {
-            trace!("redirecting {} back to {} for session check", redact(url), target);
+            trace!("redirecting {} for VK session check", redact(url));
             let _ = window.navigate(target.parse().expect("vk target url"));
             return;
         }
@@ -1239,10 +1276,10 @@ fn on_page_loaded(app: &AppHandle, window: &WebviewWindow, url: &Url) {
                 let wait = patience(round);
                 // the journal hears about it now and then, not every minute of a long VK outage
                 if round < 3 || round % 10 == 0 {
-                    let why = if is_busy(e) { "VK asked to try again" } else { e.as_str() };
+                    let why = if is_busy(e) { "VK asked to try again" } else { "VK not ready" };
                     trace!("no token yet ({why}), trying again in {}s", wait.as_secs());
                 }
-                let _ = app.emit("session:busy", true);
+                let _ = app.emit_to("main", "session:busy", true);
                 let notified = cancel.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
@@ -1267,7 +1304,7 @@ fn on_page_loaded(app: &AppHandle, window: &WebviewWindow, url: &Url) {
                 result = refresh(&app, start_epoch).await;
             }
             BEING_PATIENT.store(false, Ordering::SeqCst);
-            let _ = app.emit("session:busy", false);
+            let _ = app.emit_to("main", "session:busy", false);
         }
         let st = app.state::<SessionState>();
         if st.epoch() != start_epoch {
@@ -1284,14 +1321,14 @@ fn on_page_loaded(app: &AppHandle, window: &WebviewWindow, url: &Url) {
                 finish_visible_login_window(&app, start_epoch).await;
             }
             Err(e) if still_hidden && is_signed_out(&e) => {
-                trace!("no VK session ({e}), showing the login screen");
+                trace!("no VK session, showing the login screen");
                 if st.set_signed_out_if_epoch(start_epoch) {
-                    let _ = app.emit("session:logged-out", ());
+                    let _ = app.emit_to("main", "session:logged-out", ());
                 }
             }
             // a patient loop is already waiting for VK: this check leaves it to that one
-            Err(e) if still_hidden => trace!("still waiting for VK ({e})"),
-            Err(e) => trace!("login window: not signed in yet ({e})"),
+            Err(_) if still_hidden => trace!("still waiting for VK"),
+            Err(_) => trace!("VK login window: not signed in yet"),
         }
     });
 }
@@ -1380,6 +1417,10 @@ async fn refresh(app: &AppHandle, start_epoch: u64) -> Result<WebToken, String> 
     *last = Some(Instant::now());
 
     let window = app.get_webview_window(SESSION_LABEL).ok_or("session window missing")?;
+    let current_url = window.url().map_err(|_| "session window url unavailable".to_string())?;
+    if !is_vk_page(&current_url) {
+        return Err("session window off vk origin".to_string());
+    }
     let nonce = uuid::Uuid::new_v4().simple().to_string();
     let res = match eval_value(&window, token_script(&nonce)).await {
         Err(e) => Err(e),
@@ -1441,7 +1482,7 @@ async fn refresh(app: &AppHandle, start_epoch: u64) -> Result<WebToken, String> 
                 Some(was_ready) => {
                     trace!("token ok (expires in {}s)", tok.expires - now_secs());
                     if !was_ready {
-                        let _ = app.emit("session:ready", serde_json::json!({ "userId": tok.user_id }));
+                        let _ = app.emit_to("main", "session:ready", serde_json::json!({ "userId": tok.user_id }));
                     }
                     Ok(tok)
                 }
@@ -1453,7 +1494,15 @@ async fn refresh(app: &AppHandle, start_epoch: u64) -> Result<WebToken, String> 
         }
         Err(e) => {
             drop(last);
-            trace!("token failed: {e}");
+            // Log only the local category. Never include a provider payload.
+            let reason = if is_signed_out(&e) {
+                "rejected"
+            } else if is_busy(&e) {
+                "busy"
+            } else {
+                "unavailable"
+            };
+            trace!("VK session check: {reason}");
             Err(e)
         }
     }
@@ -1481,7 +1530,7 @@ pub async fn get_auth_token(app: &AppHandle) -> Result<AuthToken, String> {
         Ok(t) => Ok(AuthToken { access_token: t.access_token, is_browser: false }),
         Err(e) => {
             if is_signed_out(&e) && st.set_signed_out_if_epoch(start_epoch) {
-                let _ = app.emit("session:logged-out", ());
+                let _ = app.emit_to("main", "session:logged-out", ());
             }
             Err(e)
         }
@@ -1513,14 +1562,15 @@ pub async fn session_login(app: AppHandle) -> Result<(), String> {
     }
     if let Some(grant) = st.browser_grant() {
         let user = st.status().user;
-        let _ = app.emit(
+        let _ = app.emit_to(
+            "main",
             "session:ready",
             serde_json::json!({ "userId": grant.user_id, "browser": true, "user": user }),
         );
         return Ok(());
     }
     if let Some(token) = st.valid_web_token(0) {
-        let _ = app.emit("session:ready", serde_json::json!({ "userId": token.user_id }));
+        let _ = app.emit_to("main", "session:ready", serde_json::json!({ "userId": token.user_id }));
         return Ok(());
     }
     crate::vk_oauth::clear_credential();
@@ -1685,7 +1735,7 @@ pub(crate) async fn login_via_browser(app: &AppHandle) -> Result<SessionStatus, 
 
                 if let Some(w) = app.get_webview_window(SESSION_LABEL) {
                     wait_vk_idle_complete(&w, &st, epoch, started_before).await;
-                    let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
+                    clear_idle_storage(&w);
                 }
 
                 let mut res = refresh(&app, epoch).await;
@@ -1707,7 +1757,7 @@ pub(crate) async fn login_via_browser(app: &AppHandle) -> Result<SessionStatus, 
                         .await
                         {
                             wait_vk_idle_complete(&w, &st, epoch, alt_started).await;
-                            let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
+                            clear_idle_storage(&w);
                             res = refresh(&app, epoch).await;
                         }
                     }
@@ -1743,11 +1793,11 @@ pub(crate) async fn login_via_browser(app: &AppHandle) -> Result<SessionStatus, 
                     "Не удалось очистить прежние cookies VK.",
                 )
                 .await;
-                let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
+                clear_idle_storage(&w);
                 let _ = w.navigate(IDLE_URL.parse().expect("idle url"));
             }
             if st.finish_browser_login_aborted(st.epoch()) {
-                let _ = app.emit("session:logged-out", ());
+                let _ = app.emit_to("main", "session:logged-out", ());
             }
         }
     }
@@ -1799,7 +1849,7 @@ pub(crate) async fn apply_extension_cookies(
 
     if let Some(w) = app.get_webview_window(SESSION_LABEL) {
         wait_vk_idle_complete(&w, &st, epoch, started_before).await;
-        let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
+        clear_idle_storage(&w);
     }
 
     let mut res = refresh(app, epoch).await;
@@ -1819,7 +1869,7 @@ pub(crate) async fn apply_extension_cookies(
             .await
             {
                 wait_vk_idle_complete(&w, &st, epoch, alt_started).await;
-                let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
+                clear_idle_storage(&w);
                 res = refresh(app, epoch).await;
             }
         }
@@ -1828,7 +1878,8 @@ pub(crate) async fn apply_extension_cookies(
 
     match res {
         Ok(tok) => {
-            let _ = app.emit(
+            let _ = app.emit_to(
+                "main",
                 "session:ready",
                 serde_json::json!({ "userId": tok.user_id }),
             );
@@ -1848,7 +1899,7 @@ pub(crate) async fn apply_extension_cookies(
                     let _ = w.navigate(IDLE_URL.parse().expect("idle url"));
                 }
                 if st.finish_browser_login_aborted(st.epoch()) {
-                    let _ = app.emit("session:logged-out", ());
+                    let _ = app.emit_to("main", "session:logged-out", ());
                 }
             }
             Ok(false)
@@ -1885,8 +1936,9 @@ pub async fn session_logout(app: AppHandle) -> Result<(), String> {
     };
     if st.is_logout_still_active(logout_epoch) {
         st.clear_logging_out();
-        let _ = app.emit("session:logged-out", ());
+        let _ = app.emit_to("main", "session:logged-out", ());
     }
+    crate::browser_login::clear_saved_profiles(&app).await;
     result
 }
 
@@ -2168,6 +2220,38 @@ mod tests {
         assert!(is_vk_page(&Url::parse("https://vk.com/feed").unwrap()));
         assert!(!is_vk_page(&Url::parse("https://m.vk.ru/audio").unwrap()));
         assert!(!is_vk_page(&Url::parse("https://vk.com.evil.test/").unwrap()));
+        for ok in [
+            "https://vk.ru/",
+            "https://vk.com/feed",
+            "https://www.vk.ru/",
+            "https://id.vk.ru/auth",
+            "https://id.vk.com/auth",
+            "https://m.id.vk.ru/auth",
+            "https://sso.vk.ru/login",
+            "https://login.vk.ru/?act=web_token",
+            "https://oauth.vk.com/authorize",
+            "https://m.vk.ru/audio",
+            "about:blank",
+        ] {
+            assert!(is_vk_allowed_navigation(&Url::parse(ok).unwrap()), "{ok}");
+        }
+        for bad in [
+            "https://evil.example/login",
+            "https://evilvk.ru/",
+            "https://evilvk.com/",
+            "https://vk.ru.evil.example/",
+            "http://vk.ru/",
+            "https://vk.ru:8443/",
+            "https://user@vk.ru/",
+            "javascript:alert(1)",
+        ] {
+            assert!(!is_vk_allowed_navigation(&Url::parse(bad).unwrap()), "{bad}");
+        }
+        assert!(is_valid_vk_token("vk1.a.valid_Token-123"));
+        assert!(!is_valid_vk_token(""));
+        assert!(!is_valid_vk_token("bad token with space"));
+        assert!(!is_valid_vk_token("bad\ntoken"));
+        assert!(!is_valid_vk_token(&"a".repeat(2049)));
 
         assert!(is_idle_url(&Url::parse(IDLE_URL).unwrap()));
         assert!(is_idle_url(&Url::parse(IDLE_URL_COM).unwrap()));

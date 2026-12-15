@@ -82,3 +82,31 @@
 .slider[data-orientation='vertical'] .fill {
   inset: auto 0 0 0;
 }
+
+.slider[data-tone='control'] {
+  height: 28px;
+  --track-active: 6px;
+  --track-scale: 1;
+}
+.slider[data-tone='control'] .track {
+  background-color: rgba(235, 237, 255, 0.23);
+}
+.slider[data-tone='control'] .fill {
+  background-color: var(--accent-text);
+}
+.knob {
+  position: absolute;
+  pointer-events: none;
+  width: 14px;
+  height: 14px;
+  background: #f7f7ff;
+  box-shadow: 0 0 0 1px #0003, 0 2px 7px #0008;
+  border-radius: 50%;
+  transform: translateX(-50%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .knob { transition: transform 140ms ease-out; }
+  :global(html:not([data-low-power])) .slider:is(:hover, :focus-visible, [data-dragging]) .knob {
+    transform: translateX(-50%) scale(1.13);
+  }
+}

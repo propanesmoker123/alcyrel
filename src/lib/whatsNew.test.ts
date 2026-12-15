@@ -47,3 +47,9 @@ describe('«Что нового»', () => {
     expect(await takeWhatsNew('0.2.11')).toBeNull()
   })
 })
+
+test('a legacy v-prefixed marker is consumed only once, even during simultaneous startups', async () => {
+  await rememberWhatsNew('v0.4.0+old', 'Обновление Alcyrel')
+  const notes = await Promise.all([takeWhatsNew('0.4.0'), takeWhatsNew('0.4.0')])
+  expect(notes.filter(Boolean)).toEqual([{ version: '0.4.0', notes: 'Обновление Alcyrel' }])
+})

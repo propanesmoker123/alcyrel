@@ -1,5 +1,6 @@
 import { Button, Spinner } from '../components/controls'
 import { ServiceSignIn } from '../components/ServiceSignIn'
+import { ChromeLoginButton } from '../onboarding/ChromeLoginButton'
 import { useSpotifySession } from './session'
 import { SpotifyBrowserAccount, useSpotifyBrowserAccount } from './SpotifyBrowserAccount'
 
@@ -39,6 +40,7 @@ export function SpotifySignIn() {
   return (
     <ServiceSignIn service="spotify">
       <SpotifyLoginButtons />
+      {!loginOpen && !loginPending && !browserPending && <ChromeLoginButton service="spotify" />}
       {error && <p role="alert">{error}</p>}
       {!browserPending && loginGuidance && <p role="status">{loginGuidance}</p>}
       {!loginOpen && !loginPending && !browserPending && <SpotifyBrowserAccount signIn />}

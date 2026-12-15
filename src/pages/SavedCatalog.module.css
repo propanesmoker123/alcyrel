@@ -1,0 +1,176 @@
+.catalog, .detail { container: collection / inline-size; min-width: 0; }
+.catalog .cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 302px), 1fr));
+  gap: 12px;
+  min-width: 0;
+  background: none;
+  box-shadow: none;
+  padding: 0;
+}
+.card, .hero {
+  --field: color-mix(in oklab, var(--sleeve) 13%, #11141d);
+  background: radial-gradient(ellipse at 2% 5%, color-mix(in oklab,var(--sleeve) 24%,transparent), transparent 78%),
+    linear-gradient(122deg,var(--field),#171922);
+  border-radius: 17px;
+  box-shadow: inset 0 0 0 1px color-mix(in oklab,var(--sleeve) 21%,#ffffff08);
+  min-width: 0;
+}
+.card { display: flex; align-items: center; }
+.card .open {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  gap: 13px;
+  color: #f3f5ff;
+  align-self: stretch;
+  min-height: 110px;
+  padding: 15px 3px 15px 15px;
+  border-radius: 17px;
+  background: transparent;
+  cursor: pointer;
+}
+.card:is(:hover, :focus-within) {
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--sleeve) 42%,#ffffff12), 0 9px 23px #06071125;
+}
+.sleeve {
+  --size: 70px;
+  position: relative;
+  flex: 0 0 auto;
+  width: var(--size);
+  height: var(--size);
+  margin-right: calc(var(--size) * .19);
+  isolation: isolate;
+}
+.sleeve[data-large] { --size: clamp(112px, 16cqw, 158px); }
+.record {
+  position: absolute;
+  top: 3%;
+  left: 25%;
+  width: 94%;
+  height: 94%;
+  background: radial-gradient(circle,#12121a 0 3%,var(--sleeve) 3.2% 26%,transparent 26.4%),
+    repeating-radial-gradient(circle,#ffffff14 0 1px,transparent 1px 3px),
+    conic-gradient(from 64deg,#0d0e17,#ffffff55 5%,#0d0e17 20% 44%,#ffffff42 54%,#12141c 79%);
+  background-color: #12131a;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px #ffffff18, 0 3px 6px #0005;
+  z-index: -1;
+}
+.sleeve .art, .abstract {
+  box-shadow: 0 4px 11px #05060e4d, 0 0 0 1px #ffffff16;
+}
+.abstract {
+  width: 100%;
+  height: 100%;
+  display: grid;
+  place-items: center;
+  border-radius: 15%;
+  background: radial-gradient(circle at 72% 21%, #ffffff44, transparent 46%),
+    linear-gradient(140deg, var(--sleeve), color-mix(in oklab,var(--sleeve) 32%,#0a0c15));
+  color: #fff;
+}
+.open .caption { min-width: 0; }
+.open .caption strong {
+  font: 635 15px/19px var(--font-display);
+  letter-spacing: -.019em;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+.cards .caption small { color: #c4cbd9; font: 470 12.5px/17px var(--font); margin-top: 5px; }
+.cards .caption .date { color: #b6bfd1; margin-top: 1px; }
+.cards .caption .hint {
+  color: color-mix(in oklab,var(--sleeve) 34%,white);
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+.hint svg { flex: 0 0 auto; }
+.hint span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.play, .pagination button {
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  height: 34px;
+  width: 34px;
+  border-radius: 50%;
+  background: #ffffff10;
+  box-shadow: inset 0 0 0 1px #ffffff0f;
+  color: #e8ebf3;
+}
+.play { margin: 0 14px 0 4px; padding-left: 2px; }
+.play:is(:hover,:focus-visible) {
+  color: #101520;
+  background: color-mix(in oklab,var(--sleeve) 62%,white);
+}
+.pagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 7px;
+  margin: -4px 0 12px;
+  font: 510 13px/18px var(--font);
+  color: #c4cbdb;
+}
+.pagination span { margin-right: 5px; font-variant-numeric: tabular-nums; }
+.pagination button { border-radius: 10px; height: 30px; width: 30px; }
+.pagination button[aria-disabled=true] { opacity: .43; cursor: default; }
+.pagination button:not([aria-disabled=true]):hover { background: #ffffff18; }
+.catalog button:focus-visible, .detail button:focus-visible { outline: 2px solid #d5e5ff; outline-offset: 1px; }
+
+.hero {
+  padding: clamp(16px,2.4cqw,27px);
+  display: flex;
+  gap: clamp(20px, 3cqw, 35px);
+  align-items: center;
+  margin-bottom: 19px;
+  border-radius: 22px;
+  --action-bg: color-mix(in oklab,var(--sleeve) 62%,white);
+  --action-ink: #0c0f1b;
+  --accent-soft: color-mix(in oklab,var(--sleeve) 17%,#ffffff0d);
+  --accent-text: color-mix(in oklab,var(--sleeve) 30%,white);
+}
+.heading { flex: 1; min-width: 0; }
+.saved { color: #b6d5ca; font: 475 13px/18px var(--font); margin: -5px 0 12px; }
+.heading > div:first-child { padding-top: 0; }
+.heading h1 { font-size: clamp(24px, 3cqw, 35px); line-height: 1.15; }
+.actions { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; }
+@container collection (max-width: 740px) {
+  .catalog .cards { grid-template-columns: repeat(auto-fill,minmax(min(100%,266px),1fr)); gap: 10px; }
+  .sleeve:not([data-large]) { --size: 61px; }
+  .card .open { padding-left: 13px; gap: 10px; }
+  .card .play { margin-right: 11px; }
+  .hero .sleeve { --size: 102px; }
+}
+@container collection (max-width: 610px) {
+  .shuffleLabel { display: none; }
+  .hero .sleeve { --size: 80px; }
+  .actions { gap: 7px; }
+}
+@container collection (max-width: 458px) {
+  .hero { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 14px 18px; }
+  .hero .heading { display: contents; }
+  .hero .heading > div:first-child { padding-block: 0; }
+  .hero .sleeve { --size: 63px; }
+  .heading h1 { font-size: 21px; }
+  .hero .actions { grid-column: 1 / -1; }
+  .actions button[data-variant=tinted] { padding-inline: 12px; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) :is(.cards, .hero) { animation: reveal .32s var(--ease-out); }
+  :global(html:not([data-low-power])) .card { transition: box-shadow .22s ease-out; }
+  :global(html:not([data-low-power])) .card .record { transition: transform .48s cubic-bezier(.15,.83,.3,1); }
+  :global(html:not([data-low-power])) .card:is(:hover,:focus-within) .record { transform: translateX(5%) rotate(54deg); }
+  :global(html:not([data-low-power])) .card .play { transition: color .2s ease-out, background-color .2s ease-out, transform .2s ease-out; }
+  :global(html:not([data-low-power])) .card .play:hover { transform: scale(1.05); }
+  @keyframes reveal { from { opacity: .62; transform: translateY(5px); } to { opacity: 1; transform: none; } }
+}
+@media (forced-colors: active) {
+  .card, .hero { border: 1px solid CanvasText; }
+  .catalog button:focus-visible,.detail button:focus-visible { outline-color: Highlight; }
+}

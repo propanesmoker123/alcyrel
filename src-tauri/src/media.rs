@@ -28,12 +28,27 @@ pub(crate) fn safe_duration(secs: f64) -> Duration {
 
 pub(crate) fn sanitize_cover_url(raw: Option<&str>) -> Option<&str> {
     let s = raw?.trim();
-    if s.is_empty() {
+    if s.is_empty() || s.len() > 2048 {
+        return None;
+    }
+    let authority_has_at = s
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
+    if authority_has_at {
         return None;
     }
     url::Url::parse(s)
         .ok()
-        .filter(|u| u.scheme() == "https" && u.host_str().is_some())
+        .filter(|u| {
+            if u.scheme() != "https"
+                || u.port().is_some()
+                || !u.username().is_empty()
+                || u.password().is_some()
+            {
+                return false;
+            }
+            matches!(u.host(), Some(url::Host::Domain(host)) if host.contains('.') && !host.eq_ignore_ascii_case("localhost") && !host.ends_with(".localhost"))
+        })
         .map(|_| s)
 }
 
@@ -162,5 +177,10 @@ mod tests {
         assert_eq!(sanitize_cover_url(Some("file:///C:/secret.png")), None);
         assert_eq!(sanitize_cover_url(Some("data:image/png;base64,AAA")), None);
         assert_eq!(sanitize_cover_url(Some("not a url")), None);
+        assert_eq!(sanitize_cover_url(Some("https://127.0.0.1/a.jpg")), None);
+        assert_eq!(sanitize_cover_url(Some("https://localhost/a.jpg")), None);
+        assert_eq!(sanitize_cover_url(Some("https://i.scdn.co:8443/a.jpg")), None);
+        assert_eq!(sanitize_cover_url(Some("https://user@i.scdn.co/a.jpg")), None);
+        assert_eq!(sanitize_cover_url(Some("https://@i.scdn.co/a.jpg")), None);
     }
 }

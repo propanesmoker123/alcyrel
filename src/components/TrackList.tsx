@@ -188,6 +188,9 @@ export function TrackList({ tracks, queueSource, queueMeta, playlist, showAlbum 
   const listRef = useRef<HTMLDivElement>(null)
   const [margin, setMargin] = useState(0)
   const currentKey = usePlayer((p) => p.current?.key)
+  const localId = queueMeta?.localPlaylistId
+  const currentIndex = usePlayer((p) => localId && p.source?.localPlaylistId === localId && p.queue
+    ? p.queue.order[p.queue.pos] : -1)
   const isPlaying = usePlayer((p) => p.isPlaying)
 
   useLayoutEffect(() => {
@@ -222,8 +225,10 @@ export function TrackList({ tracks, queueSource, queueMeta, playlist, showAlbum 
     const { tracks: curTracks, source: curSource, resolvedMeta: curMeta } = ctxRef.current
     const t = curTracks[index]
     if (!t) return
-    // the track that is already on pauses or resumes instead of starting over
-    if (t.key === usePlayer.getState().current?.key) return usePlayer.getState().toggle()
+    const player = usePlayer.getState()
+    const local = curMeta?.localPlaylistId
+    const sameOccurrence = !local || (local === player.source?.localPlaylistId && player.queue?.order[player.queue.pos] === index)
+    if (t.key === player.current?.key && sameOccurrence) return player.toggle()
     const at = curSource === curTracks ? index : curSource.findIndex((x) => x.key === t.key)
     usePlayer.getState().playList(curSource, Math.max(0, at), curMeta ? { source: curMeta } : undefined)
   }, [])
@@ -237,7 +242,7 @@ export function TrackList({ tracks, queueSource, queueMeta, playlist, showAlbum 
   const cols = third ? '28px minmax(0, 1.6fr) minmax(0, 1fr) 62px 52px 30px' : '28px minmax(0, 1fr) 62px 52px 30px'
 
   return (
-    <div style={{ ['--cols' as string]: cols }}>
+    <div className={s.tableWrap} data-album={showAlbum && !note || undefined} style={{ ['--cols' as string]: cols }}>
       {showHeader && (
         <div className={s.head} role="row">
           <span style={{ textAlign: 'center' }}>#</span>
@@ -251,7 +256,7 @@ export function TrackList({ tracks, queueSource, queueMeta, playlist, showAlbum 
       <div ref={listRef} className={s.list} role="table" style={{ height: v.getTotalSize() }}>
         {v.getVirtualItems().map((item) => {
           const t = tracks[item.index]
-          const isCurrent = t.key === currentKey
+          const isCurrent = t.key === currentKey && (!localId || currentIndex === item.index)
           return (
             <Row
               key={`${t.key}-${item.index}`}

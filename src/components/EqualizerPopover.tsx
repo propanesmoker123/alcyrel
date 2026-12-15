@@ -1,20 +1,27 @@
 import { AudioLines, Orbit, RotateCcw, Shield, ShieldCheck, Sparkles, Waves, X } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { AnimatePresence, motion } from 'motion/react'
+import { choiceIndex } from '../lib/choiceNavigation'
+import { useStill } from '../lib/useStill'
+import { cycleDialogFocus } from './useModalFocus'
+import { EQ_FFT_SIZE } from '../player/eqGraph'
 import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
-  type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import {
+  DEFAULT_EQ_RATE,
   EQ_BAND_LABELS,
+  EQ_FREQUENCIES,
+  eqLevels,
   EQ_PRESETS,
   isEqualizerActive,
   readEqualizerSpectrum,
@@ -35,20 +42,15 @@ const STAGE_PAD_RIGHT = 10
 const STAGE_PAD_TOP = 30
 const STAGE_PAD_BOTTOM = 27
 
-function buildStageCurveFreqs(w: number): number[] {
-  const plotW = Math.max(100, w - STAGE_PAD_LEFT - STAGE_PAD_RIGHT)
-  const colW = plotW / 10
-  const x0 = STAGE_PAD_LEFT + colW * 0.5
-  const out = new Array<number>(CURVE_SAMPLES)
-  for (let i = 0; i < CURVE_SAMPLES; i++) {
-    const x = STAGE_PAD_LEFT + (i / (CURVE_SAMPLES - 1)) * plotW
-    const oct = (x - x0) / colW
-    out[i] = 32 * Math.pow(2, oct)
-  }
-  return out
+// The 125 Hz column (and its octaves) is not exactly 128 Hz. Match the plotted axis to the sliders.
+function stageHz(position: number) {
+  const x = position * EQ_FREQUENCIES.length - 0.5
+  const i = Math.min(EQ_FREQUENCIES.length - 2, Math.max(0, Math.floor(x)))
+  const base = EQ_FREQUENCIES[i]
+  return base * (EQ_FREQUENCIES[i + 1] / base) ** (x - i)
 }
-
-const DEFAULT_CURVE_FREQS = buildStageCurveFreqs(484)
+const CURVE_HZ = Array.from({ length: CURVE_SAMPLES }, (_, i) => stageHz(i / (CURVE_SAMPLES - 1)))
+const BAR_HZ = Array.from({ length: SPECTRUM_BARS + 1 }, (_, i) => stageHz(i / SPECTRUM_BARS))
 
 function formatSignedDb(v: number): string {
   const rounded = Math.round(v * 10) / 10
@@ -70,6 +72,7 @@ export function EqualizerButton({
   className?: string
 }) {
   const popoverOpen = useEqualizer((eq) => eq.popoverOpen)
+  const eqMode = useEqualizer(eq => eq.eqMode === 'ready' && eq.attached === false ? 'direct' : eq.eqMode)
   const enabled = useEqualizer((eq) => eq.enabled)
   const presetId = useEqualizer((eq) => eq.presetId)
   const preampDb = useEqualizer((eq) => eq.preampDb)
@@ -79,7 +82,7 @@ export function EqualizerButton({
   const stereoWidth = useEqualizer((eq) => eq.stereoWidth)
   const reverb = useEqualizer((eq) => eq.reverb)
 
-  const active = isEqualizerActive({
+  const active = eqMode === 'ready' && isEqualizerActive({
     enabled,
     presetId,
     preampDb,
@@ -170,6 +173,10 @@ function BandSlider({
   onChange(v: number): void
 }) {
   const trackRef = useRef<HTMLDivElement>(null)
+  const colRef = useRef<HTMLDivElement>(null)
+  const rate = useEqualizer(s => s.sampleRate)
+  const hz = EQ_FREQUENCIES[index]
+  const outOfRange = rate !== null && hz >= rate / 2
   const [dragging, setDragging] = useState(false)
 
   const dbFromPointer = (clientY: number) => {
@@ -181,7 +188,7 @@ function BandSlider({
   }
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
-    if (e.button !== 0) return
+    if (outOfRange || e.button !== 0) return
     e.currentTarget.setPointerCapture(e.pointerId)
     setDragging(true)
     onChange(dbFromPointer(e.clientY))
@@ -199,6 +206,7 @@ function BandSlider({
   }
 
   const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (outOfRange) return
     const step = e.shiftKey ? 2 : 0.5
     if (e.key === 'ArrowUp' || e.key === 'ArrowRight') {
       e.preventDefault()
@@ -215,13 +223,21 @@ function BandSlider({
     }
   }
 
-  const onWheel = (e: ReactWheelEvent<HTMLDivElement>) => {
-    e.preventDefault()
-    e.stopPropagation()
-    onChange(value + (e.deltaY < 0 ? 0.5 : -0.5))
-  }
+  useEffect(() => {
+    const el = colRef.current
+    if (!el || outOfRange) return
+    const adjust = (event: WheelEvent) => {
+      if (event.ctrlKey || !event.deltaY) return
+      event.preventDefault()
+      event.stopPropagation()
+      const store = useEqualizer.getState()
+      store.setBand(index, store.bands[index] + (event.deltaY < 0 ? 0.5 : -0.5))
+    }
+    el.addEventListener('wheel', adjust, { passive: false })
+    return () => el.removeEventListener('wheel', adjust)
+  }, [index, outOfRange])
 
-  const displayVal = enabled ? value : 0
+  const displayVal = value
   const norm = ((displayVal + 12) / 24) * 100
   const fillBottom = displayVal >= 0 ? 50 : norm
   const fillHeight = Math.abs(norm - 50)
@@ -229,12 +245,15 @@ function BandSlider({
 
   return (
     <div
+      ref={colRef}
       className={s.bandCol}
+      aria-disabled={outOfRange || undefined}
+      title={outOfRange ? 'Полоса выше рабочей частоты. Настройка сохранена.' : hz + ' Гц · Стрелки ±0,5 дБ · 0 для сброса'}
       data-dragging={dragging || undefined}
       data-modified={nonZero || undefined}
       role="slider"
-      tabIndex={0}
-      aria-label={`Частота ${EQ_BAND_LABELS[index]} Гц`}
+      tabIndex={outOfRange ? -1 : 0}
+      aria-label={`Частота ${hz} Гц`}
       aria-orientation="vertical"
       aria-valuemin={-12}
       aria-valuemax={12}
@@ -244,9 +263,8 @@ function BandSlider({
       onPointerMove={onPointerMove}
       onPointerUp={finish}
       onPointerCancel={() => setDragging(false)}
-      onDoubleClick={() => onChange(0)}
+      onDoubleClick={() => !outOfRange && onChange(0)}
       onKeyDown={onKeyDown}
-      onWheel={onWheel}
     >
       <span className={s.bandValue} data-visible={dragging || undefined}>
         {value > 0 ? `+${value.toFixed(1)}` : value.toFixed(1)}
@@ -297,37 +315,24 @@ function EqCurveCanvas({
   clarity: number
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const isPlaying = usePlayer((p) => p.isPlaying)
+  const rate = useEqualizer(s => s.sampleRate) ?? DEFAULT_EQ_RATE
+  const available = useEqualizer(s => s.eqMode === 'ready' && s.attached === true && s.sampleRate !== null)
+  const isPlaying = usePlayer((p) => p.isPlaying) && available
   const visible = useWindowVisibility((w) => w.visible)
-  const reduced = useReducedMotion()
+  const reduced = useStill()
 
   const fftBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null)
   const smoothBarsRef = useRef<Float32Array | null>(null)
   const peakCapsRef = useRef<Float32Array | null>(null)
   const peakVelRef = useRef<Float32Array | null>(null)
   const displayCurveRef = useRef<Float32Array | null>(null)
-  const targetCurveRef = useRef<Float32Array>(new Float32Array(CURVE_SAMPLES))
-  const freqsWidthRef = useRef(0)
-  const freqsRef = useRef<number[]>(DEFAULT_CURVE_FREQS)
-
-  // Update target acoustic curve whenever EQ params change
-  useEffect(() => {
-    targetCurveRef.current = sampleResponseCurveDb(freqsRef.current, { enabled, bands, bassBoost, clarity })
-  }, [enabled, bands, bassBoost, clarity])
-
   useEffect(() => {
     if (!open || !visible) return
     let raf = 0
     let disposed = false
     let lastTs = typeof performance !== 'undefined' ? performance.now() : 0
 
-    const initW = canvasRef.current?.clientWidth || 484
-    if (initW > 0 && Math.abs(initW - freqsWidthRef.current) > 1) {
-      freqsWidthRef.current = initW
-      freqsRef.current = buildStageCurveFreqs(initW)
-    }
-    const target = sampleResponseCurveDb(freqsRef.current, { enabled, bands, bassBoost, clarity })
-    targetCurveRef.current = target
+    const target = sampleResponseCurveDb(CURVE_HZ, { enabled, bands, bassBoost, clarity }, rate)
 
     if (!displayCurveRef.current) {
       displayCurveRef.current = new Float32Array(target)
@@ -340,6 +345,7 @@ function EqCurveCanvas({
 
     const paintFrame = (now: number) => {
       if (disposed) return
+      if (!reduced && now > lastTs && now - lastTs < 30) { raf = requestAnimationFrame(paintFrame); return }
       const dt = Math.min(0.05, Math.max(0.008, (now - lastTs) / 1000))
       lastTs = now
 
@@ -349,11 +355,6 @@ function EqCurveCanvas({
       const h = canvas.clientHeight
       if (w <= 0 || h <= 0) return
 
-      if (Math.abs(w - freqsWidthRef.current) > 1) {
-        freqsWidthRef.current = w
-        freqsRef.current = buildStageCurveFreqs(w)
-        targetCurveRef.current = sampleResponseCurveDb(freqsRef.current, { enabled, bands, bassBoost, clarity })
-      }
 
       const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1)
       const pw = Math.round(w * dpr)
@@ -377,8 +378,8 @@ function EqCurveCanvas({
       const plotW = Math.max(80, plotRight - plotLeft)
       const plotH = Math.max(24, h - STAGE_PAD_TOP - STAGE_PAD_BOTTOM)
       const yForDb = (db: number) => {
-        const soft = Math.abs(db) <= 11 ? db : Math.sign(db) * (11 + 1.45 * Math.tanh((Math.abs(db) - 11) / 4))
-        return STAGE_PAD_TOP + ((12 - soft) / 24) * plotH
+        const plotted = Math.min(12, Math.max(-12, db))
+        return STAGE_PAD_TOP + ((12 - plotted) / 24) * plotH
       }
       const zeroY = yForDb(0)
 
@@ -396,9 +397,9 @@ function EqCurveCanvas({
         ctx.restore()
       }
 
-      // Smoothly morph displayed curve toward target curve (fluid preset transitions!)
+      // Smooth the curve between presets without changing the slider scale.
       const disp = displayCurveRef.current!
-      const tgt = targetCurveRef.current
+      const tgt = target
       const curveAlpha = reduced ? 1 : 1 - Math.exp(-16 * dt)
       let curveSettled = true
       for (let i = 0; i < CURVE_SAMPLES; i++) {
@@ -411,7 +412,7 @@ function EqCurveCanvas({
         }
       }
 
-      // Live 60fps FFT spectrum with silky smoothing + peak-hold gravity caps
+      // Log-frequency FFT spectrum with smoothed peak markers.
       const smoothBars = smoothBarsRef.current!
       const peakCaps = peakCapsRef.current!
       const peakVel = peakVelRef.current!
@@ -420,7 +421,7 @@ function EqCurveCanvas({
       if (!reduced) {
         let gotBins = false
         if (isPlaying) {
-          if (!fftBufRef.current) fftBufRef.current = new Uint8Array(new ArrayBuffer(512))
+          if (!fftBufRef.current) fftBufRef.current = new Uint8Array(new ArrayBuffer(EQ_FFT_SIZE / 2))
           gotBins = readEqualizerSpectrum(fftBufRef.current)
         }
         const bins = fftBufRef.current
@@ -441,11 +442,10 @@ function EqCurveCanvas({
 
         for (let b = 0; b < SPECTRUM_BARS; b++) {
           let targetMag = 0
-          if (gotBins && bins) {
-            const f0 = 28 * Math.pow(16500 / 28, b / SPECTRUM_BARS)
-            const f1 = 28 * Math.pow(16500 / 28, (b + 1) / SPECTRUM_BARS)
-            const i0 = Math.min(bins.length - 1, Math.max(1, Math.floor((f0 / 22050) * bins.length)))
-            const i1 = Math.min(bins.length - 1, Math.max(i0, Math.ceil((f1 / 22050) * bins.length)))
+          if (gotBins && bins && BAR_HZ[b] < rate / 2) {
+            const binHz = rate / (2 * bins.length)
+            const i0 = Math.min(bins.length - 1, Math.max(1, Math.round(BAR_HZ[b] / binHz)))
+            const i1 = Math.min(bins.length - 1, Math.max(i0, Math.round(BAR_HZ[b + 1] / binHz) - 1))
             let peakBin = 0
             for (let k = i0; k <= i1; k++) {
               const v = bins[k] ?? 0
@@ -494,6 +494,7 @@ function EqCurveCanvas({
       // Build smooth quadratic acoustic response path across the 10-band stage
       const pts: { x: number; y: number }[] = []
       for (let i = 0; i < CURVE_SAMPLES; i++) {
+        if (CURVE_HZ[i] > rate / 2) break
         pts.push({
           x: plotLeft + (i / (CURVE_SAMPLES - 1)) * plotW,
           y: yForDb(disp[i] ?? 0),
@@ -515,7 +516,7 @@ function EqCurveCanvas({
       // Translucent vertical gradient ribbon between curve and 0 dB axis
       if (enabled) {
         traceCurve()
-        ctx.lineTo(plotRight, zeroY)
+        ctx.lineTo(pts[pts.length - 1].x, zeroY)
         ctx.lineTo(plotLeft, zeroY)
         ctx.closePath()
         const fillGrad = ctx.createLinearGradient(0, STAGE_PAD_TOP, 0, h - STAGE_PAD_BOTTOM)
@@ -568,11 +569,17 @@ function EqCurveCanvas({
     }
 
     paintFrame(lastTs)
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+      cancelAnimationFrame(raf)
+      paintFrame(performance.now())
+    })
+    if (canvasRef.current) observer?.observe(canvasRef.current)
     return () => {
+      observer?.disconnect()
       disposed = true
       cancelAnimationFrame(raf)
     }
-  }, [open, visible, isPlaying, enabled, bands, bassBoost, clarity, reduced])
+  }, [open, visible, isPlaying, enabled, bands, bassBoost, clarity, rate, reduced])
 
   return <canvas ref={canvasRef} className={s.canvas} aria-hidden="true" />
 }
@@ -589,7 +596,10 @@ export function EqualizerPopover() {
   const clarity = useEqualizer((eq) => eq.clarity)
   const stereoWidth = useEqualizer((eq) => eq.stereoWidth)
   const reverb = useEqualizer((eq) => eq.reverb)
-  const eqMode = useEqualizer((eq) => eq.eqMode)
+  const eqMode = useEqualizer(eq => eq.eqMode === 'ready' && eq.attached === false ? 'direct' : eq.eqMode)
+  const rate = useEqualizer(s => s.sampleRate)
+  const levels = useMemo(() => eqLevels({ preampDb, bands, bassBoost, clarity, stereoWidth, reverb, autoGain },
+    rate ?? DEFAULT_EQ_RATE), [preampDb, bands, bassBoost, clarity, stereoWidth, reverb, autoGain, rate])
   const isPlaying = usePlayer((p) => p.isPlaying)
 
   const {
@@ -607,7 +617,7 @@ export function EqualizerPopover() {
   } = useEqualizer.getState()
 
   const popRef = useRef<HTMLDivElement>(null)
-  const reduced = useReducedMotion()
+  const reduced = useStill()
   const [coords, setCoords] = useState<{ left: number; top: number } | null>(null)
   const [resetSpin, setResetSpin] = useState(0)
 
@@ -616,7 +626,7 @@ export function EqualizerPopover() {
     const vw = window.innerWidth
     const vh = window.innerHeight
     const pad = 14
-    const popW = Math.min(520, vw - pad * 2)
+    const popW = popRef.current?.offsetWidth || Math.min(650, vw - pad * 2)
     const popH = popRef.current?.offsetHeight || 528
     const topPad = Math.max(pad, Math.min(48, vh - popH - pad))
 
@@ -654,6 +664,9 @@ export function EqualizerPopover() {
 
   useEffect(() => {
     if (!open) return
+    const pop = popRef.current
+    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null
+    pop?.querySelector<HTMLElement>('[role="option"][tabindex="0"]')?.focus({ preventScroll: true })
     const onDown = (e: PointerEvent) => {
       const target = e.target as Element | null
       if (!target) return
@@ -662,6 +675,10 @@ export function EqualizerPopover() {
       closePopover()
     }
     const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.defaultPrevented) return
+      if (e.key === 'Tab' && pop) {
+        cycleDialogFocus(pop, e)
+      }
       if (e.key === 'Escape') {
         e.preventDefault()
         e.stopImmediatePropagation()
@@ -671,12 +688,13 @@ export function EqualizerPopover() {
     window.addEventListener('pointerdown', onDown, true)
     window.addEventListener('keydown', onKey, true)
     return () => {
+      if (pop?.contains(document.activeElement) && trigger?.isConnected) trigger.focus({ preventScroll: true })
       window.removeEventListener('pointerdown', onDown, true)
       window.removeEventListener('keydown', onKey, true)
     }
   }, [open, closePopover])
 
-  const active = isEqualizerActive({
+  const active = eqMode === 'ready' && isEqualizerActive({
     enabled,
     presetId,
     preampDb,
@@ -690,8 +708,8 @@ export function EqualizerPopover() {
   const activePresetLabel =
     !enabled
       ? 'Выключен'
-      : presetId === 'custom'
-        ? 'Свой'
+      : eqMode !== 'ready' ? 'Без обработки' : presetId === 'custom'
+        ? 'Своя кривая'
         : (EQ_PRESETS.find((p) => p.id === presetId)?.label ?? 'По умолчанию')
 
   const posStyle: CSSProperties = coords
@@ -774,14 +792,16 @@ export function EqualizerPopover() {
                 transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
               >
                 {eqMode === 'spotify'
-                  ? 'Треки Spotify воспроизводятся напрямую. Эквалайзер работает для VK, YouTube и SoundCloud.'
-                  : 'Этот защищённый DRM-трек воспроизводится напрямую без обработки эквалайзером.'}
+                  ? 'Треки Spotify воспроизводятся напрямую. Настройки сохранятся для совместимых треков.'
+                  : eqMode === 'drm'
+                    ? 'Защищённый трек воспроизводится напрямую, без обработки эквалайзером.'
+                    : 'Этот источник воспроизводится без обработки. Настройки сохранятся для совместимых треков.'}
               </motion.div>
             )}
           </AnimatePresence>
 
           <div className={s.presetsRow} role="listbox" aria-label="Пресеты эквалайзера">
-            {EQ_PRESETS.map((p) => {
+            {EQ_PRESETS.map((p, index) => {
               const selected = presetId === p.id
               return (
                 <button
@@ -789,6 +809,17 @@ export function EqualizerPopover() {
                   type="button"
                   role="option"
                   aria-selected={selected}
+                  tabIndex={selected || (presetId === 'custom' && index === 0) ? 0 : -1}
+                  onKeyDown={(event) => {
+                    const next = event.key === 'ArrowDown' || event.key === 'ArrowUp'
+                      ? (index + EQ_PRESETS.length + (event.key === 'ArrowDown' ? 4 : -4)) % EQ_PRESETS.length
+                      : choiceIndex(event.key, index, EQ_PRESETS.length)
+                    if (next === null) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    applyPreset(EQ_PRESETS[next].id)
+                    event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus()
+                  }}
                   className={s.presetPill}
                   data-active={selected || undefined}
                   onClick={() => applyPreset(p.id)}
@@ -801,34 +832,15 @@ export function EqualizerPopover() {
                       aria-hidden="true"
                     />
                   )}
+                  <svg className={s.presetMark} viewBox="0 0 38 18" aria-hidden="true">
+                    <path d="M1 10H37" stroke="currentColor" opacity=".23" strokeDasharray="2 3" />
+                    <polyline points={p.bands.map((v, i) => (1 + i * 4) + ',' + (10 - v)).join(' ')}
+                      fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round" />
+                  </svg>
                   <span className={s.presetLabel}>{p.label}</span>
                 </button>
               )
             })}
-            <AnimatePresence initial={false}>
-              {presetId === 'custom' && (
-                <motion.span
-                  key="preset-custom"
-                  role="option"
-                  aria-selected="true"
-                  className={s.presetPill}
-                  data-active="true"
-                  data-custom="true"
-                  initial={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}
-                  animate={{ opacity: 1, scale: 1 }}
-                  exit={reduced ? { opacity: 0 } : { opacity: 0, scale: 0.9 }}
-                  transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
-                >
-                  <motion.span
-                    layoutId={reduced ? undefined : 'eq-preset-active-bg'}
-                    className={s.presetActiveBg}
-                    transition={{ type: 'spring', stiffness: 460, damping: 34 }}
-                    aria-hidden="true"
-                  />
-                  <span className={s.presetLabel}>Свой</span>
-                </motion.span>
-              )}
-            </AnimatePresence>
           </div>
 
           <div className={s.macrosGrid}>
@@ -842,7 +854,7 @@ export function EqualizerPopover() {
             >
               <Slider
                 size="sm"
-                tone={bassBoost > 0 ? 'accent' : 'light'}
+                tone="control"
                 label="Усиление баса"
                 value={bassBoost / 12}
                 step={0.5 / 12}
@@ -863,7 +875,7 @@ export function EqualizerPopover() {
             >
               <Slider
                 size="sm"
-                tone={clarity !== 0 ? 'accent' : 'light'}
+                tone="control"
                 label="Чистота и яркость"
                 value={(clarity + 6) / 16}
                 step={0.5 / 16}
@@ -884,7 +896,7 @@ export function EqualizerPopover() {
             >
               <Slider
                 size="sm"
-                tone={stereoWidth !== 100 ? 'accent' : 'light'}
+                tone="control"
                 label="Стереоширина"
                 value={stereoWidth / 200}
                 step={5 / 200}
@@ -905,7 +917,7 @@ export function EqualizerPopover() {
             >
               <Slider
                 size="sm"
-                tone={reverb > 0 ? 'accent' : 'light'}
+                tone="control"
                 label="Пространство"
                 value={reverb / 100}
                 step={0.02}
@@ -917,6 +929,18 @@ export function EqualizerPopover() {
             </MacroCard>
           </div>
 
+          <div className={s.responseHead}>
+            <span>Частоты · Гц</span>
+            {rate && eqMode === 'ready' && <span>{(rate / 1000).toLocaleString('ru')} кГц</span>}
+            <span className={s.headroom} data-risk={enabled && eqMode === 'ready' && levels.peak > 0.05 && !autoGain || undefined}
+              title="Предусиление с учётом защиты. Расчётная кривая показывает фильтры до коррекции уровня.">
+              {!enabled || eqMode !== 'ready' ? 'Без обработки' : <>
+                {levels.tone > 12 && <span className={s.offScale}>Кривая до {formatSignedDb(levels.tone)} · </span>}
+                {levels.peak > 0.05 && !autoGain ? 'Риск перегруза · до ' + formatSignedDb(levels.peak) :
+                  (levels.limited ? 'Автоуровень · ' : 'Усиление · ') + formatSignedDb(levels.effective)}
+              </>}
+            </span>
+          </div>
           <div className={s.stage}>
             <div className={s.stageScale} aria-hidden="true">
               <span>+12</span>
@@ -943,7 +967,7 @@ export function EqualizerPopover() {
               <div className={s.preampSlider}>
                 <Slider
                   size="sm"
-                  tone={preampDb !== 0 ? 'accent' : 'light'}
+                  tone="control"
                   label="Предусиление"
                   value={(preampDb + 12) / 24}
                   step={0.5 / 24}
@@ -963,6 +987,7 @@ export function EqualizerPopover() {
               className={s.autoGainBtn}
               data-on={autoGain || undefined}
               aria-pressed={autoGain}
+              title="Автоматически снижает предусиление с учётом кривой, ширины и пространства. Смягчение пиков остаётся и в ручном режиме."
               onClick={() => setAutoGain(!autoGain)}
             >
               {autoGain ? <ShieldCheck size={14} strokeWidth={2.2} /> : <Shield size={14} strokeWidth={2} />}

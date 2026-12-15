@@ -9,7 +9,7 @@ export function PageHeader({ title, subtitle, actions }: { title: string; subtit
   return (
     <div className={s.header}>
       <div style={{ minWidth: 0 }}>
-        <h1 className={s.largeTitle}>{title}</h1>
+        <h1 className={s.largeTitle} title={title}>{title}</h1>
         {subtitle && <p className={s.subtitle}>{subtitle}</p>}
       </div>
       {actions && <div className={s.headerActions}>{actions}</div>}

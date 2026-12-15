@@ -2,29 +2,45 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Alcyrel Мост</title>
+  <link rel="stylesheet" href="pair.css">
   <link rel="stylesheet" href="popup.css">
 </head>
-<body>
-  <header class="head">
-    <img src="icon-32.png" width="26" height="26" alt="">
-    <div>
-      <h1>Alcyrel Мост</h1>
-      <p>Локальный помощник входа · 127.0.0.1</p>
+<body class="popup">
+  <main class="panel">
+    <header class="head">
+      <img class="mark" src="icon-128.png" width="44" height="44" alt="">
+      <div>
+        <h1>Alcyrel Мост</h1>
+        <p id="appStatus" class="status" role="status">Проверяем связь с плеером…</p>
+      </div>
+    </header>
+
+    <section class="list" id="platforms" aria-label="Статус входа в Chrome"></section>
+
+    <aside class="privacy" aria-label="Передача данных">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 22c5-2.5 8-5.7 8-10V5l-8-3-8 3v7c0 4.3 3 7.5 8 10Z"/>
+        <path d="m8.8 11.8 2.2 2.3 4.4-4.6"/>
+      </svg>
+      <div>
+        <h2>Chrome Native Messaging</h2>
+        <p>Расширение читает cookie этих сайтов и передаёт сеансы выбранных площадок в Alcyrel на этом компьютере. Для YouTube возможна фоновая синхронизация.</p>
+        <p>Подключайте только свои аккаунты на доверенном компьютере.</p>
+      </div>
+    </aside>
+
+    <div class="actions">
+      <button type="button" id="connectBtn" class="primaryBtn" disabled>Подключить аккаунты</button>
+      <button type="button" id="openAppBtn" class="ghostBtn">
+        Открыть Alcyrel
+        <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 12 12 4M4.6 4H12v7.4"/>
+        </svg>
+      </button>
     </div>
-  </header>
-
-  <section class="list" id="platforms" aria-label="Статус входа в этом браузере"></section>
-
-  <p class="note">
-    Пароли Google не читаются и никуда не отправляются. Чтобы передать выбранные сессии, нажмите
-    <strong>«Подключить выбранные площадки»</strong> в самом плеере Alcyrel.
-  </p>
-
-  <div class="actions">
-    <a class="btn primary" href="nocturne://auth/return" target="_blank" rel="noreferrer">Открыть Alcyrel</a>
-  </div>
-
+  </main>
   <script src="popup.js"></script>
 </body>
 </html>

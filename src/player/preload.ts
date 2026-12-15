@@ -1,5 +1,6 @@
 import { queryClient } from '../app/queryClient'
 import { prefetchLyrics } from '../app/lyrics'
+import { lyricsQueryKey } from '../lyrics/cache'
 import { invoke, isTauri } from '../lib/tauri'
 import * as vk from '../vk/api'
 import * as sc from '../sc/api'
@@ -168,8 +169,8 @@ async function warmTrackLyrics(gen: number, track: Track): Promise<void> {
   if (gen !== generation) return
   try {
     const res = await prefetchLyrics(track)
-    if (gen === generation && res !== undefined) {
-      queryClient.setQueryData(['lyrics', track.key], res)
+    if (gen === generation && res) {
+      queryClient.setQueryData(lyricsQueryKey(track), res)
     }
   } catch {
     // Lyrics warm-up failures must remain silent and never block audio preloading.
@@ -365,8 +366,6 @@ export function takePreloadedBlobBytes(url: string): ArrayBuffer | Promise<Array
   }
   return getPreloadedResource(url)
 }
-
-export const takePreloadedAudioBytes = takePreloadedBlobBytes
 
 export function getPreloadDebugState() {
   return {

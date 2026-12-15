@@ -1,7 +1,12 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { type RefObject, useCallback, useEffect, useState } from 'react'
+import { type RefObject, useCallback, useLayoutEffect, useState } from 'react'
 import { columnTarget, wheelPixels, wheelStep } from '../lib/hscroll'
 import s from './cards.module.css'
+
+function scrollBehavior(): ScrollBehavior {
+  return document.documentElement.hasAttribute('data-low-power') || window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    ? 'instant' : 'smooth'
+}
 
 /** One column: the first item's width plus the gap between items. */
 function columnWidth(el: HTMLElement): number {
@@ -23,7 +28,7 @@ export interface HorizontalScroll {
  * The mouse wheel over a horizontal strip moves it column by column; once the strip is at its
  * end, the wheel scrolls the page again, so nothing ever traps it.
  */
-export function useHorizontalScroll(ref: RefObject<HTMLElement | null>): HorizontalScroll {
+export function useHorizontalScroll(ref: RefObject<HTMLElement | null>, cardWidth?: number): HorizontalScroll {
   const [edges, setEdges] = useState({ start: true, end: false })
 
   const refresh = useCallback(() => {
@@ -35,7 +40,7 @@ export function useHorizontalScroll(ref: RefObject<HTMLElement | null>): Horizon
     setEdges((prev) => (prev.start === start && prev.end === end ? prev : { start, end }))
   }, [ref])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     let acc = 0
@@ -56,27 +61,48 @@ export function useHorizontalScroll(ref: RefObject<HTMLElement | null>): Horizon
       acc = step.acc
       if (step.dir === 0) return
       target = columnTarget(from, step.dir, columnWidth(el), max)
-      el.scrollTo({ left: target, behavior: 'smooth' })
+      el.scrollTo({ left: target, behavior: scrollBehavior() })
       clearTimeout(settle)
       settle = setTimeout(() => (target = null), 450)
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     el.addEventListener('scroll', refresh, { passive: true })
-    const ro = new ResizeObserver(refresh)
+    const resize = () => {
+      // Round to a whole number of visible sleeves for all carousel sizes.
+      // Do this only on resize, not in the wheel/scroll handlers.
+      if (cardWidth) {
+        const style = getComputedStyle(el)
+        const gap = Number.parseFloat(style.columnGap) || 0
+        const width = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        const columns = Math.max(1, Math.round((width + gap) / (cardWidth + gap)))
+        el.style.setProperty('--columns', String(columns))
+      }
+      refresh()
+    }
+    // Changing the column count resizes the covers. Commit after observer
+    // delivery, at most once per frame, so the resize cannot feed itself.
+    let frame = 0
+    const ro = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(() => {
+        frame = 0
+        resize()
+      })
+    })
     ro.observe(el)
-    refresh()
+    resize()
     return () => {
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener('scroll', refresh)
       ro.disconnect()
+      cancelAnimationFrame(frame)
       clearTimeout(settle)
     }
-  }, [ref, refresh])
+  }, [ref, refresh, cardWidth])
 
   const page = useCallback(
     (dir: 1 | -1) => {
       const el = ref.current
-      el?.scrollBy({ left: dir * el.clientWidth * 0.85, behavior: 'smooth' })
+      el?.scrollBy({ left: dir * el.clientWidth * 0.85, behavior: scrollBehavior() })
     },
     [ref],
   )
@@ -84,8 +110,9 @@ export function useHorizontalScroll(ref: RefObject<HTMLElement | null>): Horizon
   return { edges, page, refresh }
 }
 
-/** «Назад» / «Вперёд» over the strip's edges, shown on hover while there is somewhere to go. */
+/** Don't flash disabled arrows over a short shelf while covers load or the window grows. */
 export function EdgeArrows({ scroll, middle }: { scroll: HorizontalScroll; middle?: boolean }) {
+  if (scroll.edges.start && scroll.edges.end) return null
   const place = middle ? s.arrowMiddle : ''
   return (
     <>

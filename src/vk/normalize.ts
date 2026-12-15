@@ -112,7 +112,8 @@ export function normalizeLyrics(raw: RawLyrics | null | undefined): Lyrics | nul
         begin: l.begin,
         ...(l.begin !== undefined && l.end !== undefined && Number.isFinite(l.end) && l.end > l.begin ? { end: l.end } : {}),
       }))
-    if (lines.length) return { synced: true, lines, credits }
+    // A placeholder timing list must not mask the complete plain transcript.
+    if (lines.some(line => /[\p{L}\p{N}]/u.test(line.text))) return { synced: true, lines, credits }
   }
   const text = raw.lyrics?.text
   if (Array.isArray(text) && text.length) {

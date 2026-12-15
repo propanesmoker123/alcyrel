@@ -132,7 +132,6 @@ function UserBody({ id, title }: { id: number; title?: string }) {
       <div className={s.hero}>
         <Artwork className={c.avatar} src={user.data?.avatar ?? undefined} size={180} radius={90} seed={name || String(id)} />
         <div style={{ minWidth: 0 }}>
-          <div className={s.heroKind}>Артист SoundCloud</div>
           <h1 className={s.heroTitle}>{name || '…'}</h1>
           {user.data && <div className={s.heroMeta}>{countsLine(user.data)}</div>}
           <div className={s.heroActions}>

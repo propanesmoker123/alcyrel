@@ -67,6 +67,7 @@ export interface IslandWave {
 }
 
 export interface PlayerSnapshot {
+  lowPower?: boolean
   track: IslandTrack | null
   isPlaying: boolean
   isLoading: boolean
@@ -106,6 +107,7 @@ export interface QuickQuery {
 }
 
 export interface QuickResults {
+  lowPower?: boolean
   seq: number
   own: QuickTrack[]
   others: QuickTrack[]

@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { DEFAULT_HOTKEYS, type HotkeyAction, type HotkeyMap } from './hotkeys'
 import { debouncedSaver, loadJSON } from './persist'
+import type { ServiceId } from '../vk/models'
 
 export const WALLPAPER_PRESETS = ['aurora', 'dusk', 'ocean', 'ember'] as const
 export type WallpaperPreset = (typeof WALLPAPER_PRESETS)[number]
@@ -36,17 +37,41 @@ export interface IslandSettings {
 
 export const ISLAND_MAX_TRANSPARENCY = 0.7
 
-export const WHISPER_MODELS = ['tiny', 'base'] as const
-export type WhisperModelSize = (typeof WHISPER_MODELS)[number]
-
-export const PARTICLE_STYLES = ['auto', 'bokeh', 'rain', 'embers', 'stars', 'mist'] as const
+export const PARTICLE_SCENES = [
+  'rain', 'stars', 'aurora', 'orbits', 'snow', 'constellations', 'bokeh',
+  'embers', 'mist', 'petals', 'fireflies', 'tide', 'meteors',
+] as const
+export const PARTICLE_STYLES = ['auto', ...PARTICLE_SCENES] as const
 export type ParticleStyle = (typeof PARTICLE_STYLES)[number]
+
+export const KARAOKE_STYLES = [
+  'prism', 'bounce', 'orbit', 'spectrum', 'silk', 'neon', 'comet', 'liquid', 'bloom',
+] as const
+export type KaraokeStyle = (typeof KARAOKE_STYLES)[number]
+export const KARAOKE_META: Record<KaraokeStyle, { label: string; desc: string }> = {
+  silk: { label: 'Шёлк', desc: 'Мягкий свет скользит по буквам без движения строки' },
+  neon: { label: 'Неон', desc: 'Мягкий ореол вокруг звучащего слова' },
+  prism: { label: 'Призма', desc: 'Цветной спектр раскладывается вдоль строки' },
+  comet: { label: 'Комета', desc: 'Светящийся след бежит под буквами' },
+  bounce: { label: 'Пружина', desc: 'Мягкий отскок на каждом новом слове' },
+  liquid: { label: 'Прилив', desc: 'Бирюзовый цвет заполняет буквы снизу вверх' },
+  orbit: { label: 'Орбита', desc: 'Светлая точка описывает дугу над словом' },
+  bloom: { label: 'Расцвет', desc: 'Свет раскрывается из центра к краям' },
+  spectrum: { label: 'Пульс', desc: 'Мини-эквалайзер подпевает голосу' },
+}
+
+export const LYRIC_SIZES = ['small', 'normal', 'large'] as const
+export const PARTICLE_LEVELS = ['soft', 'normal', 'bright'] as const
+export type ParticleLevel = (typeof PARTICLE_LEVELS)[number]
+
+export const QUEUE_EFFECTS = ['auto', 'wave', 'vinyl', 'aurora', 'stars', 'off'] as const
+export type QueueEffect = (typeof QUEUE_EFFECTS)[number]
 
 export const PARTICLE_STYLE_META: Record<ParticleStyle, { label: string; short: string; desc: string }> = {
   auto: {
     label: 'Авто под трек',
     short: 'Авто',
-    desc: 'Сам подбирает дождь, искры, звёзды или боке под характер песни',
+    desc: 'Выбор по настроению композиции',
   },
   bokeh: {
     label: 'Оптика (Боке)',
@@ -56,7 +81,7 @@ export const PARTICLE_STYLE_META: Record<ParticleStyle, { label: string; short: 
   rain: {
     label: 'Ночной дождь',
     short: 'Дождь',
-    desc: 'Тонкие косые капли и мягкие круги на тёмном стекле',
+    desc: 'Дождь за стеклом, дорожки капель и отражения на воде',
   },
   embers: {
     label: 'Пепел и искры',
@@ -66,25 +91,35 @@ export const PARTICLE_STYLE_META: Record<ParticleStyle, { label: string; short: 
   stars: {
     label: 'Звёздная пыль',
     short: 'Звёзды',
-    desc: 'Четырёхлучевые микро-звёзды в три слоя глубокой невесомости',
+    desc: 'Четырёхлучевые микрозвёзды в три слоя глубокой невесомости',
   },
   mist: {
     label: 'Шёлковый туман',
     short: 'Туман',
-    desc: 'Плавные световые волны дымки вообще без мелких точек',
+    desc: 'Лёгкая дымка клубится над слоями лилового тумана',
   },
+  aurora: { label: 'Полярное сияние', short: 'Сияние', desc: 'Северные огни текут над горизонтом' },
+  petals: { label: 'Лепестки сакуры', short: 'Сакура', desc: 'Шёлковые лепестки и редкие цветы на тёплом ветру' },
+  orbits: { label: 'Кольца Сатурна', short: 'Кольца', desc: 'Световые бусины на наклонных орбитах' },
+  fireflies: { label: 'Светлячки', short: 'Светлячки', desc: 'Медленные огоньки с золотистыми шлейфами' },
+  snow: { label: 'Первый снег', short: 'Снег', desc: 'Снежинки разной глубины в лёгкой метели' },
+  tide: { label: 'Звуковой прилив', short: 'Прилив', desc: 'Световые волны на нижнем краю плеера' },
+  constellations: { label: 'Созвездия', short: 'Созвездия', desc: 'Плавающие созвездия соединены тонкими нитями' },
+  meteors: { label: 'Метеорный поток', short: 'Метеоры', desc: 'Длинные угасающие хвосты на ночном небе' },
 }
 
 export interface LyricsSettings {
   ambientBg: boolean
   wordSync: boolean
   effects: boolean
+  semantic: boolean
   notifications: boolean
   particles: boolean
   particleStyle: ParticleStyle
-  geminiKey: string
-  whisperModel: WhisperModelSize
-  whisperAuto: boolean
+  particleLevel: ParticleLevel
+  karaokeStyle: KaraokeStyle
+  textSize: (typeof LYRIC_SIZES)[number]
+  centered: boolean
 }
 
 export interface Settings {
@@ -105,6 +140,10 @@ export interface Settings {
   waveComments: boolean
   /** Crossfade duration in seconds between tracks (0 = off, 1..12 = smooth overlap) */
   crossfade: number
+  lowPower: boolean
+  queueEffect: QueueEffect
+  normalizeVolume: boolean
+  serviceTrim: Record<ServiceId, number>
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -118,12 +157,14 @@ export const DEFAULT_SETTINGS: Settings = {
     ambientBg: true,
     wordSync: true,
     effects: true,
+    semantic: true,
     notifications: false,
     particles: true,
     particleStyle: 'auto',
-    geminiKey: '',
-    whisperModel: 'tiny',
-    whisperAuto: false,
+    particleLevel: 'normal',
+    karaokeStyle: 'silk',
+    textSize: 'normal',
+    centered: false,
   },
   hotkeys: DEFAULT_HOTKEYS,
   hotkeysEnabled: true,
@@ -131,6 +172,10 @@ export const DEFAULT_SETTINGS: Settings = {
   broadcastStatus: false,
   waveComments: true,
   crossfade: 3,
+  lowPower: false,
+  queueEffect: 'auto',
+  normalizeVolume: false,
+  serviceTrim: { vk: 0, sc: 0, youtube: 0, spotify: 0 },
 }
 
 const HEX = /^#[0-9a-f]{6}$/i
@@ -155,6 +200,16 @@ function wallpaper(v: unknown): WallpaperConfig {
   }
 }
 
+// Old Auto is now the neutral wipe plus an independent word-meaning layer.
+function readKaraokeStyle(value: unknown): KaraokeStyle {
+  switch (value) {
+    case 'wave': case 'swing': return 'bounce'
+    case 'echo': return 'neon'
+    case 'marker': return 'liquid'
+    default: return oneOf(value, KARAOKE_STYLES, DEFAULT_SETTINGS.lyrics.karaokeStyle)
+  }
+}
+
 /** Validates a persisted settings document against the current schema. */
 export function mergeSettings(saved: unknown): Settings {
   const d = DEFAULT_SETTINGS
@@ -169,6 +224,7 @@ export function mergeSettings(saved: unknown): Settings {
   }
   const isl = isObj(saved.island) ? saved.island : {}
   const lyr = isObj(saved.lyrics) ? saved.lyrics : {}
+  const trim = isObj(saved.serviceTrim) ? saved.serviceTrim : {}
   return {
     wallpaper: wallpaper(saved.wallpaper),
     wallpaperBlur: num(saved.wallpaperBlur, d.wallpaperBlur, 0, 60),
@@ -194,12 +250,14 @@ export function mergeSettings(saved: unknown): Settings {
       ambientBg: bool(lyr.ambientBg, d.lyrics.ambientBg),
       wordSync: bool(lyr.wordSync, d.lyrics.wordSync),
       effects: bool(lyr.effects, d.lyrics.effects),
+      semantic: bool(lyr.semantic, d.lyrics.semantic),
       notifications: bool(lyr.notifications, d.lyrics.notifications),
       particles: bool(lyr.particles, d.lyrics.particles),
       particleStyle: oneOf(lyr.particleStyle, PARTICLE_STYLES, d.lyrics.particleStyle),
-      geminiKey: typeof lyr.geminiKey === 'string' ? lyr.geminiKey.trim().slice(0, 256) : d.lyrics.geminiKey,
-      whisperModel: oneOf(lyr.whisperModel, WHISPER_MODELS, d.lyrics.whisperModel),
-      whisperAuto: bool(lyr.whisperAuto, d.lyrics.whisperAuto),
+      particleLevel: oneOf(lyr.particleLevel, PARTICLE_LEVELS, d.lyrics.particleLevel),
+      karaokeStyle: readKaraokeStyle(lyr.karaokeStyle),
+      textSize: oneOf(lyr.textSize, LYRIC_SIZES, d.lyrics.textSize),
+      centered: bool(lyr.centered, d.lyrics.centered),
     },
     hotkeys,
     hotkeysEnabled: bool(saved.hotkeysEnabled, d.hotkeysEnabled),
@@ -207,6 +265,15 @@ export function mergeSettings(saved: unknown): Settings {
     broadcastStatus: bool(saved.broadcastStatus, d.broadcastStatus),
     waveComments: bool(saved.waveComments, d.waveComments),
     crossfade: Math.round(num(saved.crossfade, d.crossfade, 0, 12)),
+    lowPower: bool(saved.lowPower, d.lowPower),
+    queueEffect: oneOf(saved.queueEffect, QUEUE_EFFECTS, d.queueEffect),
+    normalizeVolume: bool(saved.normalizeVolume, d.normalizeVolume),
+    serviceTrim: {
+      vk: num(trim.vk, 0, -12, 0),
+      sc: num(trim.sc, 0, -12, 0),
+      spotify: num(trim.spotify, 0, -12, 0),
+      youtube: num(trim.youtube, 0, -12, 0),
+    },
   }
 }
 
@@ -233,6 +300,10 @@ const pick = (s: SettingsState): Settings => ({
   broadcastStatus: s.broadcastStatus,
   waveComments: s.waveComments,
   crossfade: s.crossfade,
+  lowPower: s.lowPower,
+  queueEffect: s.queueEffect,
+  normalizeVolume: s.normalizeVolume,
+  serviceTrim: s.serviceTrim,
 })
 
 export const useSettings = create<SettingsState>((set, get) => ({

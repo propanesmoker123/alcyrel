@@ -23,7 +23,7 @@ import { useChrome } from '../app/chrome'
 import { showMenu } from '../app/menu'
 import { useRouter } from '../app/router'
 import { toast } from '../app/toast'
-import { playlistMenuItems } from '../app/trackActions'
+import { openTrackMenu, playlistMenuItems } from '../app/trackActions'
 import { Artwork } from '../components/Artwork'
 import {
   CardsSkeleton,
@@ -37,6 +37,7 @@ import {
 import { Button, IconButton, Spinner } from '../components/controls'
 import { IconMore, IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
+import { SearchHeader, SearchPrompt, useResultScope } from '../components/SearchResults'
 import { TrackList } from '../components/TrackList'
 import { filterTracks, formatLongDuration, formatPlaysShort, pluralRu } from '../lib/format'
 import { useDebounced } from '../lib/hooks'
@@ -108,9 +109,6 @@ function SpSpotlightCard({ item }: { item: SpotifySpotlightItem }) {
 
   return (
     <div className={sp.spotlightItem}>
-      <div className={sp.spotlightEyebrow} title={item.eyebrow}>
-        {item.eyebrow}
-      </div>
       <div
         className={sp.spotlightCard}
         role="link"
@@ -118,6 +116,7 @@ function SpSpotlightCard({ item }: { item: SpotifySpotlightItem }) {
         aria-label={`${item.eyebrow}: ${pl.title}`}
         onClick={open}
         onKeyDown={(e) => {
+          if (e.target !== e.currentTarget) return
           if (e.key === 'Enter' || e.key === ' ') {
             e.preventDefault()
             open()
@@ -146,6 +145,7 @@ function SpSpotlightCard({ item }: { item: SpotifySpotlightItem }) {
             <div className={sp.spotlightMeta}>
               <div className={sp.spotlightTitle}>{pl.title}</div>
               <div className={sp.spotlightSub}>{meta}</div>
+              {item.eyebrow !== 'Для тебя' && <div className={sp.spotlightSub} title={item.eyebrow}>{item.eyebrow}</div>}
             </div>
           </div>
           <div className={sp.spotlightFoot}>
@@ -249,6 +249,55 @@ function playSpotifyTracks(tracks: Track[], index = 0, shuffle = false, label?: 
   })
 }
 
+function SpotifyRecent({ tracks }: { tracks: Track[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const current = usePlayer((x) => x.current?.key)
+  const title = 'Недавнее · Spotify'
+  return (
+    <Section
+      title="Недавно слушали"
+      onOpen={() => useRouter.getState().push({ name: 'spotify', page: 'recent' })}
+      action={{ label: expanded ? 'Плитки' : 'Списком', onClick: () => setExpanded(!expanded) }}
+    >
+      {expanded ? (
+        <TrackList tracks={tracks.slice(0, 6)} />
+      ) : (
+        <div className={sp.recentGrid}>
+          {tracks.slice(0, 6).map((track, index) => (
+            <div
+              key={`${track.key}-${index}`}
+              className={sp.recentItem}
+              data-current={track.key === current || undefined}
+              onContextMenu={(e) => openTrackMenu(e, track, { list: tracks, index })}
+            >
+              <button
+                type="button"
+                className={sp.recentPlay}
+                title={`${track.artist} · ${track.title}`}
+                aria-label={`Играть «${track.title}» · ${track.artist}`}
+                disabled={!track.playable}
+                onClick={() => playSpotifyTracks(tracks, index, false, title)}
+              >
+                <span className={sp.recentArt}>
+                  <Artwork size={56} radius={9} seed={track.key} src={track.cover?.s ?? track.cover?.m} />
+                  <span aria-hidden="true"><IconPlay size={18} /></span>
+                </span>
+                <span className={sp.recentMeta}>
+                  <span className="truncate">{track.title}</span>
+                  <span className="truncate">{track.artist}</span>
+                </span>
+              </button>
+              <IconButton label={`Ещё · ${track.title}`} size={30} onClick={(e) => openTrackMenu(e, track, { list: tracks, index })}>
+                <IconMore size={17} />
+              </IconButton>
+            </div>
+          ))}
+        </div>
+      )}
+    </Section>
+  )
+}
+
 function SpotifyHomeBody() {
   const qc = useQueryClient()
   const sessionUserName = useSpotifySession((s) => s.user?.name)
@@ -269,6 +318,7 @@ function SpotifyHomeBody() {
   }, [data?.greeting, displayName])
 
   const shownTitles = useMemo(() => new Set((data?.sections ?? []).map((s) => s.title.toLowerCase())), [data])
+  const showRecent = !!data?.recentTracks.length && !shownTitles.has('недавно слушали') && !shownTitles.has('недавно прослушано')
   const { primarySections, secondarySections } = useMemo(() => {
     const all = (data?.sections ?? []).slice(0, 10)
     const primary = all.filter((s) => s.personalized !== false)
@@ -339,6 +389,12 @@ function SpotifyHomeBody() {
       <PageHeader
         title={headerTitle}
         actions={
+          <>
+            {showRecent && (
+              <Button variant="primary" onClick={() => playSpotifyTracks(data.recentTracks, 0, false, 'Недавнее · Spotify')}>
+                <IconPlay size={14} /> Слушать недавнее
+              </Button>
+            )}
           <IconButton
             label="Обновить рекомендации"
             disabled={q.isFetching}
@@ -346,6 +402,7 @@ function SpotifyHomeBody() {
           >
             <RefreshCw size={17} className={q.isFetching ? sp.refreshSpin : undefined} />
           </IconButton>
+          </>
         }
       />
 
@@ -360,6 +417,7 @@ function SpotifyHomeBody() {
 
       {!q.isLoading && !q.isError && data && (
         <>
+          {showRecent && <SpotifyRecent tracks={data.recentTracks} />}
           {primarySections.map(renderHomeSection)}
 
           {(data.spotlights?.length ?? 0) > 0 && (
@@ -373,15 +431,6 @@ function SpotifyHomeBody() {
           )}
 
           {secondarySections.map(renderHomeSection)}
-
-          {data.recentTracks.length > 0 && !shownTitles.has('недавно слушали') && !shownTitles.has('недавно прослушано') && (
-            <Section
-              title="Недавно слушали"
-              action={{ label: 'Слушать', onClick: () => playSpotifyTracks(data.recentTracks, 0, false, 'Недавнее · Spotify') }}
-            >
-              <TrackList tracks={data.recentTracks.slice(0, 6)} />
-            </Section>
-          )}
 
           {data.playlists.length > 0 && !shownTitles.has('ваши плейлисты') && (
             <Section title="Ваши плейлисты">
@@ -1246,7 +1295,7 @@ function SpotifyCategoryView({ title, uri = '' }: { title: string; uri?: string 
 
 function SpotifySearchPageBody({ q: query, uri }: { q: string; uri?: string }) {
   const trimmed = query.trim()
-  const isGenre = /^genre:/i.test(trimmed)
+  const isGenre = /^genre:\s*\S/i.test(trimmed)
   const genreTitle = isGenre ? trimmed.replace(/^genre:/i, '').trim() : ''
   const debounced = useDebounced(trimmed, 300)
   const searchTerm = isGenre ? '' : debounced
@@ -1275,20 +1324,29 @@ function SpotifySearchPageBody({ q: query, uri }: { q: string; uri?: string }) {
     return filterTracks(ownLikesQ.data?.items ?? [], searchTerm).slice(0, 8)
   }, [ownLikesQ.data?.items, searchTerm])
 
+  const scope = useResultScope(searchTerm, [
+    ['own', 'Медиатека', ownMatches.length],
+    ['tracks', 'Треки', res?.tracks.length ?? 0],
+    ['artists', 'Артисты', res?.artists.length ?? 0],
+    ['albums', 'Альбомы', res?.albums?.length ?? 0],
+    ['lists', 'Плейлисты', res?.playlists.length ?? 0],
+  ])
+
   if (isGenre && genreTitle) {
     return <SpotifyCategoryView title={genreTitle} uri={uri} />
   }
 
   return (
     <>
-      <PageHeader
-        title={trimmed ? `Поиск: ${trimmed}` : 'Поиск в Spotify'}
-        subtitle={trimmed ? 'Медиатека, исполнители, альбомы, плейлисты и треки' : 'Введите запрос или выберите жанр ниже'}
-      />
+      <SearchHeader service="Spotify" term={trimmed} />
+      {trimmed.length === 1 && <SearchPrompt text="Найдите трек, исполнителя, альбом или плейлист в Spotify." short />}
+      {trimmed.length > 1 && trimmed !== searchTerm && <TrackListSkeleton rows={4} />}
 
       {!trimmed && (
         <>
           {browseQ.isLoading && <CardsSkeleton count={8} />}
+          {browseQ.isError && <SpotifyErrorView title="Категории не загрузились" error={browseQ.error} onRetry={() => void browseQ.refetch()} />}
+          {browseQ.data?.length === 0 && <SearchPrompt text="Найдите трек, исполнителя или плейлист в Spotify." />}
           {browseItems.length > 0 && (
             <Section title="Обзор категорий">
               <div className={sp.browseGrid}>
@@ -1301,18 +1359,19 @@ function SpotifySearchPageBody({ q: query, uri }: { q: string; uri?: string }) {
         </>
       )}
 
-      {searchTerm.length > 1 && q.isLoading && (
+      {trimmed === searchTerm && searchTerm.length > 1 && q.isLoading && (
         <>
           <CardsSkeleton />
           <TrackListSkeleton rows={8} />
         </>
       )}
 
-      {searchTerm.length > 1 && q.isError && <SpotifyErrorView title="Поиск не сработал" error={q.error} onRetry={() => void q.refetch()} />}
+      {trimmed === searchTerm && searchTerm.length > 1 && q.isError && <SpotifyErrorView title="Поиск не сработал" error={q.error} onRetry={() => void q.refetch()} />}
 
-      {searchTerm.length > 1 && !q.isLoading && !q.isError && res && (
+      {trimmed === searchTerm && searchTerm.length > 1 && !q.isLoading && !q.isError && res && (
         <>
-          {ownMatches.length > 0 && (
+          {scope.buttons}
+          {scope.includes('own') && ownMatches.length > 0 && (
             <Section
               title="В моей медиатеке"
               action={{ label: 'Слушать', onClick: () => playSpotifyTracks(ownMatches, 0, false, searchTerm) }}
@@ -1320,7 +1379,7 @@ function SpotifySearchPageBody({ q: query, uri }: { q: string; uri?: string }) {
               <TrackList tracks={ownMatches} />
             </Section>
           )}
-          {res.artists.length > 0 && (
+          {scope.includes('artists') && res.artists.length > 0 && (
             <Section title="Исполнители">
               <Carousel>
                 {res.artists.slice(0, 12).map((a) => (
@@ -1329,7 +1388,7 @@ function SpotifySearchPageBody({ q: query, uri }: { q: string; uri?: string }) {
               </Carousel>
             </Section>
           )}
-          {(res.albums?.length ?? 0) > 0 && (
+          {scope.includes('albums') && (res.albums?.length ?? 0) > 0 && (
             <Section title="Альбомы">
               <Carousel>
                 {(res.albums ?? []).slice(0, 12).map((al) => (
@@ -1338,7 +1397,7 @@ function SpotifySearchPageBody({ q: query, uri }: { q: string; uri?: string }) {
               </Carousel>
             </Section>
           )}
-          {res.playlists.length > 0 && (
+          {scope.includes('lists') && res.playlists.length > 0 && (
             <Section title="Плейлисты">
               <Carousel>
                 {res.playlists.slice(0, 12).map((pl) => (
@@ -1347,7 +1406,7 @@ function SpotifySearchPageBody({ q: query, uri }: { q: string; uri?: string }) {
               </Carousel>
             </Section>
           )}
-          {res.tracks.length > 0 && (
+          {scope.includes('tracks') && res.tracks.length > 0 && (
             <Section
               title="Треки"
               action={{ label: 'Слушать', onClick: () => playSpotifyTracks(res.tracks, 0, false, searchTerm) }}

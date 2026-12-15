@@ -24,7 +24,7 @@
   position: fixed;
   left: 12px;
   right: 12px;
-  bottom: calc(var(--safe-bottom) + 12px);
+  bottom: calc(var(--safe-bottom, env(safe-area-inset-bottom, 0px)) + 12px);
   width: auto;
   z-index: 60;
 }

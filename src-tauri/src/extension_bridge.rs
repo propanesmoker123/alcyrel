@@ -1,53 +1,59 @@
-//! `Alcyrel Мост` unpacked browser extension bundler and cryptographic `127.0.0.1` pairing server.
+//! `Alcyrel Мост` browser extension bridge over Chrome Native Messaging + authenticated Windows Named Pipe.
 //!
 //! Security properties:
-//! 1. Bundled extension files are plain, unminified, human-auditable JS/HTML/CSS materialized into
-//!    `%LOCALAPPDATA%/com.nocturne.player/alcyrel-bridge/`.
-//! 2. Pairing binds strictly to `127.0.0.1:0` with a 256-bit random one-time token passed only in
-//!    the `#token=...` URL fragment (never in query strings or logs).
-//! 3. `POST /alcyrel-pair/submit` enforces `Host` matching, `Origin: chrome-extension://<32 chars a..p>`,
-//!    constant-time `X-Alcyrel-Token` verification, single-use claim, body size cap, and per-platform
-//!    cookie domain allowlists (never `accounts.google.com`).
+//! 1. Zero local HTTP server and zero `http://127.0.0.1/*` permissions in the extension: no local
+//!    process or webpage can spoof a pairing page or steal cookies over HTTP.
+//! 2. Chrome launches `Alcyrel.exe` directly via the HKCU Native Messaging host manifest
+//!    (`com.nocturne.player`), pinned strictly to the published Chrome Web Store extension ID
+//!    (`jlpjgmlhbphfaicpehpkeonpemkkdjih`).
+//! 3. The headless Native Messaging host child process connects to the running main `Alcyrel.exe`
+//!    instance over a per-user Windows Named Pipe with an Owner-only DACL (`D:(A;;GA;;;OW)`) and
+//!    `reject_remote_clients(true)`.
+//! 4. BOTH ends verify peer identity via `GetNamedPipeServerProcessId` / `GetNamedPipeClientProcessId`
+//!    and `QueryFullProcessImageNameW` == canonical `current_exe()`, defeating local pipe squatting
+//!    and preventing other local processes from connecting to the pipe.
 
 use std::collections::HashMap;
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
-use tauri_plugin_opener::OpenerExt;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::oneshot;
+use sha2::{Digest, Sha256};
+use tauri::{AppHandle, Emitter, Manager, State, Webview};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot};
 
 use crate::deep_link::AuthService;
 
 pub const EV_PAIR_RESULT: &str = "extension:pair-result";
 pub const EV_PAIR_STATE: &str = "extension:pair-state";
 
-const EXT_DIR_NAME: &str = "alcyrel-bridge";
+pub const NATIVE_HOST_NAME: &str = "com.nocturne.player";
+pub const CHROME_WEB_STORE_EXTENSION_ID: &str = "jlpjgmlhbphfaicpehpkeonpemkkdjih";
+
+const NATIVE_HOST_DIR_NAME: &str = "native-host";
 const PAIR_TIMEOUT: Duration = Duration::from_secs(240);
-const MAX_HEAD_BYTES: usize = 16 * 1024;
-const MAX_BODY_BYTES: usize = 512 * 1024;
+const MAX_FRAME_BYTES: usize = 512 * 1024;
 const ALLOWED_PLATFORMS: &[&str] = &["youtube", "vk", "spotify", "sc"];
 const SYNC_KEYRING_SERVICE: &str = "Nocturne";
 const SYNC_KEYRING_ACCOUNT: &str = "youtube-bridge-sync";
-const SYNC_PORT_CANDIDATES: &[u16] = &[47831, 47832, 47833, 47834, 47835, 47836, 47837, 47838];
 
+#[cfg(windows)]
+const NATIVE_HOST_REGISTRY_KEYS: &[&str] = &[
+    r"Software\Google\Chrome\NativeMessagingHosts\com.nocturne.player",
+    r"Software\Microsoft\Edge\NativeMessagingHosts\com.nocturne.player",
+    r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\com.nocturne.player",
+    r"Software\Yandex\YandexBrowser\NativeMessagingHosts\com.nocturne.player",
+    r"Software\Vivaldi\NativeMessagingHosts\com.nocturne.player",
+    r"Software\Chromium\NativeMessagingHosts\com.nocturne.player",
+];
+
+#[cfg(test)]
 const EXT_MANIFEST: &str = include_str!("../../extension/alcyrel-bridge/manifest.json");
-const EXT_BACKGROUND: &str = include_str!("../../extension/alcyrel-bridge/background.js");
-const EXT_BRIDGE: &str = include_str!("../../extension/alcyrel-bridge/bridge.js");
-const EXT_POPUP_HTML: &str = include_str!("../../extension/alcyrel-bridge/popup.html");
-const EXT_POPUP_CSS: &str = include_str!("../../extension/alcyrel-bridge/popup.css");
-const EXT_POPUP_JS: &str = include_str!("../../extension/alcyrel-bridge/popup.js");
-const EXT_README: &str = include_str!("../../extension/alcyrel-bridge/README-ПРОЧИТАЙТЕ.txt");
-const EXT_ICON_32: &[u8] = include_bytes!("../../extension/alcyrel-bridge/icon-32.png");
-const EXT_ICON_128: &[u8] = include_bytes!("../../extension/alcyrel-bridge/icon-128.png");
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -69,92 +75,155 @@ pub struct PairBatchResult {
 #[serde(rename_all = "camelCase")]
 pub struct ExtensionBridgeStatus {
     pub pairing: bool,
-    pub dir: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct YtBridgeSyncCreds {
-    token: String,
-    port: u16,
+    pub extension_online: bool,
+    pub host_registered: bool,
+    pub browser_confirmation: bool,
+    pub extension_installed: bool,
+    pub extension_disabled: bool,
+    pub extension_outdated: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct PairSyncOffer {
-    pub port: u16,
-    pub token: String,
-    pub platforms: Vec<String>,
-}
-
-fn load_yt_sync_creds() -> Option<YtBridgeSyncCreds> {
-    let _guard = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let entry = keyring::Entry::new(SYNC_KEYRING_SERVICE, SYNC_KEYRING_ACCOUNT).ok()?;
-    let raw = entry.get_password().ok()?;
-    let creds: YtBridgeSyncCreds = serde_json::from_str(&raw).ok()?;
-    (!creds.token.is_empty() && creds.port >= 1024).then_some(creds)
-}
-
-fn save_yt_sync_creds(creds: &YtBridgeSyncCreds) -> Result<(), String> {
-    let _guard = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    let raw = serde_json::to_string(creds).map_err(|e| e.to_string())?;
-    let entry =
-        keyring::Entry::new(SYNC_KEYRING_SERVICE, SYNC_KEYRING_ACCOUNT).map_err(|e| e.to_string())?;
-    entry.set_password(&raw).map_err(|e| e.to_string())
-}
-
-fn clear_yt_sync_creds() {
-    let _guard = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
-    if let Ok(entry) = keyring::Entry::new(SYNC_KEYRING_SERVICE, SYNC_KEYRING_ACCOUNT) {
-        let _ = entry.delete_credential();
-    }
+struct ActivePairSnapshot {
+    pair_id: u64,
+    platforms: Vec<String>,
+    already_connected: Vec<String>,
 }
 
 struct ActivePair {
     id: u64,
-    cancel: oneshot::Sender<()>,
+    platforms: Vec<String>,
+    already_connected: Vec<String>,
+    claimed: bool,
+    cancel: Option<oneshot::Sender<()>>,
 }
 
-struct SyncRuntime {
-    token: Option<String>,
-    port: u16,
+struct ConnectedClient {
+    id: u64,
+    tx: mpsc::UnboundedSender<Value>,
 }
 
 pub struct ExtensionBridgeState {
-    next_id: std::sync::atomic::AtomicU64,
+    next_id: AtomicU64,
+    next_client_id: AtomicU64,
     active: Mutex<Option<ActivePair>>,
-    sync: Mutex<SyncRuntime>,
+    clients: Mutex<Vec<ConnectedClient>>,
+    submit_in_flight: AtomicBool,
+    yt_sync_paired: AtomicBool,
     yt_needs_sync: AtomicBool,
+    host_registered: AtomicBool,
+}
+
+struct SubmitGuard<'a>(&'a AtomicBool);
+
+impl Drop for SubmitGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl ExtensionBridgeState {
     pub fn new() -> Self {
         Self {
-            next_id: std::sync::atomic::AtomicU64::new(1),
+            next_id: AtomicU64::new(1),
+            next_client_id: AtomicU64::new(1),
             active: Mutex::new(None),
-            sync: Mutex::new(SyncRuntime {
-                token: None,
-                port: 0,
-            }),
+            clients: Mutex::new(Vec::new()),
+            submit_in_flight: AtomicBool::new(false),
+            yt_sync_paired: AtomicBool::new(false),
             yt_needs_sync: AtomicBool::new(false),
+            host_registered: AtomicBool::new(false),
         }
     }
 
-    fn cancel_active(&self) -> bool {
+    fn try_begin_submit(&self) -> Option<SubmitGuard<'_>> {
+        self.submit_in_flight
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok()
+            .map(|_| SubmitGuard(&self.submit_in_flight))
+    }
+
+    fn take_and_signal(slot: &mut Option<ActivePair>) -> Option<u64> {
+        let mut prev = slot.take()?;
+        if let Some(tx) = prev.cancel.take() {
+            let _ = tx.send(());
+        }
+        Some(prev.id)
+    }
+
+    fn cancel_active(&self) -> Option<u64> {
         let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(prev) = g.take() {
-            let _ = prev.cancel.send(());
-            true
+        Self::take_and_signal(&mut g)
+    }
+
+    fn clear_if_id(&self, id: u64) -> bool {
+        let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        if g.as_ref().is_some_and(|a| a.id == id) {
+            Self::take_and_signal(&mut g).is_some()
         } else {
             false
         }
     }
 
-    fn clear_if_id(&self, id: u64) {
+    fn cancel_unclaimed(&self, id: Option<u64>) -> bool {
         let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        if g.as_ref().is_some_and(|a| a.id == id) {
-            g.take();
+        let matches = g
+            .as_ref()
+            .is_some_and(|a| !a.claimed && id.is_none_or(|pid| a.id == pid));
+        if matches {
+            Self::take_and_signal(&mut g).is_some()
+        } else {
+            false
         }
+    }
+
+    fn handle_pair_cancel(&self, pair_id: Option<&Value>) -> bool {
+        match pair_id {
+            None | Some(Value::Null) => self.cancel_unclaimed(None),
+            Some(v) => v
+                .as_u64()
+                .is_some_and(|pid| self.cancel_unclaimed(Some(pid))),
+        }
+    }
+
+    fn claim_pair(&self, pair_id: Option<u64>) -> Result<Option<u64>, &'static str> {
+        let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        match (pair_id, g.as_mut()) {
+            (Some(pid), Some(active)) if active.id == pid => {
+                if active.claimed {
+                    return Err("Этот сеанс подключения уже завершён.");
+                }
+                active.claimed = true;
+                if let Some(tx) = active.cancel.take() {
+                    let _ = tx.send(());
+                }
+                Ok(Some(pid))
+            }
+            (Some(_), _) => Err("Сеанс подключения устарел или был отменён."),
+            (None, Some(active)) => {
+                if !active.claimed {
+                    active.claimed = true;
+                    if let Some(tx) = active.cancel.take() {
+                        let _ = tx.send(());
+                    }
+                    Ok(Some(active.id))
+                } else {
+                    Ok(None)
+                }
+            }
+            // Direct user-initiated pairing from extension popup.html when Alcyrel is running.
+            (None, None) => Ok(None),
+        }
+    }
+
+    fn active_snapshot(&self) -> Option<ActivePairSnapshot> {
+        let g = self.active.lock().unwrap_or_else(|p| p.into_inner());
+        g.as_ref().filter(|a| !a.claimed).map(|a| ActivePairSnapshot {
+            pair_id: a.id,
+            platforms: a.platforms.clone(),
+            already_connected: a.already_connected.clone(),
+        })
     }
 
     fn is_pairing(&self) -> bool {
@@ -164,35 +233,51 @@ impl ExtensionBridgeState {
             .is_some()
     }
 
+    fn register_client(&self, tx: mpsc::UnboundedSender<Value>) -> u64 {
+        let id = self.next_client_id.fetch_add(1, Ordering::Relaxed);
+        let mut g = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+        g.retain(|c| !c.tx.is_closed());
+        g.push(ConnectedClient { id, tx });
+        id
+    }
+
+    async fn disconnect_client(&self, id: u64, writer: tauri::async_runtime::JoinHandle<()>) {
+        {
+            let mut g = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+            g.retain(|c| c.id != id && !c.tx.is_closed());
+        }
+        // An in-flight submit can still own a sender. Stop the disconnected writer
+        // explicitly instead of waiting for every outstanding response to finish.
+        writer.abort();
+        let _ = writer.await;
+    }
+
+    fn has_online_client(&self) -> bool {
+        let mut g = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+        g.retain(|c| !c.tx.is_closed());
+        !g.is_empty()
+    }
+
+    fn broadcast(&self, msg: Value) -> usize {
+        let mut g = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+        let mut delivered = 0usize;
+        g.retain(|c| {
+            if c.tx.send(msg.clone()).is_ok() {
+                delivered += 1;
+                true
+            } else {
+                false
+            }
+        });
+        delivered
+    }
+
     pub fn is_youtube_sync_paired(&self) -> bool {
-        self.sync
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .token
-            .is_some()
+        self.yt_sync_paired.load(Ordering::Acquire)
     }
 
-    fn sync_token(&self) -> Option<String> {
-        self.sync
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .token
-            .clone()
-    }
-
-    fn sync_port(&self) -> u16 {
-        self.sync
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .port
-    }
-
-    fn set_sync_port(&self, port: u16) {
-        self.sync.lock().unwrap_or_else(|p| p.into_inner()).port = port;
-    }
-
-    fn set_sync_token(&self, token: Option<String>) {
-        self.sync.lock().unwrap_or_else(|p| p.into_inner()).token = token;
+    fn set_youtube_sync_paired(&self, value: bool) {
+        self.yt_sync_paired.store(value, Ordering::Release);
     }
 
     pub fn youtube_needs_sync(&self) -> bool {
@@ -204,6 +289,51 @@ impl ExtensionBridgeState {
     }
 }
 
+fn load_yt_sync_enabled() -> bool {
+    let _guard = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let Ok(entry) = keyring::Entry::new(SYNC_KEYRING_SERVICE, SYNC_KEYRING_ACCOUNT) else {
+        return false;
+    };
+    let Ok(raw) = entry.get_password() else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    if trimmed == "native-v1" {
+        return true;
+    }
+    // Backwards-compatible migration from pre-Native Messaging JSON entry.
+    serde_json::from_str::<Value>(trimmed)
+        .ok()
+        .and_then(|v| v.get("token").and_then(Value::as_str).map(|s| !s.is_empty()))
+        .unwrap_or(false)
+}
+
+fn save_yt_sync_enabled() -> Result<(), String> {
+    let _guard = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let entry =
+        keyring::Entry::new(SYNC_KEYRING_SERVICE, SYNC_KEYRING_ACCOUNT).map_err(|e| e.to_string())?;
+    entry.set_password("native-v1").map_err(|e| e.to_string())
+}
+
+fn clear_yt_sync_enabled() {
+    let _guard = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    if let Ok(entry) = keyring::Entry::new(SYNC_KEYRING_SERVICE, SYNC_KEYRING_ACCOUNT) {
+        let _ = entry.delete_credential();
+    }
+}
+
+fn emit_pair_state(app: &AppHandle) {
+    let st = app.state::<ExtensionBridgeState>();
+    let _ = app.emit_to(
+        "main",
+        EV_PAIR_STATE,
+        json!({
+            "pairing": st.is_pairing(),
+            "extensionOnline": st.has_online_client(),
+        }),
+    );
+}
+
 pub fn is_youtube_sync_paired(app: &AppHandle) -> bool {
     app.state::<ExtensionBridgeState>().is_youtube_sync_paired()
 }
@@ -212,6 +342,7 @@ pub fn request_youtube_sync(app: &AppHandle) {
     let st = app.state::<ExtensionBridgeState>();
     if st.is_youtube_sync_paired() {
         st.set_youtube_needs_sync(true);
+        st.broadcast(json!({ "type": "request_sync" }));
     }
 }
 
@@ -221,190 +352,21 @@ pub fn clear_youtube_needs_sync(app: &AppHandle) {
 
 pub fn revoke_youtube_sync(app: &AppHandle) {
     let st = app.state::<ExtensionBridgeState>();
-    st.set_sync_token(None);
+    st.set_youtube_sync_paired(false);
     st.set_youtube_needs_sync(false);
-    clear_yt_sync_creds();
+    clear_yt_sync_enabled();
+    st.broadcast(json!({ "type": "sync_revoked" }));
 }
 
-fn ensure_youtube_sync_offer(app: &AppHandle) -> Option<PairSyncOffer> {
+fn enable_youtube_sync(app: &AppHandle) -> bool {
     let st = app.state::<ExtensionBridgeState>();
-    let port = st.sync_port();
-    if port < 1024 {
-        return None;
-    }
-    let token = match st.sync_token() {
-        Some(existing) if !existing.is_empty() => existing,
-        _ => random_token().ok()?,
-    };
-    let creds = YtBridgeSyncCreds {
-        token: token.clone(),
-        port,
-    };
-    if let Err(err) = save_yt_sync_creds(&creds) {
-        crate::journal::write("auth", &format!("failed to persist YouTube bridge sync key: {err}"));
-        return None;
-    }
-    st.set_sync_token(Some(token.clone()));
-    st.set_youtube_needs_sync(false);
-    Some(PairSyncOffer {
-        port,
-        token,
-        platforms: vec!["youtube".into()],
-    })
-}
-
-pub fn materialize_extension_files(target_dir: &Path) -> Result<PathBuf, String> {
-    std::fs::create_dir_all(target_dir)
-        .map_err(|e| format!("Не удалось создать папку расширения: {e}"))?;
-    let files: &[(&str, &[u8])] = &[
-        ("manifest.json", EXT_MANIFEST.as_bytes()),
-        ("background.js", EXT_BACKGROUND.as_bytes()),
-        ("bridge.js", EXT_BRIDGE.as_bytes()),
-        ("popup.html", EXT_POPUP_HTML.as_bytes()),
-        ("popup.css", EXT_POPUP_CSS.as_bytes()),
-        ("popup.js", EXT_POPUP_JS.as_bytes()),
-        ("README-ПРОЧИТАЙТЕ.txt", EXT_README.as_bytes()),
-        ("icon-32.png", EXT_ICON_32),
-        ("icon-128.png", EXT_ICON_128),
-    ];
-    for (name, content) in files {
-        let path = target_dir.join(name);
-        let unchanged = std::fs::read(&path)
-            .ok()
-            .is_some_and(|existing| existing.as_slice() == *content);
-        if !unchanged {
-            std::fs::write(&path, content)
-                .map_err(|e| format!("Не удалось записать файл {name}: {e}"))?;
-        }
-    }
-    Ok(target_dir.to_path_buf())
-}
-
-pub fn ensure_extension_dir(app: &AppHandle) -> Result<PathBuf, String> {
-    let base = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|e| format!("Не удалось определить папку данных: {e}"))?;
-    materialize_extension_files(&base.join(EXT_DIR_NAME))
-}
-
-async fn bind_sync_listener(preferred_port: Option<u16>) -> Option<(TcpListener, u16)> {
-    if let Some(port) = preferred_port.filter(|&p| p >= 1024) {
-        if let Ok(listener) = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await {
-            return Some((listener, port));
-        }
-    }
-    for &port in SYNC_PORT_CANDIDATES {
-        if Some(port) == preferred_port {
-            continue;
-        }
-        if let Ok(listener) = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port)).await {
-            return Some((listener, port));
-        }
-    }
-    None
-}
-
-pub fn init_in_background(app: &AppHandle) {
-    let saved_creds = load_yt_sync_creds();
-    let preferred_port = saved_creds.as_ref().map(|c| c.port);
-    if let Some(ref creds) = saved_creds {
-        let st = app.state::<ExtensionBridgeState>();
-        st.set_sync_token(Some(creds.token.clone()));
-        st.set_sync_port(creds.port);
-    }
-
-    let app_dir = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let _ = ensure_extension_dir(&app_dir);
-    });
-
-    let app_sync = app.clone();
-    tauri::async_runtime::spawn(async move {
-        let Some((listener, bound_port)) = bind_sync_listener(preferred_port).await else {
-            crate::journal::write("auth", "failed to bind local Alcyrel bridge sync port");
-            return;
-        };
-        let st = app_sync.state::<ExtensionBridgeState>();
-        st.set_sync_port(bound_port);
-        if let Some(tok) = st.sync_token() {
-            if preferred_port != Some(bound_port) {
-                let _ = save_yt_sync_creds(&YtBridgeSyncCreds {
-                    token: tok,
-                    port: bound_port,
-                });
-            }
-        }
-        let expected_host = format!("127.0.0.1:{bound_port}");
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                break;
-            };
-            let app_conn = app_sync.clone();
-            let host = expected_host.clone();
-            tokio::spawn(async move {
-                let st_conn = app_conn.state::<ExtensionBridgeState>();
-                let expected_token = st_conn.sync_token();
-                let need_sync = st_conn.youtube_needs_sync()
-                    || app_conn.state::<crate::youtube::YouTubeState>().status().state
-                        != crate::youtube::YtPhase::SignedIn;
-                let app_apply = app_conn.clone();
-                handle_sync_http(
-                    stream,
-                    &host,
-                    expected_token.as_deref(),
-                    need_sync,
-                    move |raw_cookies| async move {
-                        crate::youtube::apply_background_sync_cookies(&app_apply, &raw_cookies).await
-                    },
-                )
-                .await;
-            });
-        }
-    });
-}
-
-pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
+    if let Err(err) = save_yt_sync_enabled() {
+        crate::journal::write("auth", &format!("failed to persist YouTube sync flag: {err}"));
         return false;
     }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-/// Validates that `Origin` belongs strictly to a browser extension (`chrome-extension://<32 chars a..p>`).
-pub fn is_valid_extension_origin(origin: &str) -> bool {
-    let trimmed = origin.trim();
-    if let Some(id) = trimmed.strip_prefix("chrome-extension://") {
-        return id.len() == 32 && id.bytes().all(|b| (b'a'..=b'p').contains(&b));
-    }
-    false
-}
-
-pub fn sanitize_platforms(raw: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    for item in raw {
-        let norm = match item.trim().to_ascii_lowercase().as_str() {
-            "youtube" | "yt" => "youtube",
-            "vk" => "vk",
-            "spotify" => "spotify",
-            "sc" | "soundcloud" => "sc",
-            _ => continue,
-        };
-        if ALLOWED_PLATFORMS.contains(&norm) && !out.iter().any(|x| x == norm) {
-            out.push(norm.to_owned());
-        }
-    }
-    out
-}
-
-fn random_token() -> Result<String, String> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(|_| "Ошибка генерации защищённого ключа.".to_string())?;
-    Ok(URL_SAFE_NO_PAD.encode(bytes))
+    st.set_youtube_sync_paired(true);
+    st.set_youtube_needs_sync(false);
+    true
 }
 
 fn now_secs() -> i64 {
@@ -414,859 +376,789 @@ fn now_secs() -> i64 {
         .unwrap_or(0)
 }
 
-const ONEST_CYR_WOFF2: &[u8] = include_bytes!(
-    "../../node_modules/@fontsource-variable/onest/files/onest-cyrillic-wght-normal.woff2"
-);
-const ONEST_LAT_WOFF2: &[u8] = include_bytes!(
-    "../../node_modules/@fontsource-variable/onest/files/onest-latin-wght-normal.woff2"
-);
-
-fn render_pairing_html(preselected: &[String], already_connected: &[String]) -> String {
-    let preselected_json = serde_json::to_string(preselected).unwrap_or_else(|_| "[]".into());
-    let already_json = serde_json::to_string(already_connected).unwrap_or_else(|_| "[]".into());
-    format!(
-        r##"<!doctype html>
-<html lang="ru">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="alcyrel-pair-page" content="1">
-<link rel="icon" href="data:,">
-<title>Войти в Alcyrel</title>
-<style>
-@font-face{{font-family:'Onest Variable';font-style:normal;font-display:swap;font-weight:100 900;src:url('/alcyrel-pair/fonts/onest-cyr.woff2') format('woff2');unicode-range:U+0301,U+0400-045F,U+0490-0491,U+04B0-04B1,U+2116}}
-@font-face{{font-family:'Onest Variable';font-style:normal;font-display:swap;font-weight:100 900;src:url('/alcyrel-pair/fonts/onest-lat.woff2') format('woff2');unicode-range:U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD}}
-:root{{color-scheme:dark;--accent:#ff375f;--accent2:#ff6b3d;--green:#34d399;--bg:#07070a;--text:#f5f5f7;--muted:#8e8e98;--ease:cubic-bezier(.22,1,.36,1)}}
-*{{box-sizing:border-box}}
-::selection{{background:rgba(255,55,95,.32);color:#fff}}
-html,body{{height:100%}}
-body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;background:var(--bg);color:var(--text);font:450 14px/1.5 'Onest Variable',-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI",sans-serif;font-optical-sizing:auto;-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;overflow:hidden}}
-.aurora{{position:fixed;inset:-20%;z-index:0;pointer-events:none;filter:blur(90px);opacity:.75}}
-.aurora i{{position:absolute;border-radius:50%;mix-blend-mode:screen;animation:drift 18s var(--ease) infinite alternate}}
-.aurora i:nth-child(1){{width:46vw;height:46vw;left:18%;top:8%;background:radial-gradient(circle,rgba(255,55,95,.55),transparent 62%)}}
-.aurora i:nth-child(2){{width:40vw;height:40vw;right:12%;top:30%;background:radial-gradient(circle,rgba(124,58,237,.42),transparent 62%);animation-duration:22s;animation-delay:-6s}}
-.aurora i:nth-child(3){{width:38vw;height:38vw;left:34%;bottom:2%;background:radial-gradient(circle,rgba(255,120,60,.32),transparent 62%);animation-duration:26s;animation-delay:-11s}}
-@keyframes drift{{0%{{transform:translate3d(0,0,0) scale(1)}}50%{{transform:translate3d(4vw,-3vh,0) scale(1.08)}}100%{{transform:translate3d(-3vw,4vh,0) scale(.96)}}}}
-main{{position:relative;z-index:1;width:100%;max-width:420px;padding:30px 26px 24px;border-radius:28px;background:linear-gradient(180deg,rgba(28,28,34,.78),rgba(16,16,20,.82));border:1px solid rgba(255,255,255,.09);backdrop-filter:blur(28px) saturate(1.4);-webkit-backdrop-filter:blur(28px) saturate(1.4);box-shadow:0 40px 100px -20px rgba(0,0,0,.8),inset 0 1px 0 rgba(255,255,255,.08);animation:rise .7s var(--ease) both}}
-@keyframes rise{{from{{opacity:0;transform:translateY(18px) scale(.97)}}to{{opacity:1;transform:none}}}}
-.hero{{display:flex;flex-direction:column;align-items:center;text-align:center;margin-bottom:22px}}
-.logo{{position:relative;width:60px;height:60px;border-radius:19px;display:grid;place-items:center;margin-bottom:16px;background:linear-gradient(140deg,var(--accent),var(--accent2));box-shadow:0 16px 36px -10px rgba(255,55,95,.7),inset 0 1px 0 rgba(255,255,255,.35);animation:pop .8s var(--ease) .1s both}}
-.logo::after{{content:"";position:absolute;inset:-6px;border-radius:24px;border:1px solid rgba(255,55,95,.35);animation:ring 2.6s ease-out infinite}}
-@keyframes pop{{from{{opacity:0;transform:scale(.6) rotate(-8deg)}}to{{opacity:1;transform:none}}}}
-@keyframes ring{{0%{{opacity:.9;transform:scale(.92)}}100%{{opacity:0;transform:scale(1.25)}}}}
-.logo svg{{width:30px;height:30px}}
-h1{{margin:0;font-size:25px;line-height:1.16;font-weight:750;letter-spacing:-.035em;color:#fff}}
-.sub{{margin:7px 0 0;color:var(--muted);font-size:14px;font-weight:450;letter-spacing:-.01em}}
-.storeCard{{display:flex;align-items:center;gap:12px;padding:14px;border-radius:18px;margin-bottom:14px;background:linear-gradient(135deg,rgba(255,55,95,.14),rgba(255,107,61,.06));border:1px solid rgba(255,55,95,.24);animation:rise .5s var(--ease) both}}
-.storeCard .txt{{flex:1;min-width:0;font-size:13.5px;font-weight:600;color:#fff}}
-.storeCard .txt span{{display:block;font-weight:500;font-size:12px;color:var(--muted);margin-top:1px}}
-.storeBtn{{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:12px;background:#fff;color:#0b0b0e;font:650 13px/1 inherit;text-decoration:none;white-space:nowrap;transition:transform .15s var(--ease),box-shadow .15s ease}}
-.storeBtn:hover{{transform:translateY(-1px);box-shadow:0 8px 20px -6px rgba(255,255,255,.4)}}
-.ghostBtn{{width:34px;height:34px;flex:none;display:grid;place-items:center;border-radius:11px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.05);color:#e5e7eb;cursor:pointer;transition:background .15s ease,transform .3s var(--ease)}}
-.ghostBtn:hover{{background:rgba(255,255,255,.1);transform:rotate(90deg)}}
-.list{{display:flex;flex-direction:column;gap:6px;margin-bottom:18px}}
-.item{{display:flex;align-items:center;gap:12px;padding:10px 12px 10px 10px;border-radius:16px;background:rgba(255,255,255,.035);border:1px solid rgba(255,255,255,.05);cursor:pointer;user-select:none;transition:background .2s ease,border-color .2s ease,transform .2s var(--ease)}}
-.item.enter{{animation:rowIn .55s var(--ease) both}}
-@keyframes rowIn{{from{{opacity:0;transform:translateY(10px)}}to{{opacity:1;transform:none}}}}
-.item:hover{{background:rgba(255,255,255,.06);border-color:rgba(255,255,255,.1)}}
-.item:active{{transform:scale(.99)}}
-.item.checked{{background:rgba(255,255,255,.075);border-color:rgba(255,255,255,.16)}}
-.item.locked{{cursor:default}}
-.icon{{width:36px;height:36px;flex:none;border-radius:11px;display:grid;place-items:center;box-shadow:inset 0 1px 0 rgba(255,255,255,.25),0 6px 14px -6px var(--glow,transparent)}}
-.icon svg{{width:20px;height:20px}}
-.name{{flex:1;min-width:0;font-weight:600;font-size:14.5px;letter-spacing:-.01em;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}}
-.state{{font-size:11.5px;font-weight:600;padding:4px 9px;border-radius:999px;background:rgba(255,255,255,.06);color:var(--muted);text-decoration:none;white-space:nowrap;transition:background .15s ease,color .15s ease}}
-a.state:hover{{background:rgba(255,255,255,.14);color:#fff}}
-.state.ok{{background:rgba(52,211,153,.13);color:var(--green)}}
-.state.kept{{background:rgba(147,197,253,.1);color:#a5c8ff}}
-.state.wait{{width:64px;height:20px;padding:0;background:linear-gradient(90deg,rgba(255,255,255,.05),rgba(255,255,255,.14),rgba(255,255,255,.05));background-size:200% 100%;animation:shimmer 1.2s linear infinite;color:transparent}}
-@keyframes shimmer{{from{{background-position:200% 0}}to{{background-position:-200% 0}}}}
-.item input{{appearance:none;-webkit-appearance:none;width:20px;height:20px;margin:0;flex:none;border-radius:7px;border:1.5px solid rgba(255,255,255,.22);background:transparent;cursor:pointer;display:grid;place-items:center;transition:background .2s var(--ease),border-color .2s ease,transform .2s var(--ease)}}
-.item input::after{{content:"";width:10px;height:6px;border:2px solid #fff;border-top:0;border-right:0;transform:rotate(-45deg) scale(0);margin-top:-2px;transition:transform .22s var(--ease)}}
-.item input:checked{{background:var(--accent);border-color:var(--accent);box-shadow:0 4px 12px -3px rgba(255,55,95,.7)}}
-.item input:checked::after{{transform:rotate(-45deg) scale(1)}}
-.item input:disabled{{cursor:default;opacity:.55}}
-.actions{{display:flex;gap:10px}}
-button.primary,a.primary{{position:relative;overflow:hidden;flex:1;display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:14px 18px;border-radius:15px;border:0;background:linear-gradient(135deg,var(--accent),var(--accent2));color:#fff;font:650 15px/1.2 inherit;letter-spacing:-.01em;cursor:pointer;text-align:center;text-decoration:none;box-shadow:0 14px 30px -10px rgba(255,55,95,.75),inset 0 1px 0 rgba(255,255,255,.28);transition:transform .2s var(--ease),filter .2s ease,opacity .2s ease,box-shadow .2s ease}}
-button.primary::before,a.primary::before{{content:"";position:absolute;inset:0;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.35) 50%,transparent 70%);transform:translateX(-120%);transition:transform .8s var(--ease)}}
-button.primary:hover:not(:disabled)::before,a.primary:hover::before{{transform:translateX(120%)}}
-button.primary:hover:not(:disabled),a.primary:hover{{transform:translateY(-1px);filter:brightness(1.06)}}
-button.primary:active:not(:disabled){{transform:scale(.985)}}
-button.primary:disabled{{opacity:.38;cursor:not-allowed;box-shadow:none;filter:saturate(.6)}}
-button.primary.busy{{opacity:1;filter:none}}
-.spin{{width:16px;height:16px;border-radius:50%;border:2px solid rgba(255,255,255,.35);border-top-color:#fff;animation:spin .7s linear infinite}}
-@keyframes spin{{to{{transform:rotate(360deg)}}}}
-:focus-visible{{outline:2px solid var(--accent);outline-offset:2px}}
-.statusMsg{{min-height:18px;margin:12px 0 0;font-size:12.5px;line-height:1.45;color:var(--muted);text-align:center;transition:color .2s ease}}
-.statusMsg.err{{color:#fca5a5}}
-.statusMsg.done{{color:var(--green);font-weight:600}}
-main.success .logo{{background:linear-gradient(140deg,#10b981,#34d399);box-shadow:0 16px 36px -10px rgba(52,211,153,.7),inset 0 1px 0 rgba(255,255,255,.35)}}
-main.success .logo::after{{border-color:rgba(52,211,153,.4)}}
-.hidden{{display:none !important}}
-@media (prefers-reduced-motion:reduce){{*,*::before,*::after{{animation:none !important;transition:none !important}}}}
-</style>
-</head>
-<body>
-<div class="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
-<main id="card">
-  <div class="hero">
-    <div class="logo" aria-hidden="true">
-      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round"><path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/></svg>
-    </div>
-    <h1>Войти в Alcyrel</h1>
-    <p class="sub">Выберите аккаунты для переноса</p>
-  </div>
-
-  <section id="missingBox" class="storeCard hidden">
-    <div class="txt">Нужно расширение<span>«Alcyrel Мост» · Chrome Web Store</span></div>
-    <a id="storeLink" href="https://chromewebstore.google.com/detail/jlpjgmlhbphfaicpehpkeonpemkkdjih" target="_blank" rel="noreferrer" class="storeBtn">Установить</a>
-    <button type="button" id="retryPing" class="ghostBtn" aria-label="Проверить снова" title="Проверить снова"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg></button>
-  </section>
-
-  <div class="list" id="platformList"></div>
-
-  <div class="actions" id="actionRow">
-    <button type="button" id="confirmBtn" class="primary" disabled>Войти в Alcyrel</button>
-  </div>
-  <div class="actions hidden" id="returnRow">
-    <a id="returnLink" href="nocturne://auth/return" class="primary">Открыть Alcyrel</a>
-  </div>
-  <p id="statusMsg" class="statusMsg">Ищем расширение…</p>
-</main>
-<script>
-(() => {{
-  const PRESELECTED = new Set({preselected_json});
-  const ALREADY_CONNECTED = new Set({already_json});
-  const ICONS = {{
-    youtube: '<svg viewBox="0 0 24 24"><path fill="#fff" d="M9.5 7.8v8.4L16.8 12z"/></svg>',
-    vk: '<svg viewBox="0 0 24 24"><path fill="#fff" d="M12.9 17.5C7 17.5 3.6 13.4 3.5 6.7h3c.1 4.9 2.2 7 3.9 7.4V6.7h2.8v4.2c1.7-.2 3.4-2.1 4-4.2H20c-.5 2.6-2.4 4.5-3.8 5.3 1.4.6 3.6 2.4 4.4 5.5h-3.1c-.7-2.1-2.3-3.7-4.5-3.9v3.9z"/></svg>',
-    spotify: '<svg viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round"><path d="M6 9.4c4-1.2 8.4-.8 11.7 1.2M6.8 12.8c3.3-.9 6.8-.6 9.6 1M7.6 16c2.6-.6 5.2-.4 7.4.8"/></svg>',
-    sc: '<svg viewBox="0 0 24 24"><path fill="#fff" d="M11 16.5h7.2a3.2 3.2 0 0 0 .3-6.4 4.7 4.7 0 0 0-7.5-2.6z"/><path stroke="#fff" stroke-width="1.6" stroke-linecap="round" d="M3.5 13.5v3M6 11.5v5M8.5 10v6.5"/></svg>',
-  }};
-  const PLATFORMS = [
-    {{ id: 'youtube', label: 'YouTube', bg: 'linear-gradient(140deg,#ff2a4d,#e50914)', glow: 'rgba(255,0,51,.6)', url: 'https://www.youtube.com/' }},
-    {{ id: 'vk', label: 'VK Музыка', bg: 'linear-gradient(140deg,#2787f5,#0062e0)', glow: 'rgba(0,119,255,.6)', url: 'https://vk.ru/' }},
-    {{ id: 'spotify', label: 'Spotify', bg: 'linear-gradient(140deg,#3be477,#1db954)', glow: 'rgba(30,215,96,.55)', url: 'https://open.spotify.com/' }},
-    {{ id: 'sc', label: 'SoundCloud', bg: 'linear-gradient(140deg,#ff7a1a,#ff3d00)', glow: 'rgba(255,85,0,.6)', url: 'https://soundcloud.com/' }},
-  ];
-  const hashParams = new URLSearchParams(location.hash.replace(/^#/, ''));
-  const token = hashParams.get('token') || '';
-  let extReady = false;
-  let manualToggle = false;
-  let firstPaint = true;
-  let sessions = {{}};
-  const initial = PRESELECTED.size ? Array.from(PRESELECTED) : ['youtube'];
-  const selected = new Set(initial.filter(id => !ALREADY_CONNECTED.has(id) || (PRESELECTED.size === 1 && PRESELECTED.has(id))));
-  if (selected.size === 0 && PRESELECTED.has('youtube')) selected.add('youtube');
-
-  const card = document.getElementById('card');
-  const listEl = document.getElementById('platformList');
-  const confirmBtn = document.getElementById('confirmBtn');
-  const statusMsg = document.getElementById('statusMsg');
-  const missingBox = document.getElementById('missingBox');
-  const actionRow = document.getElementById('actionRow');
-  const returnRow = document.getElementById('returnRow');
-
-  function setStatus(text, cls) {{
-    statusMsg.className = cls ? 'statusMsg ' + cls : 'statusMsg';
-    statusMsg.textContent = text;
-  }}
-
-  function setBtnLabel(text, busy) {{
-    confirmBtn.textContent = '';
-    confirmBtn.classList.toggle('busy', Boolean(busy));
-    if (busy) {{
-      const sp = document.createElement('span');
-      sp.className = 'spin';
-      confirmBtn.appendChild(sp);
-    }}
-    confirmBtn.appendChild(document.createTextNode(text));
-  }}
-
-  function syncBtn() {{
-    confirmBtn.disabled = !extReady || selected.size === 0 || !token;
-  }}
-
-  function applyDetectedSessions() {{
-    if (manualToggle) return;
-    const next = new Set();
-    for (const p of PLATFORMS) {{
-      if (ALREADY_CONNECTED.has(p.id) && !(PRESELECTED.size === 1 && PRESELECTED.has(p.id))) {{
-        continue;
-      }}
-      if (PRESELECTED.has(p.id) || (sessions[p.id] && PRESELECTED.has('youtube'))) {{
-        next.add(p.id);
-      }}
-    }}
-    if (next.size === 0) {{
-      for (const id of PRESELECTED) {{
-        if (!ALREADY_CONNECTED.has(id) || PRESELECTED.size === 1) next.add(id);
-      }}
-      if (next.size === 0) next.add('youtube');
-    }}
-    selected.clear();
-    for (const id of next) selected.add(id);
-  }}
-
-  function siteLink(p) {{
-    const a = document.createElement('a');
-    a.className = 'state';
-    a.href = p.url;
-    a.target = '_blank';
-    a.rel = 'noreferrer';
-    a.textContent = 'Войти на сайте ↗';
-    a.addEventListener('click', (e) => e.stopPropagation());
-    return a;
-  }}
-
-  function pill(cls, text) {{
-    const s = document.createElement('span');
-    s.className = cls ? 'state ' + cls : 'state';
-    s.textContent = text;
-    return s;
-  }}
-
-  function renderList(outcomes) {{
-    listEl.textContent = '';
-    const outcomeMap = new Map((outcomes || []).map(o => [o.platform, o]));
-    PLATFORMS.forEach((p, idx) => {{
-      const isChecked = selected.has(p.id);
-      const row = document.createElement('label');
-      row.className = 'item' + (isChecked ? ' checked' : '') + (outcomes ? ' locked' : '') + (firstPaint ? ' enter' : '');
-      if (firstPaint) row.style.animationDelay = (120 + idx * 60) + 'ms';
-      const cb = document.createElement('input');
-      cb.type = 'checkbox';
-      cb.checked = isChecked;
-      cb.disabled = Boolean(outcomes);
-      cb.addEventListener('change', () => {{
-        manualToggle = true;
-        if (cb.checked) selected.add(p.id); else selected.delete(p.id);
-        row.classList.toggle('checked', cb.checked);
-        syncBtn();
-      }});
-      const icon = document.createElement('span');
-      icon.className = 'icon';
-      icon.style.background = p.bg;
-      icon.style.setProperty('--glow', p.glow);
-      icon.innerHTML = ICONS[p.id] || '';
-      const title = document.createElement('span');
-      title.className = 'name';
-      title.textContent = p.label;
-
-      let right;
-      const out = outcomeMap.get(p.id);
-      if (out) {{
-        if (out.status === 'connected') right = pill('ok', out.accountName ? ('✓ ' + out.accountName) : 'Подключено ✓');
-        else if (out.status === 'not-signed-in') right = siteLink(p);
-        else right = pill('', out.error || 'Не подключено');
-      }} else if (ALREADY_CONNECTED.has(p.id) && !isChecked) {{
-        right = pill('kept', 'Уже подключено в Alcyrel');
-      }} else if (extReady) {{
-        right = sessions[p.id] ? pill('ok', 'Аккаунт найден') : siteLink(p);
-      }} else {{
-        right = pill('wait', '…');
-      }}
-      row.append(cb, icon, title, right);
-      listEl.appendChild(row);
-    }});
-    firstPaint = false;
-    syncBtn();
-  }}
-
-  renderList(null);
-
-  let leftForInstall = false;
-  document.getElementById('storeLink')?.addEventListener('click', () => {{
-    leftForInstall = true;
-  }});
-
-  document.getElementById('retryPing')?.addEventListener('click', () => {{
-    if (!extReady) {{
-      location.reload();
-      return;
-    }}
-    setStatus('Ищем расширение…');
-    window.postMessage({{ source: 'alcyrel-pair-page', type: 'ALCYREL_PAGE_PING' }}, location.origin);
-  }});
-
-  document.addEventListener('visibilitychange', () => {{
-    if (document.visibilityState === 'visible' && !extReady && (leftForInstall || !missingBox.classList.contains('hidden'))) {{
-      leftForInstall = false;
-      location.reload();
-    }}
-  }});
-
-  setTimeout(() => {{
-    if (!extReady) {{
-      missingBox.classList.remove('hidden');
-      setStatus('');
-    }}
-  }}, 850);
-
-  window.addEventListener('message', (ev) => {{
-    if (ev.source !== window || ev.origin !== location.origin) return;
-    const d = ev.data;
-    if (!d || d.source !== 'alcyrel-bridge-ext') return;
-    if (d.type === 'ALCYREL_EXT_READY') {{
-      extReady = true;
-      sessions = d.sessions || {{}};
-      applyDetectedSessions();
-      missingBox.classList.add('hidden');
-      setStatus('');
-      renderList(null);
-    }} else if (d.type === 'ALCYREL_EXT_RESULT') {{
-      if (d.ok && Array.isArray(d.results)) {{
-        renderList(d.results);
-        actionRow.classList.add('hidden');
-        returnRow.classList.remove('hidden');
-        const connectedCount = d.results.filter(r => r.status === 'connected').length;
-        if (d.returnUrl) {{
-          const ret = document.getElementById('returnLink');
-          if (ret) ret.setAttribute('href', d.returnUrl);
-        }}
-        if (connectedCount > 0) {{
-          card.classList.add('success');
-          setStatus('Готово! Возвращаемся в Alcyrel…', 'done');
-        }} else {{
-          setStatus('Сначала войдите на сайте выбранных площадок');
-        }}
-        if (connectedCount > 0 && d.returnUrl) {{
-          window.location.href = d.returnUrl;
-          setTimeout(() => {{ try {{ window.close(); }} catch {{}} }}, 1500);
-        }}
-      }} else {{
-        confirmBtn.disabled = false;
-        setBtnLabel('Войти в Alcyrel', false);
-        setStatus(d.error || 'Не удалось подключить', 'err');
-      }}
-    }}
-  }});
-
-  window.postMessage({{ source: 'alcyrel-pair-page', type: 'ALCYREL_PAGE_PING' }}, location.origin);
-
-  confirmBtn.addEventListener('click', () => {{
-    if (!extReady || selected.size === 0 || !token) return;
-    confirmBtn.disabled = true;
-    setBtnLabel('Подключаем…', true);
-    setStatus('');
-    window.postMessage({{
-      source: 'alcyrel-pair-page',
-      type: 'ALCYREL_PAGE_CONFIRM',
-      token,
-      platforms: Array.from(selected),
-    }}, location.origin);
-  }});
-}})();
-</script>
-</body>
-</html>"##
-    )
+fn sanitize_platforms(input: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for &p in ALLOWED_PLATFORMS {
+        if input.iter().any(|s| s.eq_ignore_ascii_case(p)) {
+            out.push(p.to_owned());
+        }
+    }
+    out
 }
 
-#[derive(Debug)]
-struct HttpRequest {
-    method: String,
-    path: String,
-    headers: HashMap<String, String>,
-    body: Vec<u8>,
+fn is_valid_extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| matches!(b, b'a'..=b'p'))
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Option<HttpRequest> {
-    let mut buf = Vec::with_capacity(2048);
-    let mut chunk = [0u8; 2048];
-    let head_end = loop {
-        if buf.len() >= MAX_HEAD_BYTES {
-            return None;
+fn dev_extension_id() -> Option<String> {
+    #[cfg(debug_assertions)]
+    {
+        if let Ok(dev_id) = std::env::var("ALCYREL_DEV_EXTENSION_ID") {
+            let trimmed = dev_id.trim();
+            if is_valid_extension_id(trimmed) && trimmed != CHROME_WEB_STORE_EXTENSION_ID {
+                return Some(trimmed.to_owned());
+            }
         }
-        let max_read = (MAX_HEAD_BYTES - buf.len()).min(chunk.len());
-        let n = tokio::time::timeout(Duration::from_secs(4), stream.read(&mut chunk[..max_read]))
-            .await
-            .ok()?
-            .ok()?;
-        if n == 0 {
-            return None;
+    }
+    None
+}
+
+fn allowed_extension_origins() -> Vec<String> {
+    let mut origins = vec![format!("chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/")];
+    if let Some(dev_id) = dev_extension_id() {
+        origins.push(format!("chrome-extension://{dev_id}/"));
+    }
+    origins
+}
+
+fn is_allowed_native_origin_with_dev(arg: &str, dev_id: Option<&str>) -> bool {
+    if arg == format!("chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/") {
+        return true;
+    }
+    if let Some(raw_dev) = dev_id {
+        let dev = raw_dev.trim();
+        if is_valid_extension_id(dev) && arg == format!("chrome-extension://{dev}/") {
+            return true;
         }
-        let prev = buf.len();
-        buf.extend_from_slice(&chunk[..n]);
-        let start = prev.saturating_sub(3);
-        if let Some(pos) = buf[start..].windows(4).position(|w| w == b"\r\n\r\n") {
-            break start + pos;
-        }
+    }
+    false
+}
+
+/// Strictly validates the `chrome-extension://<id>/` argument passed by Chrome when spawning a
+/// Native Messaging host. In release builds ONLY the official Chrome Web Store ID is accepted.
+#[cfg(test)]
+fn is_allowed_native_origin(arg: &str) -> bool {
+    is_allowed_native_origin_with_dev(arg, dev_extension_id().as_deref())
+}
+
+fn is_valid_parent_window_arg(arg: &str) -> bool {
+    let Some(hwnd) = arg.strip_prefix("--parent-window=") else {
+        return false;
     };
+    !hwnd.is_empty() && hwnd.len() <= 20 && hwnd.bytes().all(|b| b.is_ascii_digit())
+}
 
-    let head_str = String::from_utf8(buf[..head_end].to_vec()).ok()?;
-    let mut lines = head_str.split("\r\n");
-    let mut req_line = lines.next()?.split_whitespace();
-    let method = req_line.next()?.to_owned();
-    let raw_target = req_line.next()?;
-    let version = req_line.next()?;
-    if !matches!(version, "HTTP/1.0" | "HTTP/1.1") || req_line.next().is_some() {
-        return None;
+fn is_native_host_invocation_with_dev(args: &[String], dev_id: Option<&str>) -> bool {
+    if !(2..=3).contains(&args.len()) {
+        return false;
     }
-    let path = raw_target.split('?').next().unwrap_or(raw_target).to_owned();
-
-    let mut headers = HashMap::new();
-    for line in lines {
-        let Some((k, v)) = line.split_once(':') else {
-            continue;
-        };
-        headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_owned());
-    }
-
-    let content_len: usize = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
-    if content_len > MAX_BODY_BYTES {
-        return None;
-    }
-
-    let already = buf.len().saturating_sub(head_end + 4);
-    let mut body = Vec::with_capacity(content_len);
-    if already > 0 {
-        let take = already.min(content_len);
-        body.extend_from_slice(&buf[head_end + 4..head_end + 4 + take]);
-    }
-    while body.len() < content_len {
-        let rem = (content_len - body.len()).min(chunk.len());
-        let n = tokio::time::timeout(Duration::from_secs(5), stream.read(&mut chunk[..rem]))
-            .await
-            .ok()?
-            .ok()?;
-        if n == 0 {
-            return None;
+    let mut seen_origin = false;
+    let mut seen_parent_window = false;
+    for arg in &args[1..] {
+        if is_allowed_native_origin_with_dev(arg, dev_id) {
+            if seen_origin {
+                return false;
+            }
+            seen_origin = true;
+        } else if is_valid_parent_window_arg(arg) {
+            if seen_parent_window {
+                return false;
+            }
+            seen_parent_window = true;
+        } else {
+            return false;
         }
-        body.extend_from_slice(&chunk[..n]);
     }
+    seen_origin
+}
 
-    Some(HttpRequest {
-        method,
-        path,
-        headers,
-        body,
+fn is_native_host_invocation(args: &[String]) -> bool {
+    is_native_host_invocation_with_dev(args, dev_extension_id().as_deref())
+}
+
+fn clean_windows_path(path: &Path) -> String {
+    let s = path.to_string_lossy();
+    s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
+}
+
+pub fn build_native_host_manifest(exe_path: &Path, allowed_origins: &[String]) -> Value {
+    json!({
+        "name": NATIVE_HOST_NAME,
+        "description": "Alcyrel local bridge for secure session sign-in and YouTube keepalive",
+        "path": clean_windows_path(exe_path),
+        "type": "stdio",
+        "allowed_origins": allowed_origins,
     })
 }
 
-async fn write_http_response(
-    stream: &mut TcpStream,
-    status: &str,
-    content_type: &str,
-    cors_origin: Option<&str>,
-    extra_headers: &str,
-    body: &[u8],
-) {
-    let cors = match cors_origin {
-        Some(origin) => format!(
-            "Access-Control-Allow-Origin: {origin}\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, X-Alcyrel-Token, X-Alcyrel-Sync-Token\r\nVary: Origin\r\n"
-        ),
-        None => String::new(),
-    };
-    let head = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\n{cors}{extra_headers}Content-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    let _ = stream.write_all(head.as_bytes()).await;
-    if !body.is_empty() {
-        let _ = stream.write_all(body).await;
+fn write_native_host_manifest(manifest_dir: &Path, exe_path: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(manifest_dir)
+        .map_err(|e| format!("failed to create native-host dir: {e}"))?;
+    let manifest_path = manifest_dir.join(format!("{NATIVE_HOST_NAME}.json"));
+    let payload = serde_json::to_string_pretty(&build_native_host_manifest(
+        exe_path,
+        &allowed_extension_origins(),
+    ))
+    .map_err(|e| format!("failed to serialize native-host manifest: {e}"))?;
+    let unchanged = std::fs::read_to_string(&manifest_path)
+        .ok()
+        .is_some_and(|existing| existing == payload);
+    if !unchanged {
+        std::fs::write(&manifest_path, payload.as_bytes())
+            .map_err(|e| format!("failed to write native-host manifest: {e}"))?;
     }
-    let _ = stream.shutdown().await;
+    Ok(manifest_path)
+}
+
+#[cfg(windows)]
+fn register_native_host(app: &AppHandle) -> Result<PathBuf, String> {
+    let base = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|e| format!("app_local_data_dir failed: {e}"))?;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe failed: {e}"))?;
+    let manifest_path = write_native_host_manifest(&base.join(NATIVE_HOST_DIR_NAME), &exe)?;
+    let manifest_str = clean_windows_path(&manifest_path);
+    let mut registered_any = false;
+    let mut last_err = None;
+    for &key in NATIVE_HOST_REGISTRY_KEYS {
+        let res = unsafe { crate::deep_link::set_reg_sz(key, None, &manifest_str) };
+        match res {
+            Ok(()) => registered_any = true,
+            Err(err) => {
+                crate::journal::write("auth", &format!("native messaging key skipped ({key}): {err}"));
+                last_err = Some(err);
+            }
+        }
+    }
+    if registered_any {
+        Ok(manifest_path)
+    } else {
+        Err(last_err.unwrap_or_else(|| "no native messaging registry keys registered".into()))
+    }
+}
+
+#[cfg(not(windows))]
+fn register_native_host(_app: &AppHandle) -> Result<PathBuf, String> {
+    Err("native messaging registration is Windows-only".into())
+}
+
+fn user_pipe_scope_hash() -> String {
+    let mut hasher = Sha256::new();
+    for var in ["USERDOMAIN", "USERNAME", "LOCALAPPDATA"] {
+        if let Ok(val) = std::env::var(var) {
+            hasher.update(val.to_ascii_lowercase().as_bytes());
+        }
+        hasher.update(b"|");
+    }
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(16);
+    for b in &digest[..8] {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    hex
+}
+
+#[cfg(windows)]
+fn pipe_name() -> String {
+    format!(r"\\.\pipe\alcyrel-native-bridge-v1-{}", user_pipe_scope_hash())
+}
+
+// ── Native Messaging / Pipe 4-byte LE length-prefixed JSON framing ───────────
+
+fn read_frame_sync<R: Read>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut len_buf = [0u8; 4];
+    match reader.read_exact(&mut len_buf) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_le_bytes(len_buf) as usize;
+    if len == 0 || len > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid native frame length: {len}"),
+        ));
+    }
+    let mut payload = vec![0u8; len];
+    reader.read_exact(&mut payload)?;
+    Ok(Some(payload))
+}
+
+fn write_frame_sync<W: Write>(writer: &mut W, payload: &[u8]) -> io::Result<()> {
+    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "native frame out of bounds",
+        ));
+    }
+    let len = (payload.len() as u32).to_le_bytes();
+    writer.write_all(&len)?;
+    writer.write_all(payload)?;
+    writer.flush()
+}
+
+async fn read_frame_async<R: AsyncRead + Unpin>(reader: &mut R) -> io::Result<Option<Vec<u8>>> {
+    let mut len_buf = [0u8; 4];
+    match reader.read_exact(&mut len_buf).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let len = u32::from_le_bytes(len_buf) as usize;
+    if len == 0 || len > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("invalid pipe frame length: {len}"),
+        ));
+    }
+    let mut payload = vec![0u8; len];
+    reader.read_exact(&mut payload).await?;
+    Ok(Some(payload))
+}
+
+async fn write_frame_async<W: AsyncWrite + Unpin>(writer: &mut W, payload: &[u8]) -> io::Result<()> {
+    if payload.is_empty() || payload.len() > MAX_FRAME_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "pipe frame out of bounds",
+        ));
+    }
+    let len = (payload.len() as u32).to_le_bytes();
+    writer.write_all(&len).await?;
+    writer.write_all(payload).await?;
+    writer.flush().await
+}
+
+// ── Windows Named Pipe Owner-Only Security & Peer Executable Verification ────
+
+#[cfg(windows)]
+mod win_pipe {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::PathBuf;
+
+    use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeClient, NamedPipeServer, ServerOptions};
+    use windows_sys::Win32::Foundation::{CloseHandle, LocalFree, HANDLE};
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::Pipes::{
+        GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
+    };
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+    };
+
+    fn normalize_exe_path(path: &std::path::Path) -> Option<String> {
+        let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let s = canon.to_string_lossy();
+        let stripped = s.strip_prefix(r"\\?\").unwrap_or(&s);
+        (!stripped.is_empty()).then(|| stripped.to_ascii_lowercase())
+    }
+
+    pub fn current_exe_normalized() -> Option<String> {
+        let exe = std::env::current_exe().ok()?;
+        normalize_exe_path(&exe)
+    }
+
+    pub fn process_image_path_normalized(pid: u32) -> Option<String> {
+        if pid == 0 {
+            return None;
+        }
+        unsafe {
+            let proc_handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if proc_handle.is_null() {
+                return None;
+            }
+            let mut buf = vec![0u16; 1024];
+            let mut len = buf.len() as u32;
+            let ok = QueryFullProcessImageNameW(proc_handle, 0, buf.as_mut_ptr(), &mut len);
+            CloseHandle(proc_handle);
+            if ok == 0 || len == 0 {
+                return None;
+            }
+            let path = PathBuf::from(OsString::from_wide(&buf[..len as usize]));
+            normalize_exe_path(&path)
+        }
+    }
+
+    pub fn verify_client_is_self(server: &NamedPipeServer) -> bool {
+        let Some(expected) = current_exe_normalized() else {
+            return false;
+        };
+        let mut pid: u32 = 0;
+        let ok = unsafe {
+            GetNamedPipeClientProcessId(server.as_raw_handle() as HANDLE, &mut pid)
+        };
+        if ok == 0 {
+            return false;
+        }
+        process_image_path_normalized(pid).is_some_and(|peer| peer == expected)
+    }
+
+    pub fn verify_server_is_self(client: &NamedPipeClient) -> bool {
+        let Some(expected) = current_exe_normalized() else {
+            return false;
+        };
+        let mut pid: u32 = 0;
+        let ok = unsafe {
+            GetNamedPipeServerProcessId(client.as_raw_handle() as HANDLE, &mut pid)
+        };
+        if ok == 0 {
+            return false;
+        }
+        process_image_path_normalized(pid).is_some_and(|peer| peer == expected)
+    }
+
+    /// Creates a Named Pipe server with a protected Owner-only DACL (`D:P(A;;GA;;;OW)`) and remote clients rejected.
+    pub fn create_owner_only_pipe_server(
+        name: &str,
+        first_instance: bool,
+    ) -> std::io::Result<NamedPipeServer> {
+        // Owner (current user) gets Generic All; protected DACL blocks inherited ACEs.
+        let sddl: Vec<u16> = "D:P(A;;GA;;;OW)".encode_utf16().chain(std::iter::once(0)).collect();
+        let mut sd = std::ptr::null_mut();
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                sddl.as_ptr(),
+                SDDL_REVISION_1,
+                &mut sd,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok == 0 || sd.is_null() {
+            return Err(std::io::Error::last_os_error());
+        }
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: sd,
+            bInheritHandle: 0,
+        };
+        let mut opts = ServerOptions::new();
+        opts.first_pipe_instance(first_instance)
+            .reject_remote_clients(true);
+        let result = unsafe {
+            opts.create_with_security_attributes_raw(
+                name,
+                (&mut sa as *mut SECURITY_ATTRIBUTES).cast(),
+            )
+        };
+        unsafe {
+            LocalFree(sd);
+        }
+        result
+    }
+
+    const ERROR_PIPE_BUSY: i32 = 231;
+
+    pub fn open_pipe_client(name: &str) -> std::io::Result<NamedPipeClient> {
+        ClientOptions::new().read(true).write(true).open(name)
+    }
+
+    /// Opens the Named Pipe, retrying briefly on transient `ERROR_PIPE_BUSY` while the server
+    /// spins up the next listening instance after accepting another browser connection.
+    pub async fn open_pipe_client_with_retry(name: &str) -> std::io::Result<NamedPipeClient> {
+        for attempt in 0..15 {
+            match open_pipe_client(name) {
+                Ok(client) => return Ok(client),
+                Err(err) if err.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempt < 14 => {
+                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+                }
+                Err(err) => return Err(err),
+            }
+        }
+        open_pipe_client(name)
+    }
+}
+
+// ── Headless Native Messaging Host (spawned directly by Chrome) ──────────────
+
+pub fn maybe_run_native_host() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    if !is_native_host_invocation(&args) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        run_native_host_stdio();
+    }
+    true
+}
+
+#[cfg(windows)]
+fn run_native_host_stdio() {
+    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    else {
+        return;
+    };
+    rt.block_on(async {
+        let name = pipe_name();
+        let client = match win_pipe::open_pipe_client_with_retry(&name).await {
+            Ok(c) => c,
+            Err(_) => {
+                let offline = json!({ "type": "app_offline" }).to_string();
+                let _ = write_frame_sync(&mut io::stdout().lock(), offline.as_bytes());
+                return;
+            }
+        };
+
+        // Defeat local pipe squatting: refuse to talk unless the pipe server is the exact same Alcyrel.exe.
+        if !win_pipe::verify_server_is_self(&client) {
+            let rejected = json!({
+                "type": "bridge_rejected",
+                "error": "untrusted_peer",
+            })
+            .to_string();
+            let _ = write_frame_sync(&mut io::stdout().lock(), rejected.as_bytes());
+            return;
+        }
+
+        let (mut pipe_reader, mut pipe_writer) = tokio::io::split(client);
+        let (stdin_tx, mut stdin_rx) = mpsc::channel::<Vec<u8>>(32);
+
+        // Blocking OS thread for Chrome's anonymous stdin pipe (exits cleanly on EOF).
+        std::thread::spawn(move || {
+            let mut stdin = io::stdin().lock();
+            while let Ok(Some(frame)) = read_frame_sync(&mut stdin) {
+                if stdin_tx.blocking_send(frame).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let to_pipe = async {
+            while let Some(frame) = stdin_rx.recv().await {
+                if write_frame_async(&mut pipe_writer, &frame).await.is_err() {
+                    break;
+                }
+            }
+        };
+
+        let to_chrome = async {
+            while let Ok(Some(frame)) = read_frame_async(&mut pipe_reader).await {
+                let write_res = {
+                    let mut stdout = io::stdout().lock();
+                    write_frame_sync(&mut stdout, &frame)
+                };
+                if write_res.is_err() {
+                    break;
+                }
+            }
+        };
+
+        tokio::select! {
+            _ = to_pipe => {}
+            _ = to_chrome => {}
+        }
+    });
+}
+
+// ── Main GUI App Named Pipe Server & Message Dispatcher ─────────────────────
+
+pub fn init_in_background(app: &AppHandle) {
+    let st = app.state::<ExtensionBridgeState>();
+    if load_yt_sync_enabled() {
+        st.set_youtube_sync_paired(true);
+    }
+
+    let app_reg = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match register_native_host(&app_reg) {
+            Ok(_) => {
+                app_reg
+                    .state::<ExtensionBridgeState>()
+                    .host_registered
+                    .store(true, Ordering::Release);
+            }
+            Err(err) => {
+                crate::journal::write("auth", &format!("native messaging registration skipped: {err}"));
+            }
+        }
+    });
+
+    #[cfg(windows)]
+    {
+        let app_pipe = app.clone();
+        tauri::async_runtime::spawn(async move {
+            run_pipe_server_loop(app_pipe).await;
+        });
+    }
+}
+
+#[cfg(windows)]
+async fn run_pipe_server_loop(app: AppHandle) {
+    let name = pipe_name();
+    let mut server = match win_pipe::create_owner_only_pipe_server(&name, true) {
+        Ok(s) => s,
+        Err(err) => {
+            crate::journal::write("auth", &format!("failed to create native bridge pipe: {err}"));
+            return;
+        }
+    };
+
+    loop {
+        if let Err(err) = server.connect().await {
+            crate::journal::write("auth", &format!("native bridge pipe accept failed: {err}"));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            match win_pipe::create_owner_only_pipe_server(&name, false) {
+                Ok(next) => {
+                    server = next;
+                    continue;
+                }
+                Err(_) => return,
+            }
+        }
+
+        let connected = server;
+        server = match win_pipe::create_owner_only_pipe_server(&name, false) {
+            Ok(next) => next,
+            Err(err) => {
+                crate::journal::write("auth", &format!("failed to recreate native bridge pipe: {err}"));
+                return;
+            }
+        };
+
+        if !win_pipe::verify_client_is_self(&connected) {
+            crate::journal::write("auth", "rejected untrusted native bridge pipe client");
+            continue;
+        }
+
+        let app_conn = app.clone();
+        tauri::async_runtime::spawn(async move {
+            handle_pipe_client(app_conn, connected).await;
+        });
+    }
+}
+
+async fn handle_pipe_client<S>(app: AppHandle, stream: S)
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Value>();
+
+    let st = app.state::<ExtensionBridgeState>();
+    let client_id = st.register_client(out_tx.clone());
+    emit_pair_state(&app);
+
+    let hello = json!({
+        "type": "hello",
+        "version": "1.2.0",
+        "pairing": st.active_snapshot(),
+        "alreadyConnected": collect_already_connected(&app, None),
+        "syncActive": st.is_youtube_sync_paired(),
+        "needSync": st.youtube_needs_sync(),
+    });
+    let _ = out_tx.send(hello);
+
+    let write_task = tauri::async_runtime::spawn(async move {
+        while let Some(msg) = out_rx.recv().await {
+            let Ok(bytes) = serde_json::to_vec(&msg) else {
+                continue;
+            };
+            if write_frame_async(&mut writer, &bytes).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    while let Ok(Some(raw)) = read_frame_async(&mut reader).await {
+        let Ok(msg) = serde_json::from_slice::<Value>(&raw) else {
+            continue;
+        };
+        let app_msg = app.clone();
+        let tx_msg = out_tx.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Some(reply) = dispatch_extension_message(&app_msg, msg).await {
+                let _ = tx_msg.send(reply);
+            }
+        });
+    }
+
+    drop(out_tx);
+    app.state::<ExtensionBridgeState>()
+        .disconnect_client(client_id, write_task)
+        .await;
+    emit_pair_state(&app);
 }
 
 #[derive(Deserialize)]
-struct SubmitBody {
+struct PairSubmitMsg {
+    #[serde(rename = "reqId")]
+    req_id: Option<String>,
+    #[serde(rename = "pairId")]
+    pair_id: Option<u64>,
     platforms: HashMap<String, Vec<Value>>,
 }
 
-#[derive(Deserialize)]
-struct SyncBody {
-    youtube: Option<Vec<Value>>,
-}
+async fn dispatch_extension_message(app: &AppHandle, msg: Value) -> Option<Value> {
+    let kind = msg.get("type").and_then(Value::as_str)?;
+    let req_id = msg.get("reqId").and_then(Value::as_str).map(str::to_owned);
 
-/// Pure protocol validator/dispatcher for persistent background YouTube cookie sync from `Alcyrel Мост`.
-/// Strictly enforces loopback `Host`, `chrome-extension://<32 chars a..p>` `Origin`, constant-time
-/// `X-Alcyrel-Sync-Token`, and returns `410 Gone` after explicit logout so the extension wipes its key.
-pub(crate) async fn handle_sync_http<F, Fut>(
-    mut stream: TcpStream,
-    expected_host: &str,
-    expected_token: Option<&str>,
-    need_sync: bool,
-    apply_youtube: F,
-) where
-    F: FnOnce(Vec<Value>) -> Fut,
-    Fut: std::future::Future<Output = Result<bool, String>>,
-{
-    let Some(req) = read_http_request(&mut stream).await else {
-        return;
-    };
-    if req.headers.get("host").map(String::as_str) != Some(expected_host) {
-        write_http_response(
-            &mut stream,
-            "400 Bad Request",
-            "text/plain; charset=utf-8",
-            None,
-            "",
-            b"bad host",
-        )
-        .await;
-        return;
-    }
-
-    let path_only = req.path.split('?').next().unwrap_or("");
-    if path_only != "/alcyrel-sync" && path_only != "/alcyrel-sync/status" {
-        write_http_response(
-            &mut stream,
-            "404 Not Found",
-            "application/json; charset=utf-8",
-            None,
-            "",
-            br#"{"ok":false,"error":"not found"}"#,
-        )
-        .await;
-        return;
-    }
-
-    let origin = req.headers.get("origin").cloned().unwrap_or_default();
-    if !is_valid_extension_origin(&origin) {
-        write_http_response(
-            &mut stream,
-            "403 Forbidden",
-            "application/json; charset=utf-8",
-            None,
-            "",
-            br#"{"ok":false,"error":"forbidden origin"}"#,
-        )
-        .await;
-        return;
-    }
-
-    if req.method == "OPTIONS" {
-        write_http_response(
-            &mut stream,
-            "204 No Content",
-            "text/plain; charset=utf-8",
-            Some(&origin),
-            "",
-            b"",
-        )
-        .await;
-        return;
-    }
-
-    let Some(active_token) = expected_token.filter(|t| !t.is_empty()) else {
-        write_http_response(
-            &mut stream,
-            "410 Gone",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"revoked":true}"#,
-        )
-        .await;
-        return;
-    };
-
-    let provided_token = req
-        .headers
-        .get("x-alcyrel-sync-token")
-        .map(String::as_str)
-        .unwrap_or("");
-    if !constant_time_eq(provided_token.as_bytes(), active_token.as_bytes()) {
-        write_http_response(
-            &mut stream,
-            "403 Forbidden",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"error":"invalid sync token"}"#,
-        )
-        .await;
-        return;
-    }
-
-    if path_only == "/alcyrel-sync/status" {
-        if req.method != "GET" && req.method != "POST" {
-            write_http_response(
-                &mut stream,
-                "405 Method Not Allowed",
-                "application/json; charset=utf-8",
-                Some(&origin),
-                "",
-                br#"{"ok":false,"error":"method not allowed"}"#,
-            )
-            .await;
-            return;
+    match kind {
+        "ping" | "get_state" => {
+            let st = app.state::<ExtensionBridgeState>();
+            Some(json!({
+                "type": "state",
+                "reqId": req_id,
+                "ok": true,
+                "version": "1.2.0",
+                "pairing": st.active_snapshot(),
+                "alreadyConnected": collect_already_connected(app, None),
+                "syncActive": st.is_youtube_sync_paired(),
+                "needSync": st.youtube_needs_sync(),
+            }))
         }
-        let body = json!({
-            "ok": true,
-            "needSync": need_sync,
-            "platforms": ["youtube"],
-        })
-        .to_string();
-        write_http_response(
-            &mut stream,
-            "200 OK",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            body.as_bytes(),
-        )
-        .await;
-        return;
-    }
-
-    if req.method != "POST" {
-        write_http_response(
-            &mut stream,
-            "405 Method Not Allowed",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"error":"method not allowed"}"#,
-        )
-        .await;
-        return;
-    }
-
-    let Ok(parsed) = serde_json::from_slice::<SyncBody>(&req.body) else {
-        write_http_response(
-            &mut stream,
-            "400 Bad Request",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"error":"invalid payload"}"#,
-        )
-        .await;
-        return;
-    };
-    let Some(raw_youtube) = parsed.youtube else {
-        write_http_response(
-            &mut stream,
-            "400 Bad Request",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"error":"missing youtube cookies"}"#,
-        )
-        .await;
-        return;
-    };
-
-    let reply = match apply_youtube(raw_youtube).await {
-        Ok(synced) => json!({ "ok": true, "synced": synced }).to_string(),
-        Err(err) => json!({ "ok": false, "error": err }).to_string(),
-    };
-    write_http_response(
-        &mut stream,
-        "200 OK",
-        "application/json; charset=utf-8",
-        Some(&origin),
-        "",
-        reply.as_bytes(),
-    )
-    .await;
-}
-
-/// Pure protocol validator/dispatcher separated so unit tests can exercise every security check
-/// on a real `127.0.0.1` socket without needing a full Tauri `AppHandle`.
-pub(crate) async fn handle_pair_http<F, Fut>(
-    mut stream: TcpStream,
-    expected_host: &str,
-    expected_token: &str,
-    claimed: &AtomicBool,
-    html_page: &str,
-    apply: F,
-) -> Option<Vec<PlatformPairOutcome>>
-where
-    F: FnOnce(Vec<(String, Vec<Value>)>) -> Fut,
-    Fut: std::future::Future<Output = (Vec<PlatformPairOutcome>, Option<PairSyncOffer>)>,
-{
-    let req = read_http_request(&mut stream).await?;
-    if req.headers.get("host").map(String::as_str) != Some(expected_host) {
-        write_http_response(
-            &mut stream,
-            "400 Bad Request",
-            "text/plain; charset=utf-8",
-            None,
-            "",
-            b"bad host",
-        )
-        .await;
-        return None;
-    }
-
-    if req.method == "GET" && req.path == "/alcyrel-pair" {
-        let csp = "Content-Security-Policy: default-src 'none'; font-src 'self'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'\r\n";
-        write_http_response(
-            &mut stream,
-            "200 OK",
-            "text/html; charset=utf-8",
-            None,
-            csp,
-            html_page.as_bytes(),
-        )
-        .await;
-        return None;
-    }
-
-    if req.method == "GET" && req.path == "/alcyrel-pair/fonts/onest-cyr.woff2" {
-        write_http_response(&mut stream, "200 OK", "font/woff2", None, "", ONEST_CYR_WOFF2).await;
-        return None;
-    }
-    if req.method == "GET" && req.path == "/alcyrel-pair/fonts/onest-lat.woff2" {
-        write_http_response(&mut stream, "200 OK", "font/woff2", None, "", ONEST_LAT_WOFF2).await;
-        return None;
-    }
-
-    if req.path != "/alcyrel-pair/submit" {
-        write_http_response(
-            &mut stream,
-            "404 Not Found",
-            "text/plain; charset=utf-8",
-            None,
-            "",
-            b"not found",
-        )
-        .await;
-        return None;
-    }
-
-    let origin = req.headers.get("origin").cloned().unwrap_or_default();
-    if !is_valid_extension_origin(&origin) {
-        let err = json!({ "ok": false, "error": "Запрос разрешён только из расширения Alcyrel Мост." })
-            .to_string();
-        write_http_response(
-            &mut stream,
-            "403 Forbidden",
-            "application/json; charset=utf-8",
-            None,
-            "",
-            err.as_bytes(),
-        )
-        .await;
-        return None;
-    }
-
-    if req.method == "OPTIONS" {
-        write_http_response(
-            &mut stream,
-            "204 No Content",
-            "text/plain; charset=utf-8",
-            Some(&origin),
-            "",
-            b"",
-        )
-        .await;
-        return None;
-    }
-
-    if req.method != "POST" {
-        write_http_response(
-            &mut stream,
-            "405 Method Not Allowed",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"error":"method not allowed"}"#,
-        )
-        .await;
-        return None;
-    }
-
-    let provided_token = req
-        .headers
-        .get("x-alcyrel-token")
-        .map(String::as_str)
-        .unwrap_or("");
-    if !constant_time_eq(provided_token.as_bytes(), expected_token.as_bytes()) {
-        let err = json!({ "ok": false, "error": "Неверный или устаревший ключ подтверждения. Откройте подключение из Alcyrel заново." }).to_string();
-        write_http_response(
-            &mut stream,
-            "403 Forbidden",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            err.as_bytes(),
-        )
-        .await;
-        return None;
-    }
-
-    let Ok(parsed) = serde_json::from_slice::<SubmitBody>(&req.body) else {
-        write_http_response(
-            &mut stream,
-            "400 Bad Request",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"error":"invalid payload"}"#,
-        )
-        .await;
-        return None;
-    };
-
-    let mut ordered_batches = Vec::new();
-    for &p in ALLOWED_PLATFORMS {
-        if let Some(cookies) = parsed.platforms.get(p) {
-            ordered_batches.push((p.to_owned(), cookies.clone()));
+        "focus_app" => {
+            crate::tray::show_main(app);
+            Some(json!({
+                "type": "focus_ack",
+                "reqId": req_id,
+                "ok": true,
+            }))
         }
-    }
-    if ordered_batches.is_empty() {
-        write_http_response(
-            &mut stream,
-            "400 Bad Request",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            br#"{"ok":false,"error":"no platforms selected"}"#,
-        )
-        .await;
-        return None;
-    }
+        "pair_cancel" => {
+            let st = app.state::<ExtensionBridgeState>();
+            if st.handle_pair_cancel(msg.get("pairId")) {
+                emit_pair_state(app);
+            }
+            Some(json!({
+                "type": "pair_cancel_ack",
+                "reqId": req_id,
+                "ok": true,
+            }))
+        }
+        "sync_status" => {
+            let st = app.state::<ExtensionBridgeState>();
+            let active = st.is_youtube_sync_paired();
+            Some(json!({
+                "type": "sync_status_reply",
+                "reqId": req_id,
+                "ok": true,
+                "syncActive": active,
+                "needSync": active && st.youtube_needs_sync(),
+                "revoked": !active,
+            }))
+        }
+        "sync_push" => {
+            let st = app.state::<ExtensionBridgeState>();
+            if !st.is_youtube_sync_paired() {
+                return Some(json!({
+                    "type": "sync_push_reply",
+                    "reqId": req_id,
+                    "ok": false,
+                    "revoked": true,
+                }));
+            }
+            let Some(cookies) = msg.get("youtube").and_then(Value::as_array) else {
+                return Some(json!({
+                    "type": "sync_push_reply",
+                    "reqId": req_id,
+                    "ok": false,
+                    "error": "missing_youtube_cookies",
+                }));
+            };
+            match crate::youtube::apply_background_sync_cookies(app, cookies).await {
+                Ok(synced) => Some(json!({
+                    "type": "sync_push_reply",
+                    "reqId": req_id,
+                    "ok": true,
+                    "synced": synced,
+                })),
+                Err(_) => Some(json!({
+                    "type": "sync_push_reply",
+                    "reqId": req_id,
+                    "ok": false,
+                    "error": "youtube_sync_failed",
+                })),
+            }
+        }
+        "pair_submit" => {
+            let parsed: PairSubmitMsg = match serde_json::from_value(msg) {
+                Ok(p) => p,
+                Err(_) => {
+                    return Some(json!({
+                        "type": "pair_result",
+                        "reqId": req_id,
+                        "ok": false,
+                        "error": "Некорректный формат данных подключения.",
+                    }));
+                }
+            };
+            let mut ordered_batches = Vec::new();
+            for &p in ALLOWED_PLATFORMS {
+                if let Some(cookies) = parsed.platforms.get(p) {
+                    ordered_batches.push((p.to_owned(), cookies.clone()));
+                }
+            }
+            if ordered_batches.is_empty() {
+                return Some(json!({
+                    "type": "pair_result",
+                    "reqId": parsed.req_id,
+                    "ok": false,
+                    "error": "Выберите хотя бы одну площадку.",
+                }));
+            }
 
-    // Single-use claim only AFTER origin, token, and schema pass validation
-    if claimed.swap(true, Ordering::AcqRel) {
-        let err = json!({ "ok": false, "error": "Этот сеанс подключения уже завершён." }).to_string();
-        write_http_response(
-            &mut stream,
-            "409 Conflict",
-            "application/json; charset=utf-8",
-            Some(&origin),
-            "",
-            err.as_bytes(),
-        )
-        .await;
-        return None;
-    }
+            let st = app.state::<ExtensionBridgeState>();
+            let Some(_submit_guard) = st.try_begin_submit() else {
+                return Some(json!({
+                    "type": "pair_result",
+                    "reqId": parsed.req_id,
+                    "ok": false,
+                    "error": "Подключение уже выполняется. Подождите пару секунд.",
+                }));
+            };
+            let claimed_pair_id = match st.claim_pair(parsed.pair_id) {
+                Ok(id) => id,
+                Err(err) => {
+                    return Some(json!({
+                        "type": "pair_result",
+                        "reqId": parsed.req_id,
+                        "ok": false,
+                        "error": err,
+                    }));
+                }
+            };
 
-    let (outcomes, sync_offer) = apply(ordered_batches).await;
-    let first_connected = outcomes
-        .iter()
-        .find(|o| o.status == "connected")
-        .and_then(|o| AuthService::from_name(&o.platform));
-    let return_url = first_connected
-        .map(AuthService::return_url)
-        .unwrap_or_else(|| "nocturne://auth/return".to_owned());
+            let outcomes = apply_platform_batches(app, ordered_batches).await;
+            let yt_connected = outcomes
+                .iter()
+                .any(|o| o.platform == "youtube" && o.status == "connected");
+            let sync_active = if yt_connected {
+                enable_youtube_sync(app)
+            } else {
+                st.is_youtube_sync_paired()
+            };
 
-    let mut reply_obj = json!({
-        "ok": true,
-        "results": outcomes,
-        "returnUrl": return_url,
-    });
-    if let Some(sync) = sync_offer {
-        reply_obj["sync"] = serde_json::to_value(sync).unwrap_or(Value::Null);
+            if let Some(pid) = claimed_pair_id {
+                st.clear_if_id(pid);
+            }
+
+            let connected_count = outcomes.iter().filter(|o| o.status == "connected").count();
+            let summary = outcomes
+                .iter()
+                .map(|o| format!("{}={}", o.platform, o.status))
+                .collect::<Vec<_>>()
+                .join(", ");
+            crate::journal::write(
+                "auth",
+                &format!(
+                    "Alcyrel native bridge pairing completed ({connected_count} connected: {summary})"
+                ),
+            );
+            if connected_count > 0 {
+                crate::tray::show_main(app);
+            }
+            let _ = app.emit_to("main", EV_PAIR_RESULT, PairBatchResult { results: outcomes.clone() });
+            emit_pair_state(app);
+
+            Some(json!({
+                "type": "pair_result",
+                "reqId": parsed.req_id,
+                "ok": true,
+                "results": outcomes,
+                "syncActive": sync_active,
+            }))
+        }
+        _ => None,
     }
-    let reply = reply_obj.to_string();
-    write_http_response(
-        &mut stream,
-        "200 OK",
-        "application/json; charset=utf-8",
-        Some(&origin),
-        "",
-        reply.as_bytes(),
-    )
-    .await;
-    Some(outcomes)
 }
 
 async fn apply_single_platform(
@@ -1440,202 +1332,407 @@ fn collect_already_connected(app: &AppHandle, client_reported: Option<&[String]>
     sanitize_platforms(&raw)
 }
 
-#[tauri::command]
-pub async fn extension_bridge_dir(app: AppHandle) -> Result<String, String> {
-    let app_cl = app.clone();
-    let dir = tauri::async_runtime::spawn_blocking(move || ensure_extension_dir(&app_cl))
-        .await
-        .map_err(|e| e.to_string())??;
-    Ok(dir.to_string_lossy().into_owned())
+fn main_only(window: &Webview) -> Result<(), String> {
+    if window.label() == "main" {
+        Ok(())
+    } else {
+        Err("Команда доступна только из главного окна.".into())
+    }
 }
 
-#[tauri::command]
-pub async fn extension_bridge_open_dir(app: AppHandle) -> Result<String, String> {
-    let app_cl = app.clone();
-    let dir = tauri::async_runtime::spawn_blocking(move || ensure_extension_dir(&app_cl))
-        .await
-        .map_err(|e| e.to_string())??;
-    let dir_str = dir.to_string_lossy().into_owned();
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InstalledExtensionState {
+    NotInstalled,
+    Outdated,
+    Disabled,
+    Enabled {
+        exe: PathBuf,
+        user_data_dir: PathBuf,
+        profile_dir: Option<String>,
+    },
+}
 
-    #[cfg(windows)]
-    {
-        let clean = dir_str
-            .strip_prefix(r"\\?\")
-            .unwrap_or(dir_str.as_str())
-            .to_owned();
-        if std::process::Command::new("explorer.exe")
-            .arg(&clean)
-            .spawn()
-            .is_ok()
-        {
-            return Ok(clean);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrefExtensionStatus {
+    Enabled,
+    Disabled,
+    Outdated,
+}
+
+fn is_version_at_least_1_2(raw: &str) -> bool {
+    let mut parts = raw.trim().split('.');
+    let major: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    let minor: u32 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
+    major > 1 || (major == 1 && minor >= 2)
+}
+
+fn parse_extension_pref_state(prefs_json: &str, ext_id: &str) -> Option<PrefExtensionStatus> {
+    let root: Value = serde_json::from_str(prefs_json).ok()?;
+    let entry = root
+        .get("extensions")?
+        .get("settings")?
+        .get(ext_id)?;
+
+    let version = entry
+        .get("manifest")
+        .and_then(|m| m.get("version"))
+        .and_then(Value::as_str);
+    if let Some(ver) = version {
+        if !is_version_at_least_1_2(ver) {
+            return Some(PrefExtensionStatus::Outdated);
         }
     }
 
-    app.opener()
-        .open_path(&dir_str, None::<&str>)
-        .map_err(|e| format!("Не удалось открыть папку расширения: {e}"))?;
-    Ok(dir_str)
+    let has_disable_reasons = entry
+        .get("disable_reasons")
+        .and_then(Value::as_array)
+        .is_some_and(|arr| !arr.is_empty());
+    let explicitly_disabled = entry
+        .get("state")
+        .and_then(Value::as_u64)
+        .is_some_and(|v| v == 0);
+
+    if has_disable_reasons || explicitly_disabled {
+        Some(PrefExtensionStatus::Disabled)
+    } else {
+        Some(PrefExtensionStatus::Enabled)
+    }
+}
+
+#[cfg(windows)]
+fn browser_user_data_dir(kind: crate::browser_login::BrowserKind) -> Option<PathBuf> {
+    use crate::browser_login::BrowserKind;
+    match kind {
+        BrowserKind::Opera => std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .map(|p| p.join(r"Opera Software\Opera Stable")),
+        _ => {
+            let local = PathBuf::from(std::env::var_os("LOCALAPPDATA")?);
+            let rel = match kind {
+                BrowserKind::Chrome => r"Google\Chrome\User Data",
+                BrowserKind::Edge => r"Microsoft\Edge\User Data",
+                BrowserKind::Brave => r"BraveSoftware\Brave-Browser\User Data",
+                BrowserKind::Yandex => r"Yandex\YandexBrowser\User Data",
+                BrowserKind::Vivaldi => r"Vivaldi\User Data",
+                BrowserKind::Chromium => r"Chromium\User Data",
+                BrowserKind::Opera => unreachable!(),
+            };
+            Some(local.join(rel))
+        }
+    }
+}
+
+#[cfg(windows)]
+fn read_pref_extension_status(profile_path: &Path) -> Option<PrefExtensionStatus> {
+    const MAX_PREFS_BYTES: u64 = 16 * 1024 * 1024;
+    for filename in ["Secure Preferences", "Preferences"] {
+        let p = profile_path.join(filename);
+        let Ok(meta) = std::fs::metadata(&p) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_PREFS_BYTES {
+            continue;
+        }
+        let Ok(raw) = std::fs::read_to_string(&p) else {
+            continue;
+        };
+        if let Some(st) = parse_extension_pref_state(&raw, CHROME_WEB_STORE_EXTENSION_ID) {
+            return Some(st);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn folder_has_v12_extension(ext_dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(ext_dir) else {
+        return false;
+    };
+    entries.flatten().any(|e| {
+        e.path().is_dir()
+            && e.file_name()
+                .to_str()
+                .is_some_and(|name| is_version_at_least_1_2(name.split('_').next().unwrap_or(name)))
+    })
+}
+
+#[cfg(windows)]
+fn inspect_extension_install() -> InstalledExtensionState {
+    let browsers = crate::browser_login::detect_chromium_browsers();
+    let mut best = InstalledExtensionState::NotInstalled;
+
+    for cand in browsers {
+        let Some(user_data_dir) = browser_user_data_dir(cand.kind) else {
+            continue;
+        };
+        if !user_data_dir.is_dir() {
+            continue;
+        }
+
+        let mut profile_dirs: Vec<(PathBuf, Option<String>)> = Vec::new();
+        if cand.kind == crate::browser_login::BrowserKind::Opera {
+            profile_dirs.push((user_data_dir.clone(), None));
+        } else if let Ok(entries) = std::fs::read_dir(&user_data_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if !path.is_dir() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if name == "Default" || name.starts_with("Profile ") {
+                    profile_dirs.push((path, Some(name)));
+                }
+            }
+        }
+
+        for (profile_path, profile_name) in profile_dirs {
+            let ext_dir = profile_path
+                .join("Extensions")
+                .join(CHROME_WEB_STORE_EXTENSION_ID);
+            if !ext_dir.is_dir() {
+                continue;
+            }
+
+            let pref_status = read_pref_extension_status(&profile_path).unwrap_or_else(|| {
+                if folder_has_v12_extension(&ext_dir) {
+                    PrefExtensionStatus::Enabled
+                } else {
+                    PrefExtensionStatus::Outdated
+                }
+            });
+
+            match pref_status {
+                PrefExtensionStatus::Enabled => {
+                    return InstalledExtensionState::Enabled {
+                        exe: cand.exe,
+                        user_data_dir,
+                        profile_dir: profile_name,
+                    };
+                }
+                PrefExtensionStatus::Disabled => {
+                    best = InstalledExtensionState::Disabled;
+                }
+                PrefExtensionStatus::Outdated => {
+                    if matches!(best, InstalledExtensionState::NotInstalled) {
+                        best = InstalledExtensionState::Outdated;
+                    }
+                }
+            }
+        }
+    }
+
+    best
+}
+
+#[cfg(not(windows))]
+fn inspect_extension_install() -> InstalledExtensionState {
+    InstalledExtensionState::NotInstalled
+}
+
+#[cfg(windows)]
+fn is_user_data_locked(user_data_dir: &Path) -> bool {
+    let lockfile = user_data_dir.join("lockfile");
+    if !lockfile.exists() {
+        return false;
+    }
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&lockfile)
+        .is_err()
+}
+
+#[cfg(windows)]
+fn try_wake_closed_extension_browser(state: &InstalledExtensionState) -> bool {
+    let InstalledExtensionState::Enabled {
+        exe,
+        user_data_dir,
+        profile_dir,
+    } = state
+    else {
+        return false;
+    };
+    if is_user_data_locked(user_data_dir) {
+        return false;
+    }
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(profile) = profile_dir.as_deref() {
+        if !profile.is_empty()
+            && !profile.contains('\\')
+            && !profile.contains('/')
+            && !profile.chars().any(char::is_control)
+        {
+            cmd.arg(format!("--profile-directory={profile}"));
+        }
+    }
+    cmd.stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    match cmd.spawn() {
+        Ok(_) => {
+            crate::journal::write(
+                "auth",
+                "woke closed Chromium browser so Alcyrel bridge 1.2 can open pairing window",
+            );
+            true
+        }
+        Err(err) => {
+            crate::journal::write("auth", &format!("failed to wake Chromium browser: {err}"));
+            false
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn try_wake_closed_extension_browser(_state: &InstalledExtensionState) -> bool {
+    false
 }
 
 #[tauri::command]
-pub fn extension_bridge_status(
-    app: AppHandle,
+pub async fn extension_bridge_status(
+    window: Webview,
     st: State<'_, ExtensionBridgeState>,
-) -> ExtensionBridgeStatus {
-    let dir = app
-        .path()
-        .app_local_data_dir()
-        .map(|d| d.join(EXT_DIR_NAME))
-        .map(|p| {
-            let s = p.to_string_lossy().into_owned();
-            s.strip_prefix(r"\\?\").unwrap_or(&s).to_owned()
-        })
-        .unwrap_or_default();
-    ExtensionBridgeStatus {
+) -> Result<ExtensionBridgeStatus, String> {
+    main_only(&window)?;
+    let online = st.has_online_client();
+    let install = if online {
+        None
+    } else {
+        tauri::async_runtime::spawn_blocking(inspect_extension_install)
+            .await
+            .ok()
+    };
+    let (installed, disabled, outdated) = if online {
+        (true, false, false)
+    } else {
+        match install {
+            Some(InstalledExtensionState::Enabled { .. }) => (true, false, false),
+            Some(InstalledExtensionState::Disabled) => (true, true, false),
+            Some(InstalledExtensionState::Outdated) => (true, false, true),
+            _ => (false, false, false),
+        }
+    };
+    Ok(ExtensionBridgeStatus {
         pairing: st.is_pairing(),
-        dir,
-    }
+        extension_online: online,
+        host_registered: st.host_registered.load(Ordering::Acquire),
+        browser_confirmation: online && st.is_pairing(),
+        extension_installed: installed,
+        extension_disabled: disabled,
+        extension_outdated: outdated,
+    })
 }
 
 #[tauri::command]
-pub fn extension_bridge_pair_cancel(app: AppHandle, st: State<'_, ExtensionBridgeState>) {
-    if st.cancel_active() {
-        let _ = app.emit_to("main", EV_PAIR_STATE, json!({ "pairing": false }));
+pub fn extension_bridge_pair_cancel(
+    app: AppHandle,
+    window: Webview,
+    st: State<'_, ExtensionBridgeState>,
+) -> Result<(), String> {
+    main_only(&window)?;
+    if let Some(pid) = st.cancel_active() {
+        st.broadcast(json!({ "type": "cancel_pair", "pairId": pid }));
+        emit_pair_state(&app);
     }
+    Ok(())
 }
 
 #[tauri::command]
 pub async fn extension_bridge_pair_start(
     app: AppHandle,
+    window: Webview,
     st: State<'_, ExtensionBridgeState>,
     platforms: Vec<String>,
     already_connected: Option<Vec<String>>,
-) -> Result<(), String> {
+) -> Result<ExtensionBridgeStatus, String> {
+    main_only(&window)?;
     let chosen = sanitize_platforms(&platforms);
     if chosen.is_empty() {
         return Err("Выберите хотя бы одну площадку для подключения.".into());
     }
 
-    st.cancel_active();
+    if !st.host_registered.load(Ordering::Acquire) {
+        let app_reg = app.clone();
+        let registered = tauri::async_runtime::spawn_blocking(move || register_native_host(&app_reg).is_ok())
+            .await
+            .unwrap_or(false);
+        if registered {
+            st.host_registered.store(true, Ordering::Release);
+        }
+    }
+
+    if let Some(prev_id) = st.cancel_active() {
+        st.broadcast(json!({ "type": "cancel_pair", "pairId": prev_id }));
+    }
 
     let already_in_alcyrel = collect_already_connected(&app, already_connected.as_deref());
-
-    let listener = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
-        .await
-        .map_err(|_| "Не удалось запустить локальный порт подключения на 127.0.0.1.".to_string())?;
-    let addr = listener
-        .local_addr()
-        .map_err(|_| "Не удалось определить локальный порт 127.0.0.1.".to_string())?;
-
-    let token = random_token()?;
-    let pair_url = format!("http://{addr}/alcyrel-pair#token={token}");
-    let html_page = Arc::new(render_pairing_html(&chosen, &already_in_alcyrel));
-
-    app.opener()
-        .open_url(&pair_url, None::<&str>)
-        .map_err(|_| "Не удалось открыть ваш браузер по умолчанию.".to_string())?;
-
-    let (cancel_tx, mut cancel_rx) = oneshot::channel();
+    let (cancel_tx, cancel_rx) = oneshot::channel();
     let pair_id = st.next_id.fetch_add(1, Ordering::Relaxed);
     {
         let mut g = st.active.lock().unwrap_or_else(|p| p.into_inner());
         *g = Some(ActivePair {
             id: pair_id,
-            cancel: cancel_tx,
+            platforms: chosen.clone(),
+            already_connected: already_in_alcyrel.clone(),
+            claimed: false,
+            cancel: Some(cancel_tx),
         });
     }
-    let _ = app.emit_to("main", EV_PAIR_STATE, json!({ "pairing": true }));
-    crate::journal::write("auth", "started Alcyrel bridge local pairing");
 
-    let app_bg = app.clone();
-    let expected_host = addr.to_string();
-    let expected_token = Arc::new(token);
-    let claimed = Arc::new(AtomicBool::new(false));
+    let pushed = st.broadcast(json!({
+        "type": "open_pair",
+        "pairId": pair_id,
+        "platforms": chosen,
+        "alreadyConnected": already_in_alcyrel,
+    }));
+    crate::journal::write(
+        "auth",
+        &format!("started Alcyrel native bridge pairing (online_clients={pushed})"),
+    );
+    emit_pair_state(&app);
 
+    let app_timer = app.clone();
     tauri::async_runtime::spawn(async move {
-        let (done_tx, mut done_rx) = oneshot::channel::<Vec<PlatformPairOutcome>>();
-        let done_slot = Arc::new(Mutex::new(Some(done_tx)));
-        let deadline = tokio::time::sleep(PAIR_TIMEOUT);
-        tokio::pin!(deadline);
-
-        loop {
-            tokio::select! {
-                biased;
-                _ = &mut cancel_rx => {
-                    break;
-                }
-                Ok(outcomes) = &mut done_rx => {
-                    let connected_count = outcomes.iter().filter(|o| o.status == "connected").count();
-                    let summary = outcomes
-                        .iter()
-                        .map(|o| format!("{}={}", o.platform, o.status))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    crate::journal::write(
-                        "auth",
-                        &format!("Alcyrel bridge pairing completed ({connected_count} connected: {summary})"),
-                    );
-                    if connected_count > 0 {
-                        crate::tray::show_main(&app_bg);
-                    }
-                    let _ = app_bg.emit_to(
-                        "main",
-                        EV_PAIR_RESULT,
-                        PairBatchResult { results: outcomes },
-                    );
-                    break;
-                }
-                _ = &mut deadline => {
-                    crate::journal::write("auth", "Alcyrel bridge pairing timed out");
-                    break;
-                }
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { break };
-                    let host = expected_host.clone();
-                    let tok = Arc::clone(&expected_token);
-                    let cl = Arc::clone(&claimed);
-                    let html = Arc::clone(&html_page);
-                    let app_conn = app_bg.clone();
-                    let slot = Arc::clone(&done_slot);
-                    tokio::spawn(async move {
-                        let res = handle_pair_http(
-                            stream,
-                            &host,
-                            &tok,
-                            &cl,
-                            &html,
-                            move |batches| async move {
-                                let outcomes = apply_platform_batches(&app_conn, batches).await;
-                                let yt_connected = outcomes
-                                    .iter()
-                                    .any(|o| o.platform == "youtube" && o.status == "connected");
-                                let sync_offer = if yt_connected {
-                                    ensure_youtube_sync_offer(&app_conn)
-                                } else {
-                                    None
-                                };
-                                (outcomes, sync_offer)
-                            },
-                        )
-                        .await;
-                        if let Some(outcomes) = res {
-                            if let Some(tx) = slot.lock().unwrap_or_else(|p| p.into_inner()).take() {
-                                let _ = tx.send(outcomes);
-                            }
-                        }
-                    });
+        tokio::select! {
+            _ = cancel_rx => {}
+            _ = tokio::time::sleep(PAIR_TIMEOUT) => {
+                let st = app_timer.state::<ExtensionBridgeState>();
+                if st.cancel_unclaimed(Some(pair_id)) {
+                    st.broadcast(json!({ "type": "cancel_pair", "pairId": pair_id }));
+                    emit_pair_state(&app_timer);
                 }
             }
         }
-
-        app_bg
-            .state::<ExtensionBridgeState>()
-            .clear_if_id(pair_id);
-        let _ = app_bg.emit_to("main", EV_PAIR_STATE, json!({ "pairing": false }));
     });
 
-    Ok(())
+    let online = pushed > 0 || st.has_online_client();
+    let (browser_confirmation, installed, disabled, outdated) = if online {
+        (true, true, false, false)
+    } else {
+        tauri::async_runtime::spawn_blocking(|| {
+            let install = inspect_extension_install();
+            let woke = try_wake_closed_extension_browser(&install);
+            match install {
+                InstalledExtensionState::Enabled { .. } => (woke, true, false, false),
+                InstalledExtensionState::Disabled => (false, true, true, false),
+                InstalledExtensionState::Outdated => (false, true, false, true),
+                InstalledExtensionState::NotInstalled => (false, false, false, false),
+            }
+        })
+        .await
+        .unwrap_or((false, false, false, false))
+    };
+
+    Ok(ExtensionBridgeStatus {
+        pairing: st.is_pairing(),
+        extension_online: online,
+        host_registered: st.host_registered.load(Ordering::Acquire),
+        browser_confirmation,
+        extension_installed: installed,
+        extension_disabled: disabled,
+        extension_outdated: outdated,
+    })
 }
 
 #[cfg(test)]
@@ -1643,27 +1740,388 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extension_origin_accepts_only_32_char_a_to_p_chromium_ids() {
-        assert!(is_valid_extension_origin(
-            "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+    fn native_origin_is_strictly_pinned_to_official_extension_id() {
+        assert!(is_allowed_native_origin(
+            "chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih/"
         ));
-        assert!(!is_valid_extension_origin("https://www.youtube.com"));
-        assert!(!is_valid_extension_origin("http://127.0.0.1:4321"));
-        assert!(!is_valid_extension_origin("chrome-extension://short"));
-        // 'q' and digits are outside Chromium's base16 a..p alphabet
-        assert!(!is_valid_extension_origin(
-            "chrome-extension://qbcdefghijklmnopabcdefghijklmnop"
+        assert!(!is_allowed_native_origin(
+            "chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih"
         ));
-        assert!(!is_valid_extension_origin(
-            "chrome-extension://0bcdefghijklmnopabcdefghijklmnop"
+        assert!(!is_allowed_native_origin(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/"
         ));
-        assert!(!is_valid_extension_origin(
-            "chrome-extension://abcdefghijklmnopabcdefghijklmnop/popup.html"
+        assert!(!is_allowed_native_origin("http://127.0.0.1:47831/"));
+        assert!(!is_allowed_native_origin("https://evil.example/"));
+        assert!(!is_allowed_native_origin(""));
+        assert!(!is_allowed_native_origin(
+            " chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih/ "
+        ));
+
+        let ok_args = vec![
+            r"C:\Program Files\Alcyrel\Alcyrel.exe".into(),
+            "chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih/".into(),
+            "--parent-window=123".into(),
+        ];
+        assert!(is_native_host_invocation(&ok_args));
+
+        let bad_args = vec![
+            r"C:\Program Files\Alcyrel\Alcyrel.exe".into(),
+            "chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/".into(),
+        ];
+        assert!(!is_native_host_invocation(&bad_args));
+
+        let misplaced_args = vec![
+            r"C:\Program Files\Alcyrel\Alcyrel.exe".into(),
+            "--unrelated".into(),
+            "chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih/".into(),
+        ];
+        assert!(!is_native_host_invocation(&misplaced_args));
+
+        let extra_flag_args = vec![
+            r"C:\Program Files\Alcyrel\Alcyrel.exe".into(),
+            "chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih/".into(),
+            "--unexpected-flag".into(),
+        ];
+        assert!(!is_native_host_invocation(&extra_flag_args));
+
+        let bad_hwnd_args = vec![
+            r"C:\Program Files\Alcyrel\Alcyrel.exe".into(),
+            "chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih/".into(),
+            "--parent-window=notanumber".into(),
+        ];
+        assert!(!is_native_host_invocation(&bad_hwnd_args));
+
+        let empty_hwnd_args = vec![
+            r"C:\Program Files\Alcyrel\Alcyrel.exe".into(),
+            "chrome-extension://jlpjgmlhbphfaicpehpkeonpemkkdjih/".into(),
+            "--parent-window=".into(),
+        ];
+        assert!(!is_native_host_invocation(&empty_hwnd_args));
+    }
+
+    #[test]
+    fn native_host_invocation_accepts_both_argument_orders_and_rejects_duplicates() {
+        let exe = r"C:\Program Files\Alcyrel\Alcyrel.exe".to_owned();
+        let origin = format!("chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/");
+
+        // Origin only
+        assert!(is_native_host_invocation(&[exe.clone(), origin.clone()]));
+        // Origin followed by --parent-window
+        assert!(is_native_host_invocation(&[
+            exe.clone(),
+            origin.clone(),
+            "--parent-window=12345".into(),
+        ]));
+        // --parent-window followed by origin (reversed order)
+        assert!(is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=12345".into(),
+            origin.clone(),
+        ]));
+        // Boundary digit counts (1 and 20 digits) in reversed order
+        assert!(is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=0".into(),
+            origin.clone(),
+        ]));
+        assert!(is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=12345678901234567890".into(),
+            origin.clone(),
+        ]));
+
+        // Reject >20 digits, empty, negative, non-digit
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=123456789012345678901".into(),
+            origin.clone(),
+        ]));
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=".into(),
+            origin.clone(),
+        ]));
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=-12".into(),
+            origin.clone(),
+        ]));
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=12abc".into(),
+            origin.clone(),
+        ]));
+
+        // Reject missing origin, duplicates, extra args, empty args
+        assert!(!is_native_host_invocation(&[]));
+        assert!(!is_native_host_invocation(std::slice::from_ref(&exe)));
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=12345".into(),
+        ]));
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            origin.clone(),
+            origin.clone(),
+        ]));
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            "--parent-window=1".into(),
+            "--parent-window=2".into(),
+        ]));
+        assert!(!is_native_host_invocation(&[
+            exe.clone(),
+            origin.clone(),
+            "--parent-window=1".into(),
+            "--parent-window=2".into(),
+        ]));
+        assert!(!is_native_host_invocation(&[
+            exe,
+            "--parent-window=1".into(),
+            origin,
+            "--extra".into(),
+        ]));
+    }
+
+    #[test]
+    fn native_host_invocation_handles_dev_origin_and_rejects_mixed_duplicate_origins() {
+        let exe = r"C:\Program Files\Alcyrel\Alcyrel.exe".to_owned();
+        let official = format!("chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/");
+        let dev_id = "abcdefghijklmnopabcdefghijklmnop";
+        let dev_origin = format!("chrome-extension://{dev_id}/");
+
+        // Valid dev ID accepted in either order with --parent-window
+        assert!(is_native_host_invocation_with_dev(
+            &[exe.clone(), dev_origin.clone()],
+            Some(dev_id)
+        ));
+        assert!(is_native_host_invocation_with_dev(
+            &[exe.clone(), "--parent-window=98765".into(), dev_origin.clone()],
+            Some(dev_id)
+        ));
+
+        // Passing BOTH official and dev origins simultaneously must be rejected as duplicate origins
+        assert!(!is_native_host_invocation_with_dev(
+            &[exe.clone(), official.clone(), dev_origin.clone()],
+            Some(dev_id)
+        ));
+        assert!(!is_native_host_invocation_with_dev(
+            &[exe.clone(), dev_origin.clone(), official],
+            Some(dev_id)
+        ));
+
+        // Invalid dev ID is ignored
+        assert!(!is_native_host_invocation_with_dev(
+            &[exe, dev_origin],
+            Some("not-a-valid-32-char-id")
         ));
     }
 
     #[test]
-    fn embedded_manifest_has_minimal_permissions_and_never_touches_google_accounts() {
+    fn direct_popup_claim_none_claims_unclaimed_pair_and_signals_timer() {
+        let st = ExtensionBridgeState::new();
+        // No active pair -> Ok(None)
+        assert_eq!(st.claim_pair(None), Ok(None));
+
+        let (tx, mut rx) = oneshot::channel();
+        {
+            let mut g = st.active.lock().unwrap();
+            *g = Some(ActivePair {
+                id: 21,
+                platforms: vec!["youtube".into()],
+                already_connected: vec![],
+                claimed: false,
+                cancel: Some(tx),
+            });
+        }
+        // Direct submit (pair_id: None) claims the pending pair and stops its 240s timer
+        assert_eq!(st.claim_pair(None), Ok(Some(21)));
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(st.is_pairing());
+        // Already-claimed pair cannot be cancelled by pair_cancel or reclaimed as active snapshot
+        assert!(st.active_snapshot().is_none());
+        assert!(!st.handle_pair_cancel(Some(&json!(21))));
+        assert_eq!(st.claim_pair(None), Ok(None));
+        assert!(st.clear_if_id(21));
+        assert!(!st.is_pairing());
+    }
+
+    #[test]
+    fn clear_if_id_signals_cancel_timer_instead_of_dropping_silently() {
+        let st = ExtensionBridgeState::new();
+        let (tx, mut rx) = oneshot::channel();
+        {
+            let mut g = st.active.lock().unwrap();
+            *g = Some(ActivePair {
+                id: 7,
+                platforms: vec!["youtube".into()],
+                already_connected: vec![],
+                claimed: false,
+                cancel: Some(tx),
+            });
+        }
+        assert!(!st.clear_if_id(99));
+        assert!(st.is_pairing());
+        assert!(matches!(
+            rx.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        assert!(st.clear_if_id(7));
+        assert!(!st.is_pairing());
+        assert_eq!(
+            rx.try_recv(),
+            Ok(()),
+            "clear_if_id must signal cancel oneshot instead of silently dropping it"
+        );
+    }
+
+    #[test]
+    fn pair_cancel_ignores_claimed_pair_and_signals_timer_for_unclaimed_pair() {
+        let st = ExtensionBridgeState::new();
+        let (tx1, mut rx1) = oneshot::channel();
+        {
+            let mut g = st.active.lock().unwrap();
+            *g = Some(ActivePair {
+                id: 10,
+                platforms: vec!["youtube".into()],
+                already_connected: vec![],
+                claimed: false,
+                cancel: Some(tx1),
+            });
+        }
+
+        // Wrong pairId or malformed pairId does not cancel unclaimed pair.
+        assert!(!st.handle_pair_cancel(Some(&json!(999))));
+        assert!(!st.handle_pair_cancel(Some(&json!("not-a-number"))));
+        assert!(st.is_pairing());
+        assert!(matches!(
+            rx1.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+
+        // Matching pairId cancels unclaimed pair and signals timer oneshot.
+        assert!(st.handle_pair_cancel(Some(&json!(10))));
+        assert!(!st.is_pairing());
+        assert_eq!(rx1.try_recv(), Ok(()));
+
+        // Now start a second pair and claim it (simulating in-flight pair_submit).
+        let (tx2, mut rx2) = oneshot::channel();
+        {
+            let mut g = st.active.lock().unwrap();
+            *g = Some(ActivePair {
+                id: 11,
+                platforms: vec!["vk".into()],
+                already_connected: vec![],
+                claimed: false,
+                cancel: Some(tx2),
+            });
+        }
+        assert_eq!(st.claim_pair(Some(11)), Ok(Some(11)));
+        assert!(st.is_pairing());
+        assert!(
+            st.active_snapshot().is_none(),
+            "claimed pair should not be advertised as pending snapshot"
+        );
+        // Claiming immediately stops the 240s idle timeout timer.
+        assert_eq!(rx2.try_recv(), Ok(()));
+
+        // Dismissing pair.html while submit is in flight (with id or null) MUST NOT clear claimed pair.
+        assert!(!st.handle_pair_cancel(Some(&json!(11))));
+        assert!(!st.handle_pair_cancel(Some(&Value::Null)));
+        assert!(!st.handle_pair_cancel(None));
+        assert!(!st.cancel_unclaimed(Some(11)));
+        assert!(st.is_pairing());
+
+        // When apply_platform_batches finishes, clear_if_id clears the claimed pair.
+        assert!(st.clear_if_id(11));
+        assert!(!st.is_pairing());
+    }
+
+    #[test]
+    fn serializes_concurrent_pair_submits() {
+        let st = ExtensionBridgeState::new();
+        let first = st.try_begin_submit();
+        assert!(first.is_some());
+        assert!(st.try_begin_submit().is_none());
+        drop(first);
+        assert!(st.try_begin_submit().is_some());
+    }
+
+    #[tokio::test]
+    async fn disconnected_client_releases_writer_with_pending_reply_and_allows_reconnect() {
+        let st = ExtensionBridgeState::new();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let client_id = st.register_client(tx.clone());
+        let pending_reply = tx.clone();
+        let (writer_started_tx, writer_started_rx) = oneshot::channel();
+        let (writer_dropped_tx, writer_dropped_rx) = oneshot::channel::<()>();
+        let writer = tauri::async_runtime::spawn(async move {
+            let _drop_signal = writer_dropped_tx;
+            let _ = writer_started_tx.send(());
+            while rx.recv().await.is_some() {}
+        });
+        writer_started_rx.await.unwrap();
+        drop(tx);
+        assert!(st.has_online_client());
+
+        tokio::time::timeout(Duration::from_secs(2), st.disconnect_client(client_id, writer))
+            .await
+            .expect("disconnect must finish while a pending reply still owns a sender");
+        assert!(!st.has_online_client());
+        assert!(pending_reply.is_closed());
+        assert!(writer_dropped_rx.await.is_err());
+        assert_eq!(st.broadcast(json!({ "type": "open_pair" })), 0);
+
+        let (next_tx, mut next_rx) = mpsc::unbounded_channel();
+        st.register_client(next_tx);
+        assert!(st.has_online_client());
+        assert_eq!(st.broadcast(json!({ "type": "open_pair", "pairId": 2 })), 1);
+        assert_eq!(next_rx.try_recv().unwrap()["pairId"], 2);
+    }
+
+    #[test]
+    fn native_frame_roundtrips_and_enforces_size_bounds() {
+        let msg = br#"{"type":"ping","ok":true}"#;
+        let mut wire = Vec::new();
+        write_frame_sync(&mut wire, msg).unwrap();
+        assert_eq!(wire.len(), 4 + msg.len());
+
+        let mut cursor = std::io::Cursor::new(wire);
+        let decoded = read_frame_sync(&mut cursor).unwrap().unwrap();
+        assert_eq!(decoded, msg);
+        assert!(read_frame_sync(&mut cursor).unwrap().is_none());
+
+        // Reject zero-length and oversized frames.
+        let mut zero_cursor = std::io::Cursor::new(0u32.to_le_bytes().to_vec());
+        assert!(read_frame_sync(&mut zero_cursor).is_err());
+
+        let mut huge_cursor =
+            std::io::Cursor::new(((MAX_FRAME_BYTES as u32) + 1).to_le_bytes().to_vec());
+        assert!(read_frame_sync(&mut huge_cursor).is_err());
+    }
+
+    #[test]
+    fn builds_clean_native_host_manifest_with_pinned_origin() {
+        let exe = Path::new(r"\\?\C:\Program Files\Alcyrel\Alcyrel.exe");
+        let origins = vec![format!("chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/")];
+        let manifest = build_native_host_manifest(exe, &origins);
+        assert_eq!(manifest["name"].as_str(), Some(NATIVE_HOST_NAME));
+        assert_eq!(manifest["type"].as_str(), Some("stdio"));
+        assert_eq!(
+            manifest["path"].as_str(),
+            Some(r"C:\Program Files\Alcyrel\Alcyrel.exe")
+        );
+        assert_eq!(
+            manifest["allowed_origins"].as_array().unwrap(),
+            &[Value::String(format!(
+                "chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/"
+            ))]
+        );
+    }
+
+    #[test]
+    fn extension_manifest_uses_native_messaging_without_loopback_http_or_content_scripts() {
         let v: Value = serde_json::from_str(EXT_MANIFEST).expect("valid manifest.json");
         assert_eq!(v["manifest_version"].as_u64(), Some(3));
         let desc = v["description"].as_str().expect("description");
@@ -1679,6 +2137,7 @@ mod tests {
                 Value::String("cookies".into()),
                 Value::String("storage".into()),
                 Value::String("alarms".into()),
+                Value::String("nativeMessaging".into()),
             ]
         );
         let hosts: Vec<&str> = v["host_permissions"]
@@ -1688,251 +2147,116 @@ mod tests {
             .filter_map(Value::as_str)
             .collect();
         assert!(!hosts.iter().any(|h| h.contains("google.com")));
+        assert!(!hosts.iter().any(|h| h.contains("127.0.0.1")));
         assert!(!hosts.contains(&"<all_urls>"));
         assert!(hosts.contains(&"https://*.youtube.com/*"));
-        assert!(hosts.contains(&"http://127.0.0.1/*"));
+        assert!(
+            v.get("content_scripts").is_none(),
+            "extension must not inject content scripts into any webpage or 127.0.0.1"
+        );
+    }
 
-        let temp = std::env::temp_dir().join(format!("alcyrel-bridge-test-{}", uuid::Uuid::new_v4()));
-        materialize_extension_files(&temp).unwrap();
-        assert!(temp.join("manifest.json").is_file());
-        assert!(temp.join("background.js").is_file());
-        assert!(temp.join("bridge.js").is_file());
-        assert!(temp.join("popup.html").is_file());
-        assert!(temp.join("README-ПРОЧИТАЙТЕ.txt").is_file());
-        let _ = std::fs::remove_dir_all(&temp);
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn owner_only_named_pipe_verifies_self_executable_on_both_ends() {
+        let name = format!(r"\\.\pipe\alcyrel-test-pipe-{}", uuid::Uuid::new_v4().simple());
+        let server = win_pipe::create_owner_only_pipe_server(&name, true).unwrap();
+        let name_cl = name.clone();
+        let client_task = tokio::spawn(async move {
+            let mut client = win_pipe::open_pipe_client_with_retry(&name_cl).await.unwrap();
+            assert!(
+                win_pipe::verify_server_is_self(&client),
+                "client must verify pipe server executable matches current_exe"
+            );
+            write_frame_async(&mut client, br#"{"type":"ping"}"#)
+                .await
+                .unwrap();
+            let reply = read_frame_async(&mut client).await.unwrap().unwrap();
+            assert_eq!(reply, br#"{"type":"pong"}"#);
+        });
+
+        server.connect().await.unwrap();
+        assert!(
+            win_pipe::verify_client_is_self(&server),
+            "server must verify pipe client executable matches current_exe"
+        );
+        let mut srv = server;
+        let req = read_frame_async(&mut srv).await.unwrap().unwrap();
+        assert_eq!(req, br#"{"type":"ping"}"#);
+        write_frame_async(&mut srv, br#"{"type":"pong"}"#)
+            .await
+            .unwrap();
+        client_task.await.unwrap();
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn pipe_client_retries_transient_pipe_busy_until_next_instance_is_ready() {
+        let name = format!(r"\\.\pipe\alcyrel-test-busy-{}", uuid::Uuid::new_v4().simple());
+        let first_server = win_pipe::create_owner_only_pipe_server(&name, true).unwrap();
+        let _first_client = win_pipe::open_pipe_client(&name).unwrap();
+        first_server.connect().await.unwrap();
+
+        // No listening instance exists right now -> immediate open fails with ERROR_PIPE_BUSY (231).
+        let immediate_err = win_pipe::open_pipe_client(&name).unwrap_err();
+        assert_eq!(immediate_err.raw_os_error(), Some(231));
+
+        let name_srv = name.clone();
+        let server_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let second_server = win_pipe::create_owner_only_pipe_server(&name_srv, false).unwrap();
+            second_server.connect().await.unwrap();
+            assert!(win_pipe::verify_client_is_self(&second_server));
+        });
+
+        let second_client = win_pipe::open_pipe_client_with_retry(&name).await.unwrap();
+        assert!(win_pipe::verify_server_is_self(&second_client));
+        server_task.await.unwrap();
     }
 
     #[test]
-    fn pairing_html_uses_chrome_web_store_and_preserves_already_connected_accounts() {
-        let html = render_pairing_html(
-            &["youtube".into(), "spotify".into(), "sc".into()],
-            &["vk".into()],
+    fn parses_chrome_extension_pref_states_and_versions() {
+        assert!(is_version_at_least_1_2("1.2.0"));
+        assert!(is_version_at_least_1_2("1.2.1"));
+        assert!(is_version_at_least_1_2("1.10.0"));
+        assert!(is_version_at_least_1_2("2.0.0"));
+        assert!(!is_version_at_least_1_2("1.1.0"));
+        assert!(!is_version_at_least_1_2("1.1.9"));
+        assert!(!is_version_at_least_1_2("0.9.5"));
+
+        let id = CHROME_WEB_STORE_EXTENSION_ID;
+        let enabled = format!(
+            r#"{{"extensions":{{"settings":{{"{id}":{{"manifest":{{"version":"1.2.0"}}}}}}}}}}"#
         );
-        assert!(html.contains("https://chromewebstore.google.com/detail/jlpjgmlhbphfaicpehpkeonpemkkdjih"));
-        assert!(html.contains("Войти в Alcyrel"));
-        assert!(html.contains("Аккаунт найден"));
-        assert!(html.contains("Уже подключено в Alcyrel"));
-        assert!(html.contains(r#"new Set(["youtube","spotify","sc"])"#));
-        assert!(html.contains(r#"new Set(["vk"])"#));
-        assert!(!html.contains("chrome://extensions"));
-        assert!(!html.contains("browser://extensions"));
-        assert!(!html.contains("edge://extensions"));
-        assert!(!html.contains("Режим разработчика"));
-        assert!(!html.contains("проверка магазина"));
-        assert!(!html.contains("Защищённый локальный мост"));
-        assert!(!html.contains("Пароли Google не читаются"));
-        assert!(html.contains("'Onest Variable'"));
-        assert!(html.contains("/alcyrel-pair/fonts/onest-cyr.woff2"));
-    }
+        assert_eq!(
+            parse_extension_pref_state(&enabled, id),
+            Some(PrefExtensionStatus::Enabled)
+        );
 
-    #[tokio::test]
-    async fn pairing_endpoint_enforces_origin_token_and_single_use_replay_protection() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let host = addr.to_string();
-        let token = "secret_nonce_token_0123456789abcdef";
-        let claimed = Arc::new(AtomicBool::new(false));
-        let html = render_pairing_html(&["youtube".into()], &["vk".into()]);
+        let disabled_after_update = format!(
+            r#"{{"extensions":{{"settings":{{"{id}":{{"manifest":{{"version":"1.2.0"}},"disable_reasons":[2]}}}}}}}}"#
+        );
+        assert_eq!(
+            parse_extension_pref_state(&disabled_after_update, id),
+            Some(PrefExtensionStatus::Disabled)
+        );
 
-        let host_srv = host.clone();
-        let cl_srv = Arc::clone(&claimed);
-        tokio::spawn(async move {
-            for _ in 0..4 {
-                let Ok((sock, _)) = listener.accept().await else {
-                    break;
-                };
-                let h = host_srv.clone();
-                let c = Arc::clone(&cl_srv);
-                let page = html.clone();
-                let _ = handle_pair_http(sock, &h, token, &c, &page, |batches| async move {
-                    let outcomes = batches
-                        .into_iter()
-                        .map(|(p, _)| PlatformPairOutcome {
-                            platform: p,
-                            status: "connected".into(),
-                            account_name: Some("Test Channel".into()),
-                            error: None,
-                        })
-                        .collect();
-                    (
-                        outcomes,
-                        Some(PairSyncOffer {
-                            port: 47831,
-                            token: "sync_tok_test_0123456789abcdef0123456789".into(),
-                            platforms: vec!["youtube".into()],
-                        }),
-                    )
-                })
-                .await;
-            }
-        });
+        let disabled_by_state = format!(
+            r#"{{"extensions":{{"settings":{{"{id}":{{"manifest":{{"version":"1.2.0"}},"state":0}}}}}}}}"#
+        );
+        assert_eq!(
+            parse_extension_pref_state(&disabled_by_state, id),
+            Some(PrefExtensionStatus::Disabled)
+        );
 
-        let client = reqwest::Client::new();
-        let submit_url = format!("http://{addr}/alcyrel-pair/submit");
-        let valid_ext_origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
+        let outdated = format!(
+            r#"{{"extensions":{{"settings":{{"{id}":{{"manifest":{{"version":"1.1.0"}}}}}}}}}}"#
+        );
+        assert_eq!(
+            parse_extension_pref_state(&outdated, id),
+            Some(PrefExtensionStatus::Outdated)
+        );
 
-        // 1. Evil web origin must be rejected with 403 and NOT consume the token
-        let r1 = client
-            .post(&submit_url)
-            .header("Origin", "https://evil.example")
-            .header("X-Alcyrel-Token", token)
-            .json(&json!({ "platforms": { "youtube": [] } }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r1.status().as_u16(), 403);
-        assert!(!claimed.load(Ordering::Acquire));
-
-        // 2. Wrong token from valid extension origin must be rejected with 403 and NOT consume the token
-        let r2 = client
-            .post(&submit_url)
-            .header("Origin", valid_ext_origin)
-            .header("X-Alcyrel-Token", "wrong_token_value")
-            .json(&json!({ "platforms": { "youtube": [] } }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r2.status().as_u16(), 403);
-        assert!(!claimed.load(Ordering::Acquire));
-
-        // 3. Valid extension origin + valid token succeeds with 200
-        let r3 = client
-            .post(&submit_url)
-            .header("Origin", valid_ext_origin)
-            .header("X-Alcyrel-Token", token)
-            .json(&json!({ "platforms": { "youtube": [] } }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r3.status().as_u16(), 200);
-        let body3: Value = r3.json().await.unwrap();
-        assert_eq!(body3["ok"].as_bool(), Some(true));
-        assert_eq!(body3["results"][0]["status"].as_str(), Some("connected"));
-
-        // 4. Replay of the exact same request must be rejected with 409 Conflict!
-        let r4 = client
-            .post(&submit_url)
-            .header("Origin", valid_ext_origin)
-            .header("X-Alcyrel-Token", token)
-            .json(&json!({ "platforms": { "youtube": [] } }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r4.status().as_u16(), 409);
-        assert_eq!(body3["sync"]["port"].as_u64(), Some(47831));
-    }
-
-    #[tokio::test]
-    async fn background_sync_endpoint_enforces_origin_token_status_and_revocation() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        let host = addr.to_string();
-        let active_token = Arc::new(Mutex::new(Some("sync_secret_0123456789abcdef0123456789".to_string())));
-        let need_sync = Arc::new(AtomicBool::new(true));
-
-        let host_srv = host.clone();
-        let tok_srv = Arc::clone(&active_token);
-        let need_srv = Arc::clone(&need_sync);
-        tokio::spawn(async move {
-            for _ in 0..6 {
-                let Ok((sock, _)) = listener.accept().await else {
-                    break;
-                };
-                let h = host_srv.clone();
-                let tok = tok_srv.lock().unwrap().clone();
-                let need = need_srv.load(Ordering::Acquire);
-                let need_clear = Arc::clone(&need_srv);
-                handle_sync_http(sock, &h, tok.as_deref(), need, move |cookies| async move {
-                    if !cookies.is_empty() {
-                        need_clear.store(false, Ordering::Release);
-                        Ok(true)
-                    } else {
-                        Ok(false)
-                    }
-                })
-                .await;
-            }
-        });
-
-        let client = reqwest::Client::new();
-        let status_url = format!("http://{addr}/alcyrel-sync/status");
-        let sync_url = format!("http://{addr}/alcyrel-sync");
-        let ext_origin = "chrome-extension://abcdefghijklmnopabcdefghijklmnop";
-        let valid_tok = "sync_secret_0123456789abcdef0123456789";
-
-        // 1. Non-extension web origin rejected with 403
-        let r1 = client
-            .post(&status_url)
-            .header("Origin", "https://evil.example")
-            .header("X-Alcyrel-Sync-Token", valid_tok)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r1.status().as_u16(), 403);
-
-        // 2. Wrong token rejected with 403
-        let r2 = client
-            .post(&status_url)
-            .header("Origin", ext_origin)
-            .header("X-Alcyrel-Sync-Token", "bad_token")
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r2.status().as_u16(), 403);
-
-        // 3. Valid status check reports needSync=true
-        let r3 = client
-            .post(&status_url)
-            .header("Origin", ext_origin)
-            .header("X-Alcyrel-Sync-Token", valid_tok)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r3.status().as_u16(), 200);
-        let b3: Value = r3.json().await.unwrap();
-        assert_eq!(b3["needSync"].as_bool(), Some(true));
-
-        // 4. POST /alcyrel-sync applies cookies and clears needSync
-        let r4 = client
-            .post(&sync_url)
-            .header("Origin", ext_origin)
-            .header("X-Alcyrel-Sync-Token", valid_tok)
-            .json(&json!({ "youtube": [{ "name": "SAPISID", "value": "abc" }] }))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r4.status().as_u16(), 200);
-        let b4: Value = r4.json().await.unwrap();
-        assert_eq!(b4["synced"].as_bool(), Some(true));
-
-        // 5. Next status check reports needSync=false
-        let r5 = client
-            .post(&status_url)
-            .header("Origin", ext_origin)
-            .header("X-Alcyrel-Sync-Token", valid_tok)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r5.status().as_u16(), 200);
-        let b5: Value = r5.json().await.unwrap();
-        assert_eq!(b5["needSync"].as_bool(), Some(false));
-
-        // 6. After logout revokes the token, status returns 410 Gone so extension wipes stored credentials
-        *active_token.lock().unwrap() = None;
-        let r6 = client
-            .post(&status_url)
-            .header("Origin", ext_origin)
-            .header("X-Alcyrel-Sync-Token", valid_tok)
-            .json(&json!({}))
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r6.status().as_u16(), 410);
-        let b6: Value = r6.json().await.unwrap();
-        assert_eq!(b6["revoked"].as_bool(), Some(true));
+        assert_eq!(parse_extension_pref_state(r#"{"extensions":{"settings":{}}}"#, id), None);
     }
 }

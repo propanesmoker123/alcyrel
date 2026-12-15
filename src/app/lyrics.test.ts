@@ -54,7 +54,7 @@ vi.mock('../spotify/api', () => ({
   },
 }))
 
-const { findLyrics, lyricsMatch } = await import('./lyrics')
+const { findLyrics, lyricsMatch, lyricsProblem } = await import('./lyrics')
 
 const track = (over: Partial<Track>): Track => ({ id: 1, ownerId: 1, key: '1_1', artist: 'A', title: 'T', duration: 148, urlFetchedAt: 0, explicit: false, artists: [], playable: true, hasLyrics: false, liked: false, ...over })
 const sc = (over: Partial<Track> = {}) => track({ service: 'sc', key: 'sc_9', artist: 'XXXTENTACION', title: 'Fuck Love (feat. Trippie Redd)', duration: 148, ...over })
@@ -429,5 +429,90 @@ describe('lyrics for a SoundCloud track come from the same song in VK', () => {
     expect(h.lyricsOf).toEqual([])
     expect(h.searched).toEqual([])
     expect(res).toBeNull()
+  })
+})
+
+describe('matched transcripts and recording-aware cache', () => {
+  test('an edition or corrected title sharing the same key cannot inherit the inflight result or cached cues', async () => {
+    ;(globalThis as Record<string, unknown>).localStorage = memoryStorage()
+    const wanted = track({ key: 'test:shared', hasLyrics: true })
+    const edit = { ...wanted, subtitle: 'Radio Edit', duration: 120 }
+    h.vkLyrics = { synced: true, lines: [{ text: 'Original', begin: 300 }] }
+    const a = findLyrics(wanted)
+    h.vkLyrics = { synced: true, lines: [{ text: 'Edition', begin: 500 }] }
+    const b = findLyrics(edit)
+    const [first, second] = await Promise.all([a, b])
+    expect(first?.lines[0].text).toBe('Original')
+    expect(second?.lines[0].text).toBe('Edition')
+    expect((await findLyrics(edit))?.lines[0].text).toBe('Edition')
+    h.vkLyrics = { synced: true, lines: [{ text: 'Corrected', begin: 900 }] }
+    expect((await findLyrics({ ...edit, title: 'Corrected' }))?.lines[0].text).toBe('Corrected')
+    expect(h.lyricsOf).toHaveLength(3)
+  })
+
+  test('an unbound historical hit from a different catalogue and a negative legacy entry are looked up again', async () => {
+    const storage = memoryStorage()
+    ;(globalThis as Record<string, unknown>).localStorage = storage
+    const at = Date.now()
+    storage.setItem('nocturne:lyrics:v4', JSON.stringify({
+      cross: { at, lyrics: { source: 'lrclib', synced: false, lines: [{ text: 'Different' }] } },
+      miss: { at, lyrics: null },
+      native: { at, lyrics: { source: 'vk', synced: false, lines: [{ text: 'Retained' }] } },
+    }))
+    for (const key of ['cross', 'miss', 'native']) {
+      const res = await findLyrics(track({ key, hasLyrics: true }))
+      expect(res?.lines[0]?.text).toBe(key === 'native' ? 'Retained' : 'la')
+    }
+    expect(h.lyricsOf).toEqual(['cross', 'miss'])
+  })
+
+  test('preserves cached text and timing through offline and degraded manual refreshes', async () => {
+    ;(globalThis as Record<string, unknown>).localStorage = memoryStorage()
+    const item = track({ key: 'retained', hasLyrics: true })
+    h.vkLyrics = { synced: true, lines: [{ text: 'Real words', begin: 500 }] }
+    const known = await findLyrics(item)
+    h.failAll = true
+    expect(await findLyrics(item, { force: true })).toEqual(known)
+    expect(lyricsProblem(item.key)).toBe('unavailable')
+    h.failAll = false
+    h.vkLyrics = { synced: false, lines: [{ text: 'Plain' }] }
+    expect(await findLyrics(item, { force: true })).toEqual(known)
+    expect(lyricsProblem(item.key)).toBeUndefined()
+    expect(await findLyrics(item)).toEqual(known)
+  })
+
+  test('a partial transport failure is not cached as a definitive absence', async () => {
+    ;(globalThis as Record<string, unknown>).localStorage = memoryStorage()
+    const item = track({ key: 'try-again', hasLyrics: true })
+    h.tauri = true
+    h.vkLyrics = null
+    h.fetchReply = () => { throw new Error('no route') }
+    expect(await findLyrics(item)).toBeNull()
+    expect(lyricsProblem(item.key)).toBe('partial')
+    h.vkLyrics = { synced: true, lines: [{ text: 'A', begin: 0 }] }
+    expect((await findLyrics(item))?.lines[0]?.text).toBe('A')
+    expect(lyricsProblem(item.key)).toBeUndefined()
+  })
+
+  test('a single shared hook does not overwrite a native transcript', async () => {
+    const item = track({ key: 'verses', hasLyrics: true })
+    h.vkLyrics = { synced: false, lines: ['one', 'hook', 'three'].map(text => ({ text })) }
+    h.spFound = [track({ key: 'same', spotifyId: 'fixture', service: 'spotify' })]
+    h.spLyrics = { synced: true, lines: [0, 1000, 2000].map(begin => ({ text: 'hook', begin })) }
+    const result = await findLyrics(item)
+    expect(result?.source).toBe('vk')
+    expect(result?.synced).toBe(false)
+    expect(result?.lines).toEqual(h.vkLyrics.lines)
+  })
+
+  test('asks the nearest compatible recording before an official but more distant duplicate', async () => {
+    h.found = [
+      track({ key: 'official', ownerId: -4, duration: 151, hasLyrics: true }),
+      track({ key: 'wrong', subtitle: 'DJ Remix', duration: 148, hasLyrics: true }),
+      track({ key: 'nearest', duration: 147, hasLyrics: true }),
+    ]
+    h.vkLyrics = { synced: true, lines: [{ text: 'match', begin: 100 }] }
+    await findLyrics(track({ key: 'matching' }))
+    expect(h.lyricsOf).toEqual(['nearest'])
   })
 })

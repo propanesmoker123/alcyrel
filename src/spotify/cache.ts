@@ -1,5 +1,4 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
-import { spKeys } from './queries'
 
 const SESSION_KEY = 'nocturne:sp-session:v1'
 const SNAP_KEY = 'nocturne:sp-snap:v1'
@@ -221,8 +220,4 @@ export function clearSpotifyCache(): void {
     ls.removeItem(SESSION_KEY)
     ls.removeItem(SNAP_KEY)
   } catch {}
-}
-
-export function snapshotKeysForWarmup() {
-  return [spKeys.home(), spKeys.myPlaylists(), spKeys.likes()]
 }

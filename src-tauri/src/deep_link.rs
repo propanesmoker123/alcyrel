@@ -261,7 +261,7 @@ fn to_wide(s: &str) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-unsafe fn set_reg_sz(
+pub(crate) unsafe fn set_reg_sz(
     subkey: &str,
     value_name: Option<&str>,
     data: &str,

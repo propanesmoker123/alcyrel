@@ -106,6 +106,17 @@ impl Pending {
     fn claim_callback(&mut self) -> Option<(Pkce, Ids)> {
         Some((self.pkce.take()?, self.ids.clone()))
     }
+
+    /// Claims the active attempt only when the callback carries a matching OAuth `state` nonce.
+    /// Spoofed or stale callbacks with a missing/mismatched `state` return `None` without
+    /// consuming PKCE or aborting the user's open sign-in window.
+    fn claim_callback_for_url(&mut self, url: &Url) -> Option<(Pkce, Ids)> {
+        let nonce = &self.pkce.as_ref()?.nonce;
+        if matches!(auth::code_from_callback(url, nonce), Err(CallbackError::BadState)) {
+            return None;
+        }
+        self.claim_callback()
+    }
 }
 
 struct Failure {
@@ -232,6 +243,41 @@ fn handle_google_navigation(
     true
 }
 
+fn is_sc_allowed_navigation(url: &Url) -> bool {
+    if url.as_str() == "about:blank" {
+        return true;
+    }
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port_or_known_default() != Some(443)
+    {
+        return false;
+    }
+    let Some(host) = url.host_str() else { return false };
+    host == "soundcloud.com"
+        || host.ends_with(".soundcloud.com")
+        || matches!(
+            host,
+            "appleid.apple.com"
+                | "idmsa.apple.com"
+                | "appleid.cdn-apple.com"
+                | "facebook.com"
+                | "www.facebook.com"
+                | "m.facebook.com"
+                | "web.facebook.com"
+                | "mbasic.facebook.com"
+                | "geo.captcha-delivery.com"
+                | "ct.captcha-delivery.com"
+                | "datadome.co"
+                | "arkoselabs.com"
+                | "funcaptcha.com"
+        )
+        || host.ends_with(".datadome.co")
+        || host.ends_with(".arkoselabs.com")
+        || host.ends_with(".funcaptcha.com")
+}
+
 fn handle_nav(
     app: &AppHandle,
     scope: &str,
@@ -251,7 +297,7 @@ fn handle_nav(
         tauri::async_runtime::spawn(async move { finish(&app, u, &attempt).await });
         return false;
     }
-    let allow = matches!(url.scheme(), "https" | "about");
+    let allow = is_sc_allowed_navigation(url);
     if allow {
         if !silent && url.scheme() != "about" {
             trace!("{scope} nav -> {}", safe_url(url));
@@ -293,6 +339,7 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
         .data_directory(dir)
         .initialization_script(auth::INIT_SCRIPT)
         .on_navigation(move |url| handle_nav(&nav_app, "sign-in", url, silent, &nav_label, &nav_source))
+        .on_download(|_, _| false)
         .on_page_load(move |_window, payload| {
             if !load_silent {
                 trace!("sign-in page {:?}: {}", payload.event(), safe_url(payload.url()));
@@ -312,6 +359,10 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
             let requested = safe_url(&url);
             if silent {
                 trace!("silent sign-in denied popup: {requested}");
+                return NewWindowResponse::Deny;
+            }
+            if url.as_str() != "about:blank" && !is_sc_allowed_navigation(&url) {
+                trace!("sign-in popup denied (disallowed host): {requested}");
                 return NewWindowResponse::Deny;
             }
             if popup_app.webview_windows().keys().filter(|l| l.starts_with(POPUP_PREFIX)).count() >= 3 {
@@ -338,6 +389,7 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
                 .initialization_script(auth::POPUP_INIT_SCRIPT)
                 .title("Вход — SoundCloud (Alcyrel)")
                 .on_navigation(move |nav_url| handle_nav(&popup_nav_app, &nav_scope, nav_url, false, &popup_attempt, &popup_source))
+                .on_download(|_, _| false)
                 .on_page_load(move |_window, payload| {
                     trace!("{load_scope} page {:?}: {}", payload.event(), safe_url(payload.url()));
                 })
@@ -363,8 +415,8 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
                     });
                     NewWindowResponse::Create { window }
                 }
-                Err(e) => {
-                    trace!("{scope} build failed: {e}");
+                Err(_) => {
+                    trace!("{scope} build failed");
                     NewWindowResponse::Deny
                 }
             }
@@ -373,7 +425,7 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
     if let Err(e) = build_res {
         Pending::take(&st.pending, &label);
         let msg = e.to_string();
-        trace!("sign-in window build failed: {msg}");
+        trace!("sign-in window build failed");
         return Err(msg);
     }
     trace!("{} sign-in window opened ({page_summary})", if silent { "silent" } else { "visible" });
@@ -383,8 +435,9 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
 async fn finish(app: &AppHandle, url: Url, attempt: &str) {
     let st = app.state::<ScState>();
     let Some((pkce, ids)) = st.pending.lock().ok().and_then(|mut g| {
-        g.as_mut().filter(|p| p.label == attempt)?.claim_callback()
+        g.as_mut().filter(|p| p.label == attempt)?.claim_callback_for_url(&url)
     }) else {
+        trace!("callback ignored (inactive or mismatched state)");
         return;
     };
     let exchanged = exchange(app, &pkce, &ids, &url).await;
@@ -397,8 +450,8 @@ async fn finish(app: &AppHandle, url: Url, attempt: &str) {
         if st.commit_signed_in_if_gen(generation, token.clone(), user, !p.silent).is_none() {
             return Err(Failure { message: String::new(), cancelled: true });
         }
-        if let Err(error) = store::save_token(&token) {
-            trace!("could not keep the key: {error}");
+        if store::save_token(&token).is_err() {
+            trace!("could not save SoundCloud sign-in state");
         }
         if let Some(rt) = refresh_token {
             let _ = store::save_refresh_token(&rt);
@@ -415,11 +468,11 @@ async fn finish(app: &AppHandle, url: Url, attempt: &str) {
     match &result {
         Ok(()) => trace!("signed in"),
         Err(f) if f.cancelled => trace!("sign-in cancelled"),
-        Err(f) => trace!("sign-in failed: {}", f.message),
+        Err(_) => trace!("sign-in failed"),
     }
     if let Err(f) = &result {
         if !p.silent {
-            let _ = app.emit(EV_LOGIN_FAILED, json!({ "message": f.message, "cancelled": f.cancelled }));
+            let _ = app.emit_to("main", EV_LOGIN_FAILED, json!({ "message": f.message, "cancelled": f.cancelled }));
         }
     }
     if result.is_ok() {
@@ -446,8 +499,8 @@ async fn exchange(app: &AppHandle, pkce: &Pkce, ids: &Ids, url: &Url) -> Result<
     let code = match auth::code_from_callback(url, &pkce.nonce) {
         Ok(c) => c,
         Err(CallbackError::Cancelled) => return Err(Failure { message: String::new(), cancelled: true }),
-        Err(e) => {
-            trace!("callback refused: {e:?}");
+        Err(_) => {
+            trace!("callback refused");
             return Err(Failure::new(GENERIC_FAILURE));
         }
     };
@@ -801,7 +854,7 @@ pub fn closed(app: &AppHandle, label: &str) {
     if let Some(mut p) = Pending::take(&st.pending, label) {
         trace!("sign-in window closed");
         if !p.silent {
-            let _ = app.emit(EV_LOGIN_FAILED, json!({ "message": "", "cancelled": true }));
+            let _ = app.emit_to("main", EV_LOGIN_FAILED, json!({ "message": "", "cancelled": true }));
         }
         if let Some(tx) = p.done.take() {
             let _ = tx.send(Err("closed".to_string()));
@@ -969,8 +1022,8 @@ pub(super) async fn login_via_browser(app: &AppHandle) -> Result<super::ScStatus
                     return HandoffOutcome::Failed("Вход SoundCloud отменён.".into());
                 }
                 st.mark_ids_verified();
-                if let Err(error) = store::save_token(&token) {
-                    trace!("could not keep the key: {error}");
+                if store::save_token(&token).is_err() {
+                    trace!("could not save SoundCloud sign-in state");
                 }
                 if let Some(ref rt) = validated.sc_refresh_token {
                     let _ = store::save_refresh_token(rt);
@@ -1001,7 +1054,7 @@ async fn commit_extension_token(
     refresh_token: Option<&str>,
     user: ScUser,
     cookies: Vec<crate::session_cookies::SessionCookie>,
-    label: &str,
+    _label: &str,
 ) -> Result<Option<ScUser>, String> {
     let _prof = PROFILE.lock().await;
     super::web::close(app);
@@ -1014,15 +1067,15 @@ async fn commit_extension_token(
         return Err("Вход SoundCloud был прерван параллельным действием.".into());
     }
     st.mark_ids_verified();
-    if let Err(error) = store::save_token(token) {
-        trace!("could not keep the key: {error}");
+    if store::save_token(token).is_err() {
+        trace!("could not save SoundCloud sign-in state");
     }
     if let Some(rt) = refresh_token {
         let _ = store::save_refresh_token(rt);
     }
     store::clear_browser();
     emit_status(app);
-    trace!("connected SoundCloud account via Alcyrel bridge ({label})");
+    trace!("connected SoundCloud account via Alcyrel bridge");
     Ok(Some(user))
 }
 
@@ -1200,9 +1253,13 @@ pub async fn sc_logout(app: AppHandle) -> Result<(), String> {
     super::web::close(&app);
     emit_status(&app);
     if let Some((grant, _)) = browser_grant {
-        return super::oauth::disconnect(&app, grant).await;
+        let res = super::oauth::disconnect(&app, grant).await;
+        crate::browser_login::clear_saved_profiles(&app).await;
+        return res;
     }
-    wipe_profile(&app).await
+    let res = wipe_profile(&app).await;
+    crate::browser_login::clear_saved_profiles(&app).await;
+    res
 }
 
 struct DestroyWindowOnDrop(tauri::WebviewWindow);
@@ -1226,6 +1283,9 @@ fn open_profile_helper_window(app: &AppHandle) -> Result<DestroyWindowOnDrop, St
     )
     .visible(false)
     .data_directory(profile_dir(app)?)
+    .on_navigation(|url| url.as_str() == "about:blank")
+    .on_download(|_, _| false)
+    .on_new_window(|_, _| NewWindowResponse::Deny)
     .build()
     .map_err(|e| e.to_string())?;
     Ok(DestroyWindowOnDrop(w))
@@ -1399,5 +1459,57 @@ mod tests {
         let (access, refresh) = parse_sc_set_cookie_tokens(&headers);
         assert_eq!(access.as_deref(), Some("2-999-fresh-token"));
         assert_eq!(refresh.as_deref(), Some("rt-fresh-999"));
+    }
+
+    #[test]
+    fn sc_navigation_allowlist_permits_soundcloud_idps_and_blocks_third_parties() {
+        for ok in [
+            "https://soundcloud.com/signin",
+            "https://secure.soundcloud.com/web-auth",
+            "https://appleid.apple.com/auth/authorize",
+            "https://www.facebook.com/v20.0/dialog/oauth",
+            "https://geo.captcha-delivery.com/captcha/",
+            "about:blank",
+        ] {
+            assert!(is_sc_allowed_navigation(&Url::parse(ok).unwrap()), "{ok}");
+        }
+        for bad in [
+            "https://evil.example/login",
+            "https://soundcloud.com.evil.example/",
+            "http://soundcloud.com/",
+            "https://soundcloud.com:8443/",
+            "https://user@soundcloud.com/",
+            "javascript:alert(1)",
+        ] {
+            assert!(!is_sc_allowed_navigation(&Url::parse(bad).unwrap()), "{bad}");
+        }
+    }
+
+    #[test]
+    fn callback_with_bad_or_missing_state_does_not_abort_active_pending_attempt() {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let pkce = auth::new_pkce();
+        let valid_state = STANDARD.encode(
+            serde_json::json!({ "client_id": "cid", "nonce": pkce.nonce }).to_string(),
+        );
+        let mut pending = Pending {
+            pkce: Some(pkce),
+            ids: Ids { client_id: "cid".into(), app_id: "aid".into() },
+            generation: 1,
+            silent: false,
+            label: "sc-login-1".into(),
+            done: None,
+        };
+        let spoofed = Url::parse("https://soundcloud.com/signin/callback?error=cancelled").unwrap();
+        assert!(pending.claim_callback_for_url(&spoofed).is_none());
+        assert!(pending.pkce.is_some(), "spoofed callback must not consume PKCE");
+
+        let valid = Url::parse(&format!(
+            "https://soundcloud.com/signin/callback?error=cancelled&state={}",
+            urlencoding::encode(&valid_state)
+        ))
+        .unwrap();
+        assert!(pending.claim_callback_for_url(&valid).is_some());
+        assert!(pending.pkce.is_none());
     }
 }

@@ -1,6 +1,7 @@
 // Browser-only demo backend: lets the UI run without Tauri (`npm run dev` in a normal
 // browser). All names, covers and lyrics lines are invented placeholders.
 
+import { showcaseCover } from './showcaseCover'
 import type { RawAudio, RawCatalogResponse, RawPlaylist, RawUser } from './types'
 
 const ME = 1000
@@ -22,6 +23,7 @@ function rng(seed: number) {
 }
 
 export function cover(seed: number): string {
+  if (import.meta.env.MODE === 'offline-showcase') return showcaseCover(seed)
   const r = rng(seed * 97 + 13)
   const a = PALETTE[Math.floor(r() * PALETTE.length)]
   const b = PALETTE[Math.floor(r() * PALETTE.length)]
@@ -114,6 +116,9 @@ function track(i: number, owner = -2000): RawAudio {
 const withUrl = (a: RawAudio): RawAudio => (a.url ? { ...a, url: demoAudio() } : a)
 
 const MY = Array.from({ length: 64 }, (_, i) => ({ ...track(i, ME), id: 9000 + i }))
+if (import.meta.env.MODE === 'offline-showcase') {
+  Object.assign(MY[4], { title: 'Туман над рекой', duration: 40, is_explicit: false, has_lyrics: true })
+}
 const CATALOG = Array.from({ length: 48 }, (_, i) => track(i + 64))
 const removed = new Set<string>()
 

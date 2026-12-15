@@ -5,7 +5,7 @@
   flex-direction: column;
   align-items: center;
   min-height: 0;
-  background: var(--mat-thick);
+  background: rgba(11, 11, 16, .92);
   backdrop-filter: var(--mat-blur-strong);
   -webkit-backdrop-filter: var(--mat-blur-strong);
   box-shadow: 0.5px 0 0 var(--separator-soft);
@@ -26,7 +26,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 12px;
+  gap: 9px;
   padding-top: 2px;
 }
 
@@ -37,9 +37,9 @@
   width: 48px;
   height: 48px;
   border-radius: 15px;
-  /* a service not picked is a grey mark on its dark tile; the picked one shows its colour */
-  opacity: 0.7;
-  filter: grayscale(1);
+  cursor: pointer;
+  opacity: .83;
+  filter: grayscale(.45) brightness(1.25);
 }
 
 /* Pure red (#ff0033) has low sRGB luma (58/255) under grayscale(1); lift idle mark to match Spotify/SoundCloud */
@@ -53,13 +53,25 @@
   position: absolute;
   inset: 1px;
   border-radius: 15px;
-  box-shadow: 0 0 0 2px var(--ring);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ring) 68%, transparent),
+    0 4px 20px -10px var(--ring);
   opacity: 0;
   transform: scale(0.92);
   pointer-events: none;
 }
 
+.service[data-on]::before {
+  content: '';
+  position: absolute;
+  top: 14px;
+  left: -4px;
+  width: 3px;
+  height: 20px;
+  background: var(--ring);
+  border-radius: 0 4px 4px 0;
+}
 .service:hover,
+.service:focus-visible,
 .service[data-on] {
   opacity: 1;
   filter: none;
@@ -70,8 +82,8 @@
   transform: none;
 }
 
-.service[data-out]:not([data-on]) {
-  opacity: 0.35;
+.service[data-out]:not([data-on]):not(:focus-visible) {
+  opacity: .7;
 }
 
 .service[data-out]:not([data-on]):hover {
@@ -98,7 +110,7 @@
 }
 
 .service:focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid #f8f9ff;
   outline-offset: 2px;
 }
 
@@ -106,8 +118,8 @@
   .service,
   .service::after {
     transition:
-      opacity 160ms var(--ease-out),
-      filter 160ms var(--ease-out),
-      transform 160ms var(--ease-out);
+      opacity var(--dur-2) var(--ease-out),
+      filter var(--dur-2) var(--ease-out),
+      transform var(--dur-2) var(--ease-out);
   }
 }

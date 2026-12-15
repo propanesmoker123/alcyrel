@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Войти в Alcyrel</title>
+  <link rel="stylesheet" href="pair.css">
+</head>
+<body class="pair">
+  <main class="panel">
+    <header class="hero">
+      <div class="wave" aria-hidden="true">
+        <img class="mark" src="icon-128.png" width="56" height="56" alt="">
+      </div>
+      <h1>Войти в Alcyrel</h1>
+      <p class="sub" id="subtitle" role="status">Проверяем вход в Chrome…</p>
+    </header>
+
+    <div class="list" id="list" role="group" aria-label="Площадки"></div>
+    <p class="feedback" id="feedback" role="status" hidden></p>
+
+    <aside class="privacy" aria-label="Передача данных">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M12 22c5-2.5 8-5.7 8-10V5l-8-3-8 3v7c0 4.3 3 7.5 8 10Z"/>
+        <path d="m8.8 11.8 2.2 2.3 4.4-4.6"/>
+      </svg>
+      <div>
+        <h2>Chrome Native Messaging</h2>
+        <p>Расширение читает cookie этих сайтов и передаёт сеансы выбранных площадок в Alcyrel на этом компьютере. Для YouTube возможна фоновая синхронизация.</p>
+      </div>
+    </aside>
+
+    <div class="actions">
+      <button type="button" id="cancelBtn" class="ghostBtn">Отмена</button>
+      <button type="button" id="confirmBtn" class="primaryBtn" disabled>Подключить выбранные</button>
+    </div>
+  </main>
+  <script src="pair.js"></script>
+</body>
+</html>

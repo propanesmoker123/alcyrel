@@ -123,9 +123,14 @@ export function trackMenuItems(track: Track, ctx: TrackMenuContext = {}): MenuIt
       { separator: true },
     )
   } else if (queuePos !== player.queue?.pos) {
+    // A row menu can outlive a track change, removal or shuffle. Never act on the new occupant.
+    const stillEditable = () => {
+      const live = usePlayer.getState().queue
+      return live && live.order === player.queue?.order && live.pos !== queuePos
+    }
     items.push(
-      { label: 'Играть следующим', icon: <ListPlus {...ic} />, disabled: !track.playable, onSelect: () => player.playNextFromQueue(queuePos) },
-      { label: 'Убрать из очереди', icon: <ListX {...ic} />, onSelect: () => player.removeFromQueue(queuePos) },
+      { label: 'Играть следующим', icon: <ListPlus {...ic} />, disabled: !track.playable, onSelect: () => { if (stillEditable()) player.playNextFromQueue(queuePos) } },
+      { label: 'Убрать из очереди', icon: <ListX {...ic} />, onSelect: () => { if (stillEditable()) player.removeFromQueue(queuePos) } },
       { separator: true },
     )
   }
@@ -199,11 +204,23 @@ const albumItem = (track: Track): MenuItem => ({ label: 'Добавить в а�
 
 const withExtra = (items: MenuItem[], extra?: MenuItem[]) => (extra?.length ? [...items, { separator: true } as MenuItem, ...extra] : items)
 
+function isAllowedYouTubeUrl(raw: string): boolean {
+  try {
+    const u = new URL(raw)
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false
+    const host = u.hostname.toLowerCase()
+    return host === 'youtube.com' || host.endsWith('.youtube.com') || host === 'youtu.be'
+  } catch {
+    return false
+  }
+}
+
 function openExternalUrl(url: string) {
+  if (!isAllowedYouTubeUrl(url)) return
   if (isTauri()) {
     void import('@tauri-apps/plugin-opener')
       .then((m) => m.openUrl(url))
-      .catch(() => window.open(url, '_blank', 'noopener,noreferrer'))
+      .catch(() => {})
     return
   }
   window.open(url, '_blank', 'noopener,noreferrer')

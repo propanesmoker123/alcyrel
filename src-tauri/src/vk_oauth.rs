@@ -853,7 +853,8 @@ pub async fn session_browser_login(app: AppHandle) -> Result<SessionStatus, Stri
             config.save(&grant)?;
             if st.epoch() == start_epoch && st.browser.take_if_current(&state) {
                 if st.commit_browser_if_epoch(start_epoch, grant, profile.clone()) {
-                    let _ = app.emit(
+                    let _ = app.emit_to(
+                        "main",
                         "session:ready",
                         json!({
                             "userId": profile.id,
@@ -880,7 +881,7 @@ pub async fn session_browser_login(app: AppHandle) -> Result<SessionStatus, Stri
     };
     let _ = st.browser.take_if_current(&state);
     let result = if st.finish_browser_login_aborted(start_epoch) {
-        let _ = app.emit("session:logged-out", ());
+        let _ = app.emit_to("main", "session:logged-out", ());
         result.map(|_| st.status())
     } else {
         result
@@ -944,7 +945,8 @@ pub(crate) fn restore(app: &AppHandle) -> bool {
         match result {
             Ok((grant, profile)) => {
                 if st.commit_browser_if_epoch(epoch, grant, profile.clone()) {
-                    let _ = app.emit(
+                    let _ = app.emit_to(
+                        "main",
                         "session:ready",
                         json!({
                             "userId": profile.id,
@@ -959,7 +961,7 @@ pub(crate) fn restore(app: &AppHandle) -> bool {
                     clear_credential();
                 }
                 if st.finish_browser_restore_failed(epoch) {
-                    let _ = app.emit("session:logged-out", ());
+                    let _ = app.emit_to("main", "session:logged-out", ());
                 }
             }
         }
@@ -989,7 +991,7 @@ pub(crate) async fn refresh_active(app: &AppHandle, start_epoch: u64) -> Result<
         clear_credential();
         let _interaction = st.interaction_lock().await;
         if st.set_signed_out_if_epoch(start_epoch) {
-            let _ = app.emit("session:logged-out", ());
+            let _ = app.emit_to("main", "session:logged-out", ());
         }
         return Err("Rejected(\"no refresh token\")".into());
     };
@@ -1012,7 +1014,7 @@ pub(crate) async fn refresh_active(app: &AppHandle, start_epoch: u64) -> Result<
             clear_credential();
             let _interaction = st.interaction_lock().await;
             if st.set_signed_out_if_epoch(start_epoch) {
-                let _ = app.emit("session:logged-out", ());
+                let _ = app.emit_to("main", "session:logged-out", ());
             }
             Err("Rejected(\"vk browser session expired\")".into())
         }

@@ -153,13 +153,6 @@ export async function getPlaylistWithTracks(p: Pick<Playlist, 'id' | 'urn'>): Pr
   return { playlist: normalizeScPlaylist(raw), tracks }
 }
 
-/** «Лента»: uploads and reposts of the people followed. */
-export async function getStream(cursor?: string): Promise<{ tracks: Track[]; playlists: Playlist[]; next?: string }> {
-  const raw = browserAccount ? await publicFeed(cursor) : await get<RawScCollection<RawScStreamItem>>(cursor ?? '/stream?limit=40')
-  const { tracks, playlists } = streamItems(raw.collection ?? [])
-  return { tracks: tracks.map((t) => ({ ...t, liked: likedIds.has(t.id) })), playlists, next: nextPath(raw.next_href) }
-}
-
 export async function getLikes(userId: number, cursor?: string): Promise<ScPage<Track>> {
   const version = likesVersion
   const isMe = meId !== 0 && userId === meId

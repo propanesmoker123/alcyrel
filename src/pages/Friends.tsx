@@ -5,6 +5,7 @@ import { useChrome } from '../app/chrome'
 import { useFriends } from '../app/friends'
 import { useRouter } from '../app/router'
 import { Carousel, EmptyState, PlaylistCard, Section, TrackListSkeleton } from '../components/cards'
+import { Button } from '../components/controls'
 import { PageHeader } from '../components/PageHeader'
 import { TrackList } from '../components/TrackList'
 import { formatLongDuration, pluralRu } from '../lib/format'
@@ -24,8 +25,8 @@ export function Friends() {
   return (
     <>
       <PageHeader title="Друзья" subtitle={q.data ? `${open.length} ${pluralRu(open.length, 'друг делится', 'друга делятся', 'друзей делятся')} музыкой` : undefined} />
-      {q.isLoading && <div className={s.hint}>Загружаем друзей…</div>}
-      {q.isError && <EmptyState icon={<Users size={26} />} title="Друзья не загрузились" text={describeError(q.error)} />}
+      {q.isLoading && <div className={s.hint} role="status">Загружаем друзей…</div>}
+      {q.isError && <EmptyState icon={<Users size={26} />} title="Друзья не загрузились" text={describeError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />}
       {q.data && friends.length === 0 && <EmptyState icon={<Users size={26} />} title="Друзей пока нет" />}
       {friends.length > 0 && (
         <div className={s.people}>

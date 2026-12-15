@@ -10,7 +10,7 @@ vi.mock('./tauri', () => ({
   invoke: (cmd: string, args?: unknown) => tauriMock.invoke(cmd, args),
 }))
 
-const { artworkAccent, artworkPalette, paletteFromSeed, parseCssRgb, pickAccent, pickPalette, rgbToHsl, toCss } = await import('./color')
+const { artworkAccent, artworkPalette, paletteFromSeed, parseCssRgb, pickAccent, pickPalette, rgbToHsl, hslToRgb, relativeLuminance, toCss } = await import('./color')
 
 function pixels(colors: [number, number, number][], each = 16): Uint8ClampedArray {
   const out = new Uint8ClampedArray(colors.length * each * 4)
@@ -106,6 +106,41 @@ describe('pickPalette', () => {
   })
 })
 
+describe('cover tones on Alcyrel dark surfaces', () => {
+  test('the whole hue wheel stays readable over dark ink, without fluorescent mesh stops', () => {
+    const ink = relativeLuminance({ r: 16, g: 16, b: 24 })
+    for (let angle = 0; angle < 360; angle += 5) {
+      for (const light of [0.13, 0.5, 0.89]) {
+        const { r, g, b } = hslToRgb(angle / 360, 1, light)
+        const sample = pixels([[r, g, b]])
+        const accent = pickAccent(sample)!
+        const mesh = pickPalette(sample)!
+        expect((relativeLuminance(accent) + 0.05) / (ink + 0.05)).toBeGreaterThan(5.5)
+        expect(relativeLuminance(accent)).toBeLessThanOrEqual(0.44)
+        expect(mesh.map(relativeLuminance).every(v => v <= 0.19)).toBe(true)
+        expect(relativeLuminance(mesh[3])).toBeLessThanOrEqual(0.018)
+        const delta = Math.abs(rgbToHsl(mesh[0]).h - angle / 360)
+        expect(Math.min(delta, 1 - delta)).toBeLessThan(0.01)
+        const third = rgbToHsl(mesh[2]).h
+        for (const stop of mesh.slice(0, 2)) {
+          const separation = Math.abs(rgbToHsl(stop).h - third)
+          expect(Math.min(separation, 1 - separation)).toBeGreaterThan(0.065)
+        }
+      }
+    }
+  })
+
+  test('gold and cream retain the artwork hue without a yellow-green secondary', () => {
+    for (const sample of [pixels([[255, 235, 0]]), pixels([[253, 209, 163]]), pixels([[255, 136, 15]])]) {
+      const [primary, secondary] = pickPalette(sample)!
+      expect(primary.r).toBeGreaterThan(primary.b)
+      expect(secondary.r).toBeGreaterThan(secondary.g)
+      expect(rgbToHsl(primary).s).toBeLessThan(0.49)
+      expect(pickPalette(sample)).toEqual(pickPalette(sample))
+    }
+  })
+})
+
 describe('toCss', () => {
   test('formats rgb', () => {
     expect(toCss({ r: 1, g: 2, b: 3 })).toBe('rgb(1 2 3)')
@@ -163,7 +198,9 @@ describe('artworkAccent', () => {
     // 1. Primary Tauri path: proxy_fetch succeeds for sun9-69.vkuserphoto.ru -> extracts vivid cyan!
     const vkUrl = 'https://sun9-69.vkuserphoto.ru/impg/cyan.jpg?size=300x300'
     tauriMock.invoke.mockResolvedValueOnce(new Uint8Array([0xff, 0xd8, 0xff]).buffer)
-    const cyan = await artworkAccent(vkUrl)
+    const [cyan, mesh] = await Promise.all([artworkAccent(vkUrl), artworkPalette(vkUrl)])
+    expect(mesh).toHaveLength(4)
+    expect(tauriMock.invoke).toHaveBeenCalledTimes(1)
     expect(tauriMock.invoke).toHaveBeenCalledWith('proxy_fetch', { url: vkUrl })
     expect(cyan).not.toBeNull()
     expect(cyan!.g).toBeGreaterThan(150)

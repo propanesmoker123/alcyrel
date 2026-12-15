@@ -1,85 +1,93 @@
-:root {
-  color-scheme: dark;
+/* Typography, marks, actions and the privacy panel live in pair.css. */
+.popup {
+  width: 356px;
+  background: var(--surface);
 }
-* {
-  box-sizing: border-box;
+
+.popup .panel {
+  padding: 19px 18px 16px;
+  gap: 16px;
 }
-body {
-  margin: 0;
-  width: 316px;
-  padding: 14px;
-  background: #131317;
-  color: #f5f5f7;
-  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-}
+
 .head {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 12px;
+  gap: 12px;
 }
-.head img {
-  border-radius: 7px;
+
+.head::after {
+  max-width: 90px;
+  height: 30px;
+  mask-image: linear-gradient(90deg, black 68%, transparent), var(--wave);
+  mask-composite: intersect;
+  opacity: .8;
 }
+
 .head h1 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 600;
+  font-size: 20px;
+  line-height: 25px;
+  letter-spacing: -.025em;
 }
-.head p {
-  margin: 1px 0 0;
-  font-size: 11.5px;
-  color: #9898a2;
+
+.status {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 17px;
+  color: var(--muted);
 }
-.list {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-bottom: 12px;
+
+.status.offline { color: var(--apricot); }
+
+.popup .list {
+  border-radius: 16px;
+  background: #ffffff07;
+  box-shadow: inset 0 0 0 1px var(--line);
 }
+
 .row {
+  position: relative;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: #1c1c22;
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  gap: 11px;
+  padding: 9px 12px;
+  min-height: 55px;
 }
-.name {
-  font-weight: 600;
+
+.row + .row::before {
+  content: '';
+  position: absolute;
+  inset: 0 13px auto 58px;
+  height: 1px;
+  background: #ffffff12;
 }
-.badge {
-  font-size: 11.5px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.08);
-  color: #a1a1aa;
-  text-decoration: none;
+
+.popup .svcIcon { width: 35px; border-radius: 10px; }
+.popup .label { font-size: 14px; line-height: 18px; }
+.popup .hint { font-size: 12px; line-height: 16px; }
+.popup .privacy {
+  padding: 0 3px;
+  gap: 9px;
+  font-size: 12px;
+  line-height: 16px;
+  box-shadow: none;
+  background: none;
 }
-.badge.ok {
-  background: rgba(48, 209, 88, 0.16);
-  color: #4ade80;
+
+.popup .privacy p + p { margin-top: 5px; }
+.popup .actions { gap: 7px; }
+.popup button { min-height: 41px; }
+.popup .ghostBtn {
+  background: none;
+  box-shadow: none;
+  color: var(--muted);
+  font-size: 13px;
+  min-height: 34px;
 }
-.note {
-  margin: 0 0 12px;
-  font-size: 11.5px;
-  color: #a1a1aa;
-}
-.actions {
-  display: flex;
-}
-.btn {
-  flex: 1;
-  text-align: center;
-  padding: 8px 12px;
-  border-radius: 9px;
-  font-weight: 600;
-  text-decoration: none;
-  background: #f5f5f7;
-  color: #111114;
-}
-.btn:hover {
-  opacity: 0.92;
+
+.popup .ghostBtn:hover { color: var(--label); background-color: #ffffff0f; }
+
+.popup .actions:has(:disabled) .ghostBtn {
+  min-height: 40px;
+  color: var(--label);
+  box-shadow: inset 0 0 0 1px #ffffff24;
 }

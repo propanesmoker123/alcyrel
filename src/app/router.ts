@@ -12,6 +12,9 @@ export type Route =
   | { name: 'friend'; id: number; title?: string }
   | { name: 'artist'; id?: string; artist: string }
   | { name: 'recent' }
+  | { name: 'all-search'; q?: string }
+  | { name: 'stats' }
+  | { name: 'saved-queues'; id?: string }
   /** Everything behind a strip: a VK catalog section (`id`) or a block's own list (`block`); `cards` — playlists rather than tracks. */
   | { name: 'section'; title: string; id?: string; block?: string; cards?: boolean }
   | { name: 'settings' }
@@ -42,13 +45,17 @@ export function routeService(r: Route): ServiceId | null {
   if (r.name === 'spotify' || r.name.startsWith('spotify-')) return 'spotify'
   if (r.name.startsWith('sc-')) return 'sc'
   if (r.name.startsWith('yt-')) return 'youtube'
-  if (r.name === 'recent' || r.name === 'settings' || r.name === 'albums' || r.name === 'album') return null
+  if (r.name === 'settings' || isMine(r)) return null
   return 'vk'
 }
 
-/** Where a page sits on the rail: «Моё» (albums, recent), a service, or nowhere (settings). */
+function isMine(r: Route) {
+  return ['albums', 'album', 'recent', 'all-search', 'saved-queues', 'stats'].includes(r.name)
+}
+
+/** Where a page sits on the rail: «Моё», a service, or nowhere (settings). */
 export function routeSection(r: Route): 'mine' | ServiceId | null {
-  if (r.name === 'albums' || r.name === 'album' || r.name === 'recent') return 'mine'
+  if (isMine(r)) return 'mine'
   return routeService(r)
 }
 

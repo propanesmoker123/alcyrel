@@ -23,6 +23,8 @@ export function readProjectVersions(root) {
     tauriConf: String(conf.version ?? ''),
     cargoToml: cargoMatch[1],
     productName: String(conf.productName ?? ''),
+    mainBinaryName: String(conf.mainBinaryName ?? ''),
+    identifier: String(conf.identifier ?? ''),
     updaterEndpoint: String(conf.plugins?.updater?.endpoints?.[0] ?? ''),
   }
 }
@@ -36,6 +38,13 @@ export function assertVersionsMatch(versions, expectedTag = '') {
     throw new Error(
       `Version mismatch: package.json=${packageJson}, tauri.conf.json=${tauriConf}, Cargo.toml=${cargoToml}`,
     )
+  }
+  if (versions.productName !== 'Alcyrel' || versions.mainBinaryName !== 'Alcyrel') {
+    throw new Error('Expected the Alcyrel product and executable names')
+  }
+  if (versions.identifier !== 'com.nocturne.player') throw new Error('Unexpected application identifier: profile migration required')
+  if (repoFromEndpoint(versions.updaterEndpoint) !== 'propanesmoker123/alcyrel') {
+    throw new Error('Unexpected Alcyrel updater channel')
   }
   if (expectedTag) {
     const cleanTag = expectedTag.replace(/^refs\/tags\//, '').replace(/^v/, '')

@@ -1,16 +1,18 @@
-import '@fontsource-variable/onest'
-import { Check, ExternalLink, Link2, Puzzle, X } from 'lucide-react'
+import { ArrowUpRight, Check, CircleAlert, Puzzle, ShieldCheck, X } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { useEffect } from 'react'
+import { useModalFocus } from '../components/useModalFocus'
 import { useSession } from '../app/session'
 import { IconButton, Spinner } from '../components/controls'
 import { ServiceLogo } from '../components/ServiceLogo'
+import { SignInArtwork } from '../components/ServiceSignIn'
+import signIn from '../components/ServiceSignIn.module.css'
 import { useScSession } from '../sc/session'
 import { useSpotifySession } from '../spotify/session'
 import type { ServiceId } from '../vk/models'
 import { useYtSession } from '../youtube/session'
+import { ChromeMark } from './ChromeLoginButton'
 import s from './ExtensionOnboardingModal.module.css'
-import { useExtensionBridge } from './store'
+import { bridgeWaitingText, useExtensionBridge } from './store'
 
 const PLATFORM_LIST: { id: ServiceId; name: string }[] = [
   { id: 'youtube', name: 'YouTube' },
@@ -27,6 +29,13 @@ export function ExtensionOnboardingModal() {
   const error = useExtensionBridge((x) => x.error)
   const dontShowAgain = useExtensionBridge((x) => x.dontShowAgain)
   const extensionConnected = useExtensionBridge((x) => x.extensionConnected)
+  const extensionOnline = useExtensionBridge((x) => x.extensionOnline)
+  const extensionInstalled = useExtensionBridge((x) => x.extensionInstalled)
+  const extensionDisabled = useExtensionBridge((x) => x.extensionDisabled)
+  const extensionOutdated = useExtensionBridge((x) => x.extensionOutdated)
+  const waitingText = useExtensionBridge(bridgeWaitingText)
+  const extensionReady =
+    extensionConnected || extensionOnline || (extensionInstalled && !extensionDisabled && !extensionOutdated)
   const {
     closeModal,
     setDontShowAgain,
@@ -48,17 +57,7 @@ export function ExtensionOnboardingModal() {
   const spSignedIn = useSpotifySession((x) => x.phase === 'signed-in' && !spRegionBlocked)
   const reduced = useReducedMotion()
 
-  useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation()
-        closeModal()
-      }
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, closeModal])
+  const { layerRef, dialogRef } = useModalFocus(open, closeModal)
 
   const liveAccount = (id: ServiceId): { connected: boolean; name?: string; avatar?: string | null } => {
     if (id === 'youtube') return { connected: ytSignedIn, name: ytUser?.name, avatar: ytUser?.avatar }
@@ -67,165 +66,152 @@ export function ExtensionOnboardingModal() {
     return { connected: scSignedIn, name: scUser?.name || undefined, avatar: scUser?.avatar }
   }
 
+  const installButton = (
+    <button type="button" className={extensionReady ? s.secondaryBtn : s.primaryBtn} onClick={() => void openWebStore()}>
+      <Puzzle size={16} aria-hidden="true" />
+      Установить расширение
+    </button>
+  )
+  const loginButton = pairing ? (
+    <button type="button" className={s.secondaryBtn} onClick={() => void cancelPairing()}>
+      <Spinner size={15} />
+      Отменить
+    </button>
+  ) : (
+    <button type="button" className={extensionReady ? s.primaryBtn : s.secondaryBtn} onClick={() => void startPairing()}>
+      <ChromeMark />
+      Войти через Chrome
+    </button>
+  )
+
   return (
     <AnimatePresence>
       {open && (
         <motion.div
           key="alcyrel-bridge-modal"
+          ref={layerRef}
           className={s.backdrop}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.18 }}
+          transition={reduced ? { duration: 0.01 } : { duration: 0.18 }}
           onMouseDown={(e) => {
             if (e.target === e.currentTarget) closeModal()
           }}
         >
           <motion.div
+            ref={dialogRef}
+            tabIndex={-1}
             role="dialog"
             aria-modal="true"
             aria-labelledby="alcyrel-bridge-title"
-            className={s.dialog}
-            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 20, scale: 0.96 }}
+            aria-describedby="alcyrel-bridge-subtitle alcyrel-bridge-privacy"
+            className={`${signIn.surface} ${s.dialog}`}
+            initial={reduced ? { opacity: 0 } : { opacity: 0, y: 10, scale: 0.985 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.97 }}
+            exit={reduced ? { opacity: 0 } : { opacity: 0, y: 6, scale: 0.99 }}
             transition={reduced ? { duration: 0.01 } : { duration: 0.28, ease: [0.22, 1, 0.36, 1] }}
           >
-            <div className={s.glow} aria-hidden="true" />
-            <div className={s.closeWrap}>
-              <IconButton size={30} label="Закрыть" onClick={() => closeModal()}>
-                <X size={17} />
-              </IconButton>
-            </div>
+            <IconButton className={s.close} size={32} label="Закрыть" onClick={() => closeModal()}>
+              <X size={17} aria-hidden="true" />
+            </IconButton>
 
-            <div className={s.hero}>
-              <div className={s.emblem} aria-hidden="true">
-                <Puzzle size={26} strokeWidth={2.1} />
-              </div>
-              <h2 id="alcyrel-bridge-title" className={s.title}>
-                Alcyrel Мост
-              </h2>
-              <p className={s.subtitle}>
-                Установите расширение для быстрого входа в YouTube и другие площадки
+            <header className={s.hero}>
+              <SignInArtwork />
+              <h2 id="alcyrel-bridge-title" className={s.title}>Alcyrel Мост</h2>
+              <p id="alcyrel-bridge-subtitle" className={s.subtitle}>
+                {extensionReady
+                  ? 'Выберите площадки для входа через Chrome'
+                  : 'Установите расширение для входа через Chrome'}
               </p>
-            </div>
+            </header>
 
-            <div className={s.platformsGrid}>
-              {PLATFORM_LIST.map((p) => {
-                const checked = selected[p.id]
-                const acc = liveAccount(p.id)
-                const outcome = outcomes[p.id]
-                let subText: string | null = null
-                let subTone: 'ok' | 'err' | undefined
-                if (acc.connected) {
-                  subText = acc.name || 'Подключено'
-                  subTone = 'ok'
-                } else if (outcome?.status === 'not-signed-in') {
-                  subText = 'Нет входа'
-                } else if (outcome?.status === 'error') {
-                  subText = outcome.error || 'Ошибка'
-                  subTone = 'err'
-                }
-
+            <div className={s.platformsGrid} role="group" aria-label="Площадки">
+              {PLATFORM_LIST.map(({ id, name }) => {
+                const acc = liveAccount(id)
+                const outcome = outcomes[id]
+                const inputId = `alcyrel-bridge-${id}`
+                const showSite = !acc.connected && outcome?.status === 'not-signed-in'
+                const statusId = acc.connected || showSite || outcome?.status === 'error' ? `${inputId}-status` : undefined
                 return (
-                  <label
-                    key={p.id}
-                    className={s.platformCard}
-                    data-checked={checked || undefined}
-                    data-connected={acc.connected || undefined}
-                  >
-                    <input
-                      type="checkbox"
-                      className={s.checkbox}
-                      checked={checked}
-                      onChange={() => togglePlatform(p.id)}
-                    />
-                    {acc.connected && acc.avatar ? (
-                      <img className={s.avatar} src={acc.avatar} alt="" referrerPolicy="no-referrer" />
-                    ) : (
-                      <ServiceLogo id={p.id} size={26} tone="dark" />
-                    )}
-                    <span className={s.platformMeta}>
-                      <span className={s.platformName}>{p.name}</span>
-                      {subText && (
-                        <span className={s.platformSub} data-tone={subTone}>
-                          {subText}
-                        </span>
+                  <div key={id} className={s.platformCard} title={acc.connected ? acc.name : undefined}>
+                    <span className={s.logo} aria-hidden="true">
+                      {id === 'spotify' ? (
+                        <ServiceLogo id={id} size={30} shape="circle" />
+                      ) : (
+                        <ServiceLogo id={id} size={38} tone="dark" />
+                      )}
+                      {acc.connected && acc.avatar && (
+                        <img className={s.avatar} src={acc.avatar} alt="" referrerPolicy="no-referrer" />
                       )}
                     </span>
-                    {acc.connected && !checked ? (
-                      <span className={s.connectedDot} title="Подключено" aria-label="Подключено">
-                        <Check size={12} strokeWidth={2.6} />
-                      </span>
-                    ) : !acc.connected && outcome?.status === 'not-signed-in' ? (
-                      <button
-                        type="button"
-                        className={s.siteBtn}
-                        onClick={(e) => {
-                          e.preventDefault()
-                          e.stopPropagation()
-                          void openPlatformSite(p.id)
-                        }}
-                      >
-                        <ExternalLink size={12} />
-                      </button>
-                    ) : null}
-                  </label>
+                    <div className={s.platformMeta}>
+                      <label className={s.platformName} htmlFor={inputId}>{name}</label>
+                      {acc.connected ? (
+                        <span id={statusId} className={s.connected}>
+                          <Check size={13} strokeWidth={2.5} aria-hidden="true" />
+                          <span className="sr-only">Подключено. </span>
+                          <span className="truncate">{acc.name || 'Уже в Alcyrel'}</span>
+                        </span>
+                      ) : showSite ? (
+                        <div className={s.missing}>
+                          <span id={statusId}>Нет входа</span>
+                          <button
+                            type="button"
+                            className={s.siteBtn}
+                            aria-label={`Открыть сайт ${name}`}
+                            title={`Открыть сайт ${name}`}
+                            onClick={() => void openPlatformSite(id)}
+                          >
+                            <ArrowUpRight size={15} aria-hidden="true" />
+                          </button>
+                        </div>
+                      ) : outcome?.status === 'error' ? (
+                        <span id={statusId} className={s.issue}>{outcome.error || 'Ошибка входа'}</span>
+                      ) : null}
+                    </div>
+                    <input
+                      id={inputId}
+                      type="checkbox"
+                      className={s.checkbox}
+                      checked={selected[id]}
+                      aria-describedby={statusId}
+                      onChange={() => togglePlatform(id)}
+                    />
+                  </div>
                 )
               })}
             </div>
 
             {error && (
               <p role="alert" className={s.error}>
+                <CircleAlert size={16} aria-hidden="true" />
                 {error}
               </p>
             )}
+            {pairing && !error && <p role="status" className={s.pairingHint}>{waitingText}</p>}
+
+            <div className={s.privacy}>
+              <ShieldCheck size={20} strokeWidth={1.7} aria-hidden="true" />
+              <div id="alcyrel-bridge-privacy">
+                <h3>Chrome Native Messaging</h3>
+                <p>
+                  Расширение читает cookie этих сайтов и передаёт сеансы выбранных площадок в Alcyrel на этом
+                  компьютере. Для YouTube возможна фоновая синхронизация.
+                </p>
+              </div>
+            </div>
 
             <div className={s.actions}>
-              {!extensionConnected ? (
-                <>
-                  <button type="button" className={s.primaryBtn} onClick={() => void openWebStore()}>
-                    <Puzzle size={16} strokeWidth={2.1} />
-                    <span>Установить расширение</span>
-                  </button>
-                  {pairing ? (
-                    <button type="button" className={s.secondaryBtn} onClick={() => void cancelPairing()}>
-                      <Spinner size={14} />
-                      <span>Отменить</span>
-                    </button>
-                  ) : (
-                    <button type="button" className={s.secondaryBtn} onClick={() => void startPairing()}>
-                      <Link2 size={15} strokeWidth={2.1} />
-                      <span>Уже установлено · Войти</span>
-                    </button>
-                  )}
-                </>
-              ) : (
-                <>
-                  {pairing ? (
-                    <button type="button" className={s.secondaryBtn} onClick={() => void cancelPairing()}>
-                      <Spinner size={14} />
-                      <span>Отменить</span>
-                    </button>
-                  ) : (
-                    <button type="button" className={s.primaryBtn} onClick={() => void startPairing()}>
-                      <Link2 size={16} strokeWidth={2.1} />
-                      <span>Подключить выбранные</span>
-                    </button>
-                  )}
-                  <button type="button" className={s.secondaryBtn} onClick={() => void openWebStore()}>
-                    <Puzzle size={15} strokeWidth={2.1} />
-                    <span>Установить расширение</span>
-                  </button>
-                </>
-              )}
+              {extensionReady ? loginButton : installButton}
+              {extensionReady ? installButton : loginButton}
             </div>
 
             <footer className={s.footer}>
               <label className={s.dontShowLabel}>
                 <input
                   type="checkbox"
-                  className={s.dontShowCheck}
+                  className={s.checkbox}
                   checked={dontShowAgain}
                   onChange={(e) => setDontShowAgain(e.target.checked)}
                 />

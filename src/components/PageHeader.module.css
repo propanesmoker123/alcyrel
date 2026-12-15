@@ -1,24 +1,33 @@
 /* ── Page header (iOS large title) ─────────────────────────── */
 .header {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
   gap: 16px;
   padding: 10px 0 18px;
 }
 .largeTitle {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
   font: var(--t-large);
+  overflow-wrap: anywhere;
   letter-spacing: var(--track-large);
   margin: 0;
 }
 .subtitle {
-  font: var(--t-callout);
+  overflow-wrap: anywhere;
+  font: var(--t-artist);
   color: var(--label-2);
-  margin: 4px 0 0;
+  margin: 5px 0 0;
 }
 .headerActions {
   display: flex;
   gap: 10px;
-  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  max-width: 100%;
 }
 

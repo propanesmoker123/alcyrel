@@ -29,6 +29,7 @@ async fn window(app: &AppHandle) -> Result<WebviewWindow, ScError> {
         .visible(false)
         .data_directory(login::profile_dir(app).map_err(|_| network())?)
         .on_navigation(is_site)
+        .on_download(|_, _| false)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build()
         .map_err(|_| network())?;

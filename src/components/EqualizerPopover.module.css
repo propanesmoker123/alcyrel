@@ -18,7 +18,7 @@
 .popover {
   position: fixed;
   z-index: 80;
-  width: min(520px, calc(100vw - 28px));
+  width: min(650px, calc(100vw - 28px));
   max-height: calc(100vh - 64px);
   overflow-y: auto;
   overflow-x: hidden;
@@ -671,3 +671,84 @@
     transition-duration: 0ms;
   }
 }
+
+/* One fixed-width control surface. Preset sketches show the saved band settings, not audio data. */
+.popover {
+  gap: 14px;
+  padding: 19px 21px 18px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  background: radial-gradient(ellipse at 12% -9%, color-mix(in oklab, var(--accent-text) 11%, transparent), transparent 49%),
+    linear-gradient(136deg, #20212afa, #12131afa);
+}
+.popover > *:not(.ambientGlow) { flex-shrink: 0; }
+.popover[data-disabled] :is(.presetsRow,.macrosGrid,.stage,.footer) { opacity: .75; }
+.title { font: 650 21px/26px var(--font-display); letter-spacing: -.65px; }
+.statusPill { height: 24px; font: 500 12px/16px var(--font); color: #d5d8e6; }
+.presetsRow { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.presetPill {
+  min-width: 0;
+  height: 39px;
+  gap: 7px;
+  justify-content: flex-start;
+  padding-inline: 8px;
+  border-radius: 11px;
+  color: #d5d6e1;
+  font: 525 12.5px/16px var(--font);
+}
+.presetMark { width: 29px; min-width: 14px; flex: 0 1 29px; color: #adafc4; }
+.presetPill[data-active] .presetMark { color: var(--accent-text); }
+.presetActiveBg { background: var(--accent-soft); box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-text) 52%, transparent); }
+.popover button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.macrosGrid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; }
+.macroCard {
+  border-radius: 14px;
+  padding: 12px 13px 7px;
+  gap: 3px;
+  background: #ffffff07;
+}
+.macroTop { align-items: flex-start; flex-direction: column; gap: 6px; }
+.macroVal { font: 580 18px/22px var(--font-display); color: #f3f3fc; }
+.macroLabel { color: #cecfdf; font: 480 12px/17px var(--font); }
+.macroLabelWrap { gap: 5px; }
+.macroIcon { color: #b2b4ca; }
+.macroCard [role='slider'], .preampSlider [role='slider'] { width: calc(100% - 12px); margin-inline: 6px; }
+.responseHead { margin: 2px 3px -7px; display: flex; align-items: center; gap: 12px; font: 480 12px/18px var(--font); color: #b4b6c7; }
+.responseHead > :first-child { color: #f1f2fb; font-weight: 580; }
+.headroom { margin-left: auto; color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.headroom[data-risk] { color: #ffba72; }
+.stage { height: 206px; background: linear-gradient(#080910d9, #0e0f16ea); }
+.stageScale { color: #a7aabe; font-size: 10px; }
+.bandFreq { font-size: 11px; color: #bfc2d5; }
+.bandCol[data-modified] .bandValue { opacity: 1; color: var(--accent-text); transform: none; background: none; box-shadow: none; font-size: 11px; }
+.bandCol[aria-disabled] { opacity: .45; cursor: not-allowed; }
+.bandCol[aria-disabled] .bandThumb { display: none; }
+.stage .bandCol:is(:hover, :focus-visible, [data-dragging]) .bandValue { color: white; font-size: 11px; }
+.bandRail { width: 4px; }
+.preampLabel, .preampVal, .autoGainBtn { font: 500 13px/17px var(--font); }
+.autoGainBtn { height: 34px; border-radius: 11px; }
+.footer { gap: 17px; }
+@media (max-height: 735px) {
+  .popover { gap: 10px; padding: 14px 17px; }
+  .presetPill { height: 34px; }
+  .stage { height: 164px; }
+  .macroCard { padding-block: 9px 5px; gap: 1px; }
+  .macroTop { gap: 3px; }
+  .responseHead { margin-top: 0; margin-bottom: -4px; }
+}
+@media (max-width: 650px) {
+  .macroIcon, .presetMark { display: none; }
+  .presetPill { justify-content: center; padding-inline: 6px; font-size: 11.5px; }
+  .macroCard { padding-inline: 9px; }
+}
+@media (max-width: 530px) {
+  .macrosGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .presetsRow { grid-template-columns: repeat(2,minmax(0,1fr)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .popover *, .popover *::before { animation: none !important; transition: none !important; }
+}
+:global(html[data-low-power]) .popover * { animation: none; transition: none; }
+
+.offScale { color: #c7c9d9; }
+@media (max-width: 590px) { .offScale { display: none; } }

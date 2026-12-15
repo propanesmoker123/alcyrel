@@ -40,7 +40,7 @@ export interface RelayStore {
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 
-export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof WebSocket; keys: EventKeys; onRecord(r: StoredRecord): void }): RelayStore {
+export function openRelayStore(o: { relays: string[]; lazy?: boolean; WebSocketImpl?: typeof WebSocket; keys: EventKeys; onRecord(r: StoredRecord): void }): RelayStore {
   const WebSocketImpl = o.WebSocketImpl ?? globalThis.WebSocket
   const prefix = `s${randomHex(4)}`
   const sockets = new Set<WebSocket>()
@@ -50,6 +50,17 @@ export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof Web
   let tags: string[] = []
   let chunks = 0
   let closed = false
+  let running = false
+
+  const disconnect = () => {
+    running = false
+    for (const t of timers) clearTimeout(t)
+    timers.clear()
+    for (const ws of sockets) {
+      try { ws.close() } catch {}
+    }
+    sockets.clear()
+  }
 
   const remember = (id: string) => {
     seen.add(id)
@@ -78,16 +89,17 @@ export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof Web
   }
 
   const connect = (url: string, attempt = 0) => {
-    if (closed) return
+    if (closed || !running) return
+    const retry = () => schedule(() => connect(url, attempt + 1), Math.min(300_000, 2000 * 2 ** attempt))
     let ws: WebSocket
     try {
       ws = new WebSocketImpl(url)
     } catch {
-      return void schedule(() => connect(url, attempt + 1), Math.min(30_000, 2000 * 2 ** attempt))
+      return retry()
     }
     sockets.add(ws)
     ws.addEventListener('open', () => {
-      if (closed) {
+      if (closed || !sockets.has(ws)) {
         try { ws.close() } catch {}
         sockets.delete(ws)
         return
@@ -98,8 +110,7 @@ export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof Web
     })
     ws.addEventListener('message', (e) => onFrame(String((e as MessageEvent).data)))
     ws.addEventListener('close', () => {
-      sockets.delete(ws)
-      if (!closed) schedule(() => connect(url, attempt + 1), Math.min(30_000, 2000 * 2 ** attempt))
+      if (sockets.delete(ws) && running) retry()
     })
     ws.addEventListener('error', () => {})
   }
@@ -113,7 +124,11 @@ export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof Web
       return
     }
     if (!Array.isArray(frame)) return
-    if (frame[0] === 'OK' && frame[2] === true) return void pending.delete(String(frame[1]))
+    if (frame[0] === 'OK' && frame[2] === true) {
+      pending.delete(String(frame[1]))
+      if (o.lazy && !tags.length && !pending.size) disconnect()
+      return
+    }
     if (frame[0] !== 'EVENT' || typeof frame[1] !== 'string' || !frame[1].startsWith(prefix)) return
     const e = frame[2] as { id?: unknown; kind?: unknown; pubkey?: unknown; created_at?: unknown; tags?: unknown; content?: unknown } | undefined
     if (!e || e.kind !== STORED_KIND || typeof e.id !== 'string' || typeof e.pubkey !== 'string' || typeof e.content !== 'string') return
@@ -125,7 +140,12 @@ export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof Web
     o.onRecord({ d, author: e.pubkey, createdAt: Number(e.created_at) || 0, content: e.content })
   }
 
-  for (const url of o.relays) connect(url)
+  const start = () => {
+    if (running || closed) return
+    running = true
+    for (const url of o.relays) connect(url)
+  }
+  if (!o.lazy) start()
 
   return {
     watch(next) {
@@ -137,6 +157,8 @@ export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof Web
       const before = chunks
       tags = want
       chunks = Math.ceil(tags.length / CHUNK)
+      if (o.lazy && !tags.length && !pending.size) return disconnect()
+      start()
       for (const ws of sockets) {
         if (ws.readyState !== OPEN) continue
         for (let i = 0; i < before; i++) safeSend(ws, JSON.stringify(['CLOSE', `${prefix}-${i}`]))
@@ -149,18 +171,14 @@ export function openRelayStore(o: { relays: string[]; WebSocketImpl?: typeof Web
       if (closed) return
       const frame = JSON.stringify(['EVENT', event])
       pending.set(event.id, frame)
+      start()
       if (pending.size > MAX_PENDING) pending.delete(pending.keys().next().value!)
       for (const ws of sockets) safeSend(ws, frame)
     },
     up: () => [...sockets].some((ws) => ws.readyState === OPEN),
     close: () => {
       closed = true
-      for (const t of timers) clearTimeout(t)
-      timers.clear()
-      for (const ws of sockets) {
-        try { ws.close() } catch {}
-      }
-      sockets.clear()
+      disconnect()
     },
   }
 }

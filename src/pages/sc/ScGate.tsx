@@ -5,6 +5,7 @@ import { Button, Spinner } from '../../components/controls'
 import { ServiceSignIn } from '../../components/ServiceSignIn'
 import signInCss from '../../components/ServiceSignIn.module.css'
 import { useScSession } from '../../sc/session'
+import { ChromeLoginButton } from '../../onboarding/ChromeLoginButton'
 
 /** A SoundCloud page shows only once the account is there; until then, the way in. */
 export function ScGate({ children }: { children: ReactNode }) {
@@ -43,6 +44,7 @@ export function ScLoginButtons({ checking, compact = false }: { checking: boolea
           <Button variant="primary" size={compact ? undefined : 'lg'} onClick={() => void login()}>
             {compact ? 'Войти' : 'Войти в приложении'}
           </Button>
+          {!compact && !checking && <ChromeLoginButton service="sc" />}
         </>
       )}
       {!compact && !browserPending && (

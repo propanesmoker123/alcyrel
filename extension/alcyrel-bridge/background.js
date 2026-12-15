@@ -1,17 +1,21 @@
 /**
- * Alcyrel Мост — локальный помощник входа и поддержания сессии YouTube для настольного плеера Alcyrel.
+ * Alcyrel Мост v1.2.0 — защищённый помощник входа и автосинка YouTube для настольного плеера Alcyrel.
  *
- * Как устроена безопасность:
- * 1. Расширение НЕ имеет доступа к accounts.google.com, почте, паролям или <all_urls>.
- * 2. Данные передаются ТОЛЬКО на локальный адрес вашего компьютера (http://127.0.0.1:<порт>)
- *    с криптографическим токеном подтверждения и ТОЛЬКО для площадок, которые вы сами отметили.
- * 3. Никакие внешние серверы никогда не вызываются. При выходе из YouTube в Alcyrel локальный
- *    токен фоновой синхронизации немедленно отзывается и удаляется из расширения.
+ * Архитектура безопасности:
+ * 1. Только Chrome Native Messaging (`com.nocturne.player`) — никаких локальных HTTP-серверов,
+ *    никакого доступа к `127.0.0.1` и никаких content scripts на веб-страницах.
+ * 2. Расширение НЕ имеет доступа к `accounts.google.com`, почте, паролям или `<all_urls>`.
+ * 3. Передача сессий выполняется ТОЛЬКО после явного клика пользователя внутри собственных
+ *    защищённых страниц расширения (`pair.html` / `popup.html`).
+ * 4. При выходе из YouTube в Alcyrel фоновая синхронизация немедленно отключается.
  */
 
-const EXT_VERSION = '1.1.0'
-const SYNC_STORAGE_KEY = 'alcyrel_sync_v1'
-const SYNC_ALARM_NAME = 'alcyrel-sync-heartbeat'
+const EXT_VERSION = '1.2.0'
+const NATIVE_HOST_NAME = 'com.nocturne.player'
+const SYNC_STORAGE_KEY = 'alcyrel_native_sync_v2'
+const LEGACY_SYNC_STORAGE_KEY = 'alcyrel_sync_v1'
+const HEARTBEAT_ALARM_NAME = 'alcyrel-native-heartbeat'
+const LEGACY_HEARTBEAT_ALARM_NAME = 'alcyrel-sync-heartbeat'
 
 const YT_ROTATING_COOKIES = new Set([
   '__Secure-1PSIDTS',
@@ -67,6 +71,21 @@ const PLATFORM_RULES = {
   },
 }
 
+let nativePort = null
+let appOnline = false
+let appAlreadyConnected = []
+let pendingPair = null
+let pairStateEpoch = 0
+let pairWindowId = null
+let pairTabId = null
+let openingPairWindow = null
+let pairWindowNeedsNotify = false
+const activePairSubmits = new Set()
+let nextReqSeq = 1
+const pendingRequests = new Map()
+let syncInFlight = false
+let cookieDebounceTimer = null
+
 function isAllowedCookieDomain(platform, rawDomain) {
   if (typeof rawDomain !== 'string') return false
   const bare = rawDomain.trim().replace(/^\.+/, '').toLowerCase()
@@ -100,7 +119,11 @@ async function collectPlatformCookies(platform) {
         seen.set(key, {
           name: c.name,
           value: c.value,
-          domain: c.hostOnly ? c.domain.replace(/^\.+/, '') : (c.domain.startsWith('.') ? c.domain : `.${c.domain}`),
+          domain: c.hostOnly
+            ? c.domain.replace(/^\.+/, '')
+            : c.domain.startsWith('.')
+              ? c.domain
+              : `.${c.domain}`,
           path: c.path || '/',
           secure: Boolean(c.secure),
           httpOnly: Boolean(c.httpOnly),
@@ -123,31 +146,28 @@ async function probeSignedInMap() {
   return result
 }
 
-function isTrustedSender(sender) {
-  if (!sender) return false
-  if (sender.id !== chrome.runtime.id) return false
-  if (!sender.tab) return true // вызов из popup.html самого расширения
-  if (typeof sender.url !== 'string') return false
-  try {
-    const u = new URL(sender.url)
-    return u.protocol === 'http:' && u.hostname === '127.0.0.1' && u.pathname === '/alcyrel-pair'
-  } catch {
-    return false
-  }
-}
-
-function validPort(port) {
-  return Number.isInteger(port) && port >= 1024 && port <= 65535
-}
-
-function validToken(token) {
-  return typeof token === 'string' && /^[A-Za-z0-9_-]{32,128}$/.test(token)
-}
-
 /**
- * Non-secret fingerprint of YouTube auth cookies so we only push when Chrome DBSC actually rotated
- * a token (and never store raw cookies in chrome.storage.local).
+ * Only the extension's own trusted UI pages (`popup.html` and `pair.html`) may message
+ * the service worker. Web pages and external extensions are unconditionally rejected.
  */
+function isTrustedExtensionUiSender(sender) {
+  if (!sender || sender.id !== chrome.runtime.id) return false
+  const expectedOrigin = new URL(chrome.runtime.getURL('popup.html')).origin
+  const isUiUrl = (raw) => {
+    if (typeof raw !== 'string') return false
+    try {
+      const u = new URL(raw)
+      return u.origin === expectedOrigin && (u.pathname === '/popup.html' || u.pathname === '/pair.html')
+    } catch {
+      return false
+    }
+  }
+  if (!sender.tab) {
+    return !sender.url || isUiUrl(sender.url)
+  }
+  return isUiUrl(sender.url)
+}
+
 function hashYouTubeAuthCookies(cookies) {
   const parts = cookies
     .filter((c) => YT_ROTATING_COOKIES.has(c.name) && c.value)
@@ -165,62 +185,309 @@ function hashYouTubeAuthCookies(cookies) {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`
 }
 
-async function loadSyncConfig() {
+async function loadSyncState() {
   try {
-    const data = await chrome.storage.local.get(SYNC_STORAGE_KEY)
+    const data = await chrome.storage.local.get([SYNC_STORAGE_KEY, LEGACY_SYNC_STORAGE_KEY])
+    if (data && data[LEGACY_SYNC_STORAGE_KEY]) {
+      await chrome.storage.local.remove(LEGACY_SYNC_STORAGE_KEY).catch(() => {})
+    }
     const cfg = data && data[SYNC_STORAGE_KEY]
-    if (!cfg || !validPort(cfg.port) || !validToken(cfg.token)) return null
-    return cfg
+    if (!cfg || !cfg.enabled) return null
+    return { enabled: true, lastHash: typeof cfg.lastHash === 'string' ? cfg.lastHash : '' }
   } catch {
     return null
   }
 }
 
-async function saveSyncConfig(cfg) {
+async function saveSyncState(state) {
   try {
-    await chrome.storage.local.set({ [SYNC_STORAGE_KEY]: cfg })
+    await chrome.storage.local.set({ [SYNC_STORAGE_KEY]: state })
   } catch {
     // ignore storage errors
   }
 }
 
-async function clearSyncConfig() {
+async function clearSyncState() {
   try {
-    await chrome.storage.local.remove(SYNC_STORAGE_KEY)
-  } catch {
-    // ignore
-  }
-  try {
-    await chrome.alarms.clear(SYNC_ALARM_NAME)
+    await chrome.storage.local.remove([SYNC_STORAGE_KEY, LEGACY_SYNC_STORAGE_KEY])
   } catch {
     // ignore
   }
 }
 
-async function ensureSyncAlarm(cfg) {
-  if (!cfg || !validPort(cfg.port) || !validToken(cfg.token)) {
+async function ensureHeartbeatAlarm() {
+  try {
+    if (typeof chrome.alarms.clear === 'function') {
+      await chrome.alarms.clear(LEGACY_HEARTBEAT_ALARM_NAME)
+    }
+    const existing = await chrome.alarms.get(HEARTBEAT_ALARM_NAME)
+    if (!existing) {
+      chrome.alarms.create(HEARTBEAT_ALARM_NAME, { periodInMinutes: 1 })
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function rejectAllPending(reason) {
+  for (const [, entry] of pendingRequests.entries()) {
+    clearTimeout(entry.timer)
+    entry.reject(new Error(reason))
+  }
+  pendingRequests.clear()
+}
+
+function openOrFocusPairWindow() {
+  if (openingPairWindow) {
+    pairWindowNeedsNotify = true
+    return openingPairWindow
+  }
+  pairWindowNeedsNotify = false
+  openingPairWindow = (async () => {
+    const url = chrome.runtime.getURL('pair.html')
+    if (pairWindowId !== null) {
+      try {
+        await chrome.windows.update(pairWindowId, { focused: true })
+        chrome.runtime.sendMessage({ type: 'ALCYREL_PAIR_UPDATED', pairing: pendingPair, alreadyConnected: appAlreadyConnected }).catch(() => {})
+        return
+      } catch {
+        pairWindowId = null
+      }
+    }
+    if (pairTabId !== null) {
+      try {
+        await chrome.tabs.update(pairTabId, { active: true })
+        chrome.runtime.sendMessage({ type: 'ALCYREL_PAIR_UPDATED', pairing: pendingPair, alreadyConnected: appAlreadyConnected }).catch(() => {})
+        return
+      } catch {
+        pairTabId = null
+      }
+    }
     try {
-      await chrome.alarms.clear(SYNC_ALARM_NAME)
+      const win = await chrome.windows.create({
+        url,
+        type: 'popup',
+        width: 448,
+        height: 610,
+        focused: true,
+      })
+      if (win && typeof win.id === 'number') {
+        pairWindowId = win.id
+      }
     } catch {
-      // ignore
+      // Fallback to a tab if popup window creation is restricted
+      try {
+        const tab = await chrome.tabs.create({ url, active: true })
+        if (tab && typeof tab.id === 'number') {
+          pairTabId = tab.id
+        }
+      } catch {
+        // ignore
+      }
+    }
+  })().finally(() => {
+    openingPairWindow = null
+    if (pairWindowNeedsNotify) {
+      pairWindowNeedsNotify = false
+      chrome.runtime.sendMessage({ type: 'ALCYREL_PAIR_UPDATED', pairing: pendingPair, alreadyConnected: appAlreadyConnected }).catch(() => {})
+    }
+  })
+  return openingPairWindow
+}
+
+async function closePairWindowIfOpen() {
+  if (pairWindowId !== null) {
+    const id = pairWindowId
+    pairWindowId = null
+    try {
+      await chrome.windows.remove(id)
+    } catch {
+      // already closed
+    }
+  }
+  if (pairTabId !== null) {
+    const tid = pairTabId
+    pairTabId = null
+    try {
+      await chrome.tabs.remove(tid)
+    } catch {
+      // already closed
+    }
+  }
+}
+
+function setPendingPair(next) {
+  pendingPair = next
+  pairStateEpoch += 1
+}
+
+function markPairSubmitDismissed(pairId) {
+  let inFlight = false
+  for (const entry of activePairSubmits) {
+    if (entry.pairId === pairId) {
+      entry.dismissed = true
+      inFlight = true
+    }
+  }
+  return inFlight
+}
+
+function cancelPendingPairOnDismiss() {
+  if (!pendingPair) return
+  const pairId = typeof pendingPair.pairId === 'number' ? pendingPair.pairId : null
+  setPendingPair(null)
+  if (pairId === null) {
+    return
+  }
+  if (markPairSubmitDismissed(pairId)) {
+    return
+  }
+  if (appOnline || nativePort) {
+    sendNativeRequest({ type: 'pair_cancel', pairId }, 3000).catch(() => {})
+  }
+}
+
+chrome.windows.onRemoved.addListener((winId) => {
+  if (winId === pairWindowId) {
+    pairWindowId = null
+    cancelPendingPairOnDismiss()
+  }
+})
+
+if (chrome.tabs && chrome.tabs.onRemoved) {
+  chrome.tabs.onRemoved.addListener((tabId) => {
+    if (tabId === pairTabId) {
+      pairTabId = null
+      cancelPendingPairOnDismiss()
+    }
+  })
+}
+
+function handleNativeMessage(msg) {
+  if (!msg || typeof msg !== 'object') return
+
+  if (msg.type === 'app_offline' || msg.type === 'bridge_rejected') {
+    appOnline = false
+    setPendingPair(null)
+    rejectAllPending(msg.type === 'bridge_rejected' ? 'Проверка безопасности моста Alcyrel не пройдена.' : 'Alcyrel не запущен.')
+    if (nativePort) {
+      try {
+        nativePort.disconnect()
+      } catch {
+        // ignore
+      }
+      nativePort = null
     }
     return
   }
-  try {
-    const existing = await chrome.alarms.get(SYNC_ALARM_NAME)
-    if (!existing) {
-      chrome.alarms.create(SYNC_ALARM_NAME, { periodInMinutes: 1 })
+
+  if (msg.reqId && pendingRequests.has(msg.reqId)) {
+    const entry = pendingRequests.get(msg.reqId)
+    pendingRequests.delete(msg.reqId)
+    clearTimeout(entry.timer)
+    entry.resolve(msg)
+  }
+
+  if (msg.type === 'hello') {
+    appOnline = true
+    if (Array.isArray(msg.alreadyConnected)) {
+      appAlreadyConnected = msg.alreadyConnected
     }
-  } catch {
-    // ignore
+    if (msg.syncActive === true) {
+      loadSyncState()
+        .then(async (cur) => {
+          if (!cur) await saveSyncState({ enabled: true, lastHash: '' })
+          await pushYouTubeSync(Boolean(msg.needSync))
+        })
+        .catch(() => {})
+    } else if (msg.syncActive === false) {
+      clearSyncState()
+    }
+    if (msg.pairing && typeof msg.pairing === 'object') {
+      setPendingPair(msg.pairing)
+      openOrFocusPairWindow()
+    }
+    return
+  }
+
+  if (msg.type === 'open_pair') {
+    appOnline = true
+    setPendingPair({
+      pairId: msg.pairId,
+      platforms: Array.isArray(msg.platforms) ? msg.platforms : [],
+      alreadyConnected: Array.isArray(msg.alreadyConnected) ? msg.alreadyConnected : [],
+    })
+    appAlreadyConnected = pendingPair.alreadyConnected
+    openOrFocusPairWindow()
+    return
+  }
+
+  if (msg.type === 'cancel_pair') {
+    if (!pendingPair || !msg.pairId || pendingPair.pairId === msg.pairId) {
+      setPendingPair(null)
+      closePairWindowIfOpen()
+    }
+    return
+  }
+
+  if (msg.type === 'sync_revoked') {
+    clearSyncState()
+    return
+  }
+
+  if (msg.type === 'request_sync') {
+    pushYouTubeSync(true)
   }
 }
 
-let syncInFlight = false
-let cookieDebounceTimer = null
+function ensureNativePort() {
+  if (nativePort) return nativePort
+  try {
+    const port = chrome.runtime.connectNative(NATIVE_HOST_NAME)
+    nativePort = port
+    port.onMessage.addListener(handleNativeMessage)
+    port.onDisconnect.addListener(() => {
+      if (nativePort === port) {
+        nativePort = null
+      }
+      appOnline = false
+      rejectAllPending('Не удалось связаться с Alcyrel. Убедитесь, что плеер запущен.')
+    })
+    return port
+  } catch {
+    nativePort = null
+    appOnline = false
+    return null
+  }
+}
 
-async function pushYouTubeSync(cfg, force) {
-  if (syncInFlight || !cfg) return
+function sendNativeRequest(payload, timeoutMs = 30000) {
+  return new Promise((resolve, reject) => {
+    const port = ensureNativePort()
+    if (!port) {
+      reject(new Error('Не удалось связаться с Alcyrel. Убедитесь, что плеер запущен.'))
+      return
+    }
+    const reqId = `r${Date.now()}_${nextReqSeq++}`
+    const timer = setTimeout(() => {
+      pendingRequests.delete(reqId)
+      reject(new Error('Превышено время ожидания ответа от Alcyrel.'))
+    }, timeoutMs)
+    pendingRequests.set(reqId, { resolve, reject, timer })
+    try {
+      port.postMessage({ ...payload, reqId })
+    } catch {
+      clearTimeout(timer)
+      pendingRequests.delete(reqId)
+      reject(new Error('Канал связи с Alcyrel закрыт.'))
+    }
+  })
+}
+
+async function pushYouTubeSync(force) {
+  if (syncInFlight) return
+  const cfg = await loadSyncState()
+  if (!cfg || !cfg.enabled) return
   syncInFlight = true
   try {
     const cookies = await collectPlatformCookies('youtube')
@@ -230,22 +497,13 @@ async function pushYouTubeSync(cfg, force) {
     const hash = hashYouTubeAuthCookies(cookies)
     if (!force && cfg.lastHash && cfg.lastHash === hash) return
 
-    const res = await fetch(`http://127.0.0.1:${cfg.port}/alcyrel-sync`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Alcyrel-Sync-Token': cfg.token,
-      },
-      body: JSON.stringify({ youtube: cookies }),
-    })
-    if (res.status === 410) {
-      await clearSyncConfig()
+    const reply = await sendNativeRequest({ type: 'sync_push', youtube: cookies }, 20000)
+    if (reply && reply.revoked) {
+      await clearSyncState()
       return
     }
-    if (!res.ok) return
-    const data = await res.json().catch(() => null)
-    if (data && data.ok && data.synced) {
-      await saveSyncConfig({ ...cfg, lastHash: hash })
+    if (reply && reply.ok && reply.synced) {
+      await saveSyncState({ enabled: true, lastHash: hash })
     }
   } catch {
     // Alcyrel is closed or unreachable — stay silent
@@ -254,30 +512,21 @@ async function pushYouTubeSync(cfg, force) {
   }
 }
 
-async function pollSyncStatus() {
-  const cfg = await loadSyncConfig()
-  if (!cfg) {
-    await ensureSyncAlarm(null)
-    return
-  }
-  await ensureSyncAlarm(cfg)
+async function pollNativeHost() {
+  await ensureHeartbeatAlarm()
   try {
-    const res = await fetch(`http://127.0.0.1:${cfg.port}/alcyrel-sync/status`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Alcyrel-Sync-Token': cfg.token,
-      },
-      body: '{}',
-    })
-    if (res.status === 410) {
-      await clearSyncConfig()
+    const reply = await sendNativeRequest({ type: 'sync_status' }, 8000)
+    if (!reply || !reply.ok) return
+    appOnline = true
+    if (reply.revoked || !reply.syncActive) {
+      await clearSyncState()
       return
     }
-    if (!res.ok) return
-    const data = await res.json().catch(() => null)
-    if (!data || !data.ok) return
-    await pushYouTubeSync(cfg, Boolean(data.needSync))
+    const cfg = await loadSyncState()
+    if (!cfg) {
+      await saveSyncState({ enabled: true, lastHash: '' })
+    }
+    await pushYouTubeSync(Boolean(reply.needSync))
   } catch {
     // Alcyrel is not running right now
   }
@@ -292,94 +541,168 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
   }
   cookieDebounceTimer = setTimeout(() => {
     cookieDebounceTimer = null
-    loadSyncConfig().then((cfg) => {
-      if (cfg) pushYouTubeSync(cfg, false)
-    })
+    pushYouTubeSync(false)
   }, 2000)
 })
 
 chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm && alarm.name === SYNC_ALARM_NAME) {
-    pollSyncStatus()
+  if (alarm && alarm.name === HEARTBEAT_ALARM_NAME) {
+    pollNativeHost()
   }
 })
 
 chrome.runtime.onStartup.addListener(() => {
-  pollSyncStatus()
+  ensureHeartbeatAlarm()
+  ensureNativePort()
+  pollNativeHost()
 })
 
 chrome.runtime.onInstalled.addListener(() => {
-  pollSyncStatus()
+  ensureHeartbeatAlarm()
+  ensureNativePort()
+  pollNativeHost()
 })
 
+// Establish Native Messaging channel on service worker wakeup so Alcyrel can push `open_pair` immediately.
+ensureHeartbeatAlarm()
+ensureNativePort()
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
-  if (!isTrustedSender(sender) || !message || typeof message !== 'object') {
+  if (!isTrustedExtensionUiSender(sender) || !message || typeof message !== 'object') {
     sendResponse({ ok: false, error: 'Недоверенный источник запроса.' })
     return false
   }
 
-  if (message.type === 'ALCYREL_PROBE_SESSIONS') {
-    Promise.all([probeSignedInMap(), loadSyncConfig()])
-      .then(([sessions, cfg]) =>
-        sendResponse({
-          ok: true,
-          version: EXT_VERSION,
-          sessions,
-          syncActive: Boolean(cfg),
-        }),
-      )
-      .catch(() => sendResponse({ ok: false, error: 'Не удалось проверить сессии браузера.' }))
+  if (message.type === 'ALCYREL_GET_UI_STATE') {
+    ;(async () => {
+      const [sessions, syncCfg] = await Promise.all([probeSignedInMap(), loadSyncState()])
+      const pairEpochBefore = pairStateEpoch
+      let liveState = null
+      try {
+        liveState = await sendNativeRequest({ type: 'get_state' }, 5000)
+        if (liveState && liveState.ok) {
+          appOnline = true
+          if (Array.isArray(liveState.alreadyConnected)) {
+            appAlreadyConnected = liveState.alreadyConnected
+          }
+          if (pairStateEpoch === pairEpochBefore) {
+            pendingPair = liveState.pairing || null
+          }
+          if (!liveState.syncActive && syncCfg) {
+            await clearSyncState()
+          }
+        }
+      } catch {
+        appOnline = false
+      }
+      const syncActive = liveState && liveState.ok ? Boolean(liveState.syncActive) : Boolean(syncCfg)
+      sendResponse({
+        ok: true,
+        version: EXT_VERSION,
+        appOnline,
+        sessions,
+        syncActive,
+        pairing: pendingPair,
+        alreadyConnected: appAlreadyConnected,
+      })
+    })().catch(() => {
+      sendResponse({ ok: false, error: 'Не удалось проверить состояние Alcyrel.' })
+    })
+    return true
+  }
+
+  if (message.type === 'ALCYREL_OPEN_PAIR_WINDOW') {
+    openOrFocusPairWindow()
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }))
+    return true
+  }
+
+  if (message.type === 'ALCYREL_FOCUS_APP') {
+    sendNativeRequest({ type: 'focus_app' }, 4000)
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: false }))
+    return true
+  }
+
+  if (message.type === 'ALCYREL_CANCEL_PAIRING') {
+    const pairId =
+      typeof message.pairId === 'number'
+        ? message.pairId
+        : pendingPair && typeof pendingPair.pairId === 'number'
+          ? pendingPair.pairId
+          : null
+    if (pendingPair && (pairId === null ? typeof pendingPair.pairId !== 'number' : pendingPair.pairId === pairId)) {
+      setPendingPair(null)
+    }
+    if (pairId === null || markPairSubmitDismissed(pairId)) {
+      sendResponse({ ok: true })
+      return false
+    }
+    sendNativeRequest({ type: 'pair_cancel', pairId }, 3000)
+      .then(() => sendResponse({ ok: true }))
+      .catch(() => sendResponse({ ok: true }))
     return true
   }
 
   if (message.type === 'ALCYREL_SUBMIT_PAIRING') {
-    const port = Number(message.port)
-    const token = message.token
     const rawPlatforms = Array.isArray(message.platforms) ? message.platforms : []
     const platforms = rawPlatforms.filter((p) => Object.prototype.hasOwnProperty.call(PLATFORM_RULES, p))
-
-    if (!validPort(port) || !validToken(token) || platforms.length === 0) {
-      sendResponse({ ok: false, error: 'Некорректные параметры локального подключения.' })
+    if (platforms.length === 0) {
+      sendResponse({ ok: false, error: 'Выберите хотя бы одну площадку.' })
       return false
     }
 
+    const pairId =
+      typeof message.pairId === 'number'
+        ? message.pairId
+        : pendingPair && typeof pendingPair.pairId === 'number'
+          ? pendingPair.pairId
+          : null
+    const submitToken = { pairId, dismissed: false }
+    activePairSubmits.add(submitToken)
+
     ;(async () => {
-      const payload = {}
-      for (const platform of platforms) {
-        payload[platform] = await collectPlatformCookies(platform)
-      }
-      const res = await fetch(`http://127.0.0.1:${port}/alcyrel-pair/submit`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Alcyrel-Token': token,
-        },
-        body: JSON.stringify({ platforms: payload }),
-      })
-      const data = await res.json().catch(() => null)
-      if (!res.ok || !data || !data.ok) {
-        sendResponse({
-          ok: false,
-          error: (data && data.error) || `Локальный сервер Alcyrel отклонил запрос (HTTP ${res.status}).`,
-        })
-        return
-      }
-      if (data.sync && validPort(Number(data.sync.port)) && validToken(data.sync.token)) {
-        const ytHash = Array.isArray(payload.youtube) ? hashYouTubeAuthCookies(payload.youtube) : ''
-        const nextCfg = {
-          port: Number(data.sync.port),
-          token: data.sync.token,
-          platforms: Array.isArray(data.sync.platforms) ? data.sync.platforms : ['youtube'],
-          lastHash: ytHash,
+      let succeeded = false
+      try {
+        const payload = {}
+        for (const platform of platforms) {
+          payload[platform] = await collectPlatformCookies(platform)
         }
-        await saveSyncConfig(nextCfg)
-        await ensureSyncAlarm(nextCfg)
+        const reply = await sendNativeRequest(
+          {
+            type: 'pair_submit',
+            pairId,
+            platforms: payload,
+          },
+          45000,
+        )
+        if (!reply || !reply.ok) {
+          sendResponse({
+            ok: false,
+            error: (reply && reply.error) || 'Alcyrel отклонил запрос подключения.',
+          })
+          return
+        }
+        succeeded = true
+        if (pendingPair && (pairId === null ? typeof pendingPair.pairId !== 'number' : pendingPair.pairId === pairId)) {
+          setPendingPair(null)
+        }
+        if (reply.syncActive) {
+          const ytHash = Array.isArray(payload.youtube) ? hashYouTubeAuthCookies(payload.youtube) : ''
+          await saveSyncState({ enabled: true, lastHash: ytHash })
+        }
+        sendResponse({ ok: true, results: reply.results || [] })
+      } finally {
+        activePairSubmits.delete(submitToken)
+        if (!succeeded && submitToken.dismissed && pairId !== null && (appOnline || nativePort)) {
+          sendNativeRequest({ type: 'pair_cancel', pairId }, 3000).catch(() => {})
+        }
       }
-      sendResponse({ ok: true, results: data.results, returnUrl: data.returnUrl })
-    })().catch(() => {
+    })().catch((err) => {
       sendResponse({
         ok: false,
-        error: 'Не удалось связаться с Alcyrel на 127.0.0.1. Убедитесь, что плеер запущен.',
+        error: (err && err.message) || 'Не удалось связаться с Alcyrel. Убедитесь, что плеер запущен.',
       })
     })
     return true

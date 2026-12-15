@@ -54,7 +54,7 @@ vi.mock('../sc/api', () => ({
   },
 }))
 
-const { usePlayer } = await import('./store')
+const { usePlayer, playScFeature } = await import('./store')
 const { SC_UNREACHABLE, ScApiError } = await import('../sc/errors')
 
 const sc = (id: number, over: Partial<Track> = {}) =>
@@ -78,6 +78,54 @@ beforeEach(() => {
 })
 
 afterEach(() => vi.useRealTimers())
+
+describe('SoundCloud home selection', () => {
+  test('a finite selection has its own identity and preserves order, pause and next', async () => {
+    const get = usePlayer.getState
+    const tracks = vi.fn(async () => [sc(1, { playable: false }), sc(2), sc(3)])
+    usePlayer.setState({ shuffle: true })
+    await playScFeature({ id: 'set:8', label: 'Для вас', tracks })
+    await flush()
+    expect(get().source).toEqual({ kind: 'list', service: 'sc', featureId: 'set:8', label: 'Для вас' })
+    expect(get().shuffle).toBe(false)
+    expect(get().current?.id).toBe(2)
+    const queue = get().queue
+    get().toggle()
+    expect(get().isLoading).toBe(false)
+    get().toggle()
+    expect(get().queue).toBe(queue)
+    get().next(true)
+    await flush()
+    expect(get().current?.id).toBe(3)
+    expect(tracks).toHaveBeenCalledTimes(1)
+    expect(h.calls.stream).toEqual([2, 3])
+    get().next(true)
+    await flush()
+    expect(get().queue?.items.map(t => t.id)).toEqual([1, 2, 3])
+    expect(h.toasts).toEqual([])
+  })
+
+  test('a late playlist does not take over from a newer selection', async () => {
+    let resolve!: (tracks: Track[]) => void
+    const pending = playScFeature({ id: 'set:9', label: 'Для вас', tracks: () => new Promise(done => { resolve = done }) })
+    await playScFeature({ id: 'recent:8', label: 'Недавнее', tracks: async () => [sc(6)] })
+    resolve([sc(8)])
+    await pending
+    await flush()
+    expect(usePlayer.getState().source?.featureId).toBe('recent:8')
+    expect(h.calls.stream).toEqual([6])
+  })
+
+  test('an empty selection keeps the current queue intact', async () => {
+    const get = usePlayer.getState
+    get().playList([sc(5)], 0)
+    await flush()
+    const queue = get().queue
+    await playScFeature({ id: 'set:10', label: 'Для вас', tracks: async () => [] })
+    expect(get().queue).toBe(queue)
+    expect(h.toasts).toHaveLength(1)
+  })
+})
 
 describe('SoundCloud tracks in the player', () => {
   test('pausing while a protected source is pending keeps it paused when it arrives', async () => {

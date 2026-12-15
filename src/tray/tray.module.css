@@ -66,7 +66,7 @@
 }
 
 .trackTitle {
-  font: 600 13.5px/17px var(--font);
+  font: var(--t-headline);
   letter-spacing: -0.01em;
   color: #fff;
   overflow: hidden;
@@ -75,7 +75,7 @@
 }
 
 .trackArtist {
-  font: 400 12px/15px var(--font);
+  font: var(--t-footnote);
   color: rgba(235, 235, 245, 0.58);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -102,7 +102,7 @@
 }
 
 .likeBtn[data-liked] {
-  color: var(--sys-red, #ff453a);
+  color: var(--accent-text);
 }
 
 .transport {
@@ -135,25 +135,24 @@
 }
 
 .playBtn {
-  width: 38px;
+  width: 34px;
   height: 34px;
   display: grid;
   place-items: center;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.12);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.14);
-  color: #fff;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--action-ink);
   transition:
-    background-color 140ms var(--ease-out),
-    transform 120ms var(--ease-out);
+    background-color var(--dur-1) var(--ease-out),
+    transform var(--dur-1) var(--ease-out);
 }
 
 .playBtn:hover {
-  background: rgba(255, 255, 255, 0.2);
+  background: var(--action-bg);
 }
 
-.playBtn:active {
-  transform: scale(0.95);
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .playBtn:active { transform: scale(0.95); }
 }
 
 .volumeRow {

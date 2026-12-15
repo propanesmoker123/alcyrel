@@ -6,7 +6,6 @@ export interface Cover {
 
 /** Where a track or a playlist comes from. */
 export type ServiceId = 'vk' | 'sc' | 'spotify' | 'youtube'
-export type AudioServiceId = ServiceId
 
 /** Older saved queues and history have no `service`: they are VK's. */
 export const serviceOf = (x: { service?: ServiceId }): ServiceId => x.service ?? 'vk'
@@ -144,7 +143,7 @@ export interface LyricsLine {
   words?: LyricsWord[]
 }
 
-export type LyricsSource = 'vk' | 'spotify' | 'youtube' | 'lrclib' | 'netease' | 'kugou' | 'qq' | 'genius' | 'ovh' | 'ai'
+export type LyricsSource = 'vk' | 'spotify' | 'youtube' | 'lrclib' | 'netease' | 'kugou' | 'qq' | 'genius' | 'ovh'
 
 export interface Lyrics {
   synced: boolean
