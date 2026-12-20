@@ -1,4 +1,6 @@
-import { ArrowDownWideNarrow, Search, SearchX, X } from 'lucide-react'
+import { ArrowDownWideNarrow, Check, ChevronDown, SearchX } from 'lucide-react'
+import { showMenu } from '../app/menu'
+import { ExpandableSearch } from '../components/ExpandableSearch'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { EmptyState } from '../components/cards'
 import { Button } from '../components/controls'
@@ -75,39 +77,29 @@ export function ShelfBar<Order extends string>({ search, label, placeholder, ord
   children?: ReactNode
   enter?: () => void
 }) {
-  const { query, term, input, setQuery, count, total, busy, clear } = search
+  const { query, term, input, setQuery, count, total, busy } = search
   const note = busy ? 'Ищем…' : term ? count.toLocaleString('ru') + ' из ' + total.toLocaleString('ru') : ''
   return (
     <div role="search" aria-label={label} className={s.root}>
       <div className={s.bar}>
-        <div className={s.field}>
-          <Search size={16} aria-hidden />
-          <input ref={input} value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+        <ExpandableSearch inputRef={input} value={query} onChange={setQuery} onLeave={search.leave}
+          label={label} placeholder={placeholder} maxLength={128} status={note} aria-keyshortcuts="Control+f"
+          onKeyDown={event => {
             if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return
-            if (event.key === 'Escape') {
-              event.preventDefault()
-              event.stopPropagation()
-              if (query) clear()
-              else search.leave()
-            } else if (enter && (event.key === 'ArrowDown' || event.key === 'Enter')) {
+            if (enter && (event.key === 'ArrowDown' || event.key === 'Enter')) {
               event.preventDefault()
               event.stopPropagation()
               if (count && !busy && !event.repeat) enter()
             }
-          }} type="text" spellCheck={false} autoComplete="off" maxLength={128}
-            placeholder={placeholder} title={label + ' · Ctrl+F'} aria-label={label} aria-keyshortcuts="Control+f" />
-          <span role="status" aria-atomic="true" className={s.result}>{note}</span>
-          {query && <button className={s.clear} type="button" onClick={clear} title="Очистить" aria-label="Очистить поиск">
-            <X size={15} aria-hidden />
-          </button>}
-        </div>
-        <div className={s.sort} data-sorted={order !== 'source' || undefined}>
-          <ArrowDownWideNarrow size={16} aria-hidden />
-          <select value={order} aria-label="Сортировка" title="Сортировка"
-            onChange={event => onOrder(event.target.value as Order)}>
-            {(Object.keys(orders) as Order[]).map(key => <option value={key} key={key}>{orders[key]}</option>)}
-          </select>
-        </div>
+          }} />
+        <button type="button" className={s.sort} data-sorted={order !== 'source' || undefined}
+          aria-label={'Сортировка: ' + orders[order]} aria-haspopup="menu"
+          onClick={event => showMenu(event, (Object.keys(orders) as Order[]).map(key => ({
+            label: orders[key], icon: key === order ? <Check size={16} aria-hidden /> : undefined,
+            onSelect: () => onOrder(key),
+          })))}>
+          <ArrowDownWideNarrow size={16} aria-hidden />{orders[order]}<ChevronDown size={14} aria-hidden />
+        </button>
         {children}
       </div>
     </div>

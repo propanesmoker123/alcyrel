@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { FeedbackKind } from '../lib/feedback'
+import type { NotificationTab } from '../lib/notifications'
 import type { Playlist, Track } from '../vk/models'
 import type { Report } from '../player/listeningReport'
 import type { ListeningPalette } from '../pages/listeningArt'
@@ -13,12 +14,13 @@ export type SheetRequest =
   | { kind: 'captcha'; img: string; resolve: (key: string | null) => void }
   | { kind: 'send-track'; track: Track }
   | { kind: 'link-device' }
+  | { kind: 'devices-preview' }
   | { kind: 'album-create'; addTracks?: Track[] }
   | { kind: 'album-rename'; id: string }
   | { kind: 'album-share'; id: string }
   | { kind: 'album-join' }
   | { kind: 'feedback'; defaultKind?: FeedbackKind }
-  | { kind: 'notifications' }
+  | { kind: 'notifications'; initialTab?: NotificationTab }
   | { kind: 'sc-google-help' }
   /** «Что нового»: release notes as a short list, with an optional action (e.g. «Обновить»). */
   | { kind: 'notes'; title: string; notes: string; action?: { label: string; run: () => void } }

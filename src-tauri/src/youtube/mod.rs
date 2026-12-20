@@ -3,7 +3,10 @@
 
 pub mod auth;
 pub mod parser;
+pub mod player;
 pub mod stream_server;
+
+pub use player::YtPlayerState;
 
 use std::collections::HashSet;
 use std::sync::{Mutex, RwLock};
@@ -147,7 +150,12 @@ impl YouTubeState {
 
     /// Updates rotated YouTube session cookies in memory when the session generation still matches.
     /// Returns `true` when the caller should also persist the updated jar to Windows Credential Manager.
-    fn apply_rotated_cookies(&self, expected_gen: u64, updated: Vec<YtStoredCookie>, force_save: bool) -> bool {
+    pub(super) fn apply_rotated_cookies(
+        &self,
+        expected_gen: u64,
+        updated: Vec<YtStoredCookie>,
+        force_save: bool,
+    ) -> bool {
         let mut g = self.lock_inner();
         if g.generation != expected_gen || g.cookies.is_none() {
             return false;
@@ -200,7 +208,7 @@ pub fn emit_status(app: &AppHandle) {
 
 const COOKIE_ROTATION_INTERVAL: Duration = Duration::from_secs(8 * 60);
 
-fn persist_cookies_async(cookies: Vec<YtStoredCookie>) {
+pub(super) fn persist_cookies_async(cookies: Vec<YtStoredCookie>) {
     tauri::async_runtime::spawn_blocking(move || {
         let _ = auth::save_cookies(&cookies);
     });
@@ -945,6 +953,7 @@ pub async fn yt_logout(app: AppHandle, st: State<'_, YouTubeState>) -> Result<()
     crate::extension_bridge::revoke_youtube_sync(&app);
     auth::clear_cookies();
     st.sign_out();
+    player::reset_on_logout(&app).await;
     crate::journal::write("youtube", "signed out of YouTube");
     emit_status(&app);
     crate::browser_login::clear_saved_profiles(&app).await;
@@ -1743,6 +1752,108 @@ pub async fn yt_section(
     })
 }
 
+fn client_name_id(client_name: &str) -> Option<&'static str> {
+    match client_name {
+        "WEB" => Some("1"),
+        "MWEB" => Some("2"),
+        "IOS" => Some("5"),
+        "TVHTML5" => Some("7"),
+        "ANDROID_VR" => Some("28"),
+        "WEB_EMBEDDED_PLAYER" => Some("56"),
+        "WEB_REMIX" => Some("67"),
+        "VISIONOS" => Some("101"),
+        _ => None,
+    }
+}
+
+fn sanitize_playability_reason(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_space = false;
+    for ch in raw.chars() {
+        if ch.is_control() || ch.is_whitespace() {
+            if !out.is_empty() && !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
+        }
+        if out.chars().count() >= 160 {
+            break;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn is_bot_check_reason(reason: &str) -> bool {
+    let lower = reason.to_lowercase();
+    lower.contains("not a bot")
+        || lower.contains("не бот")
+        || lower.contains("confirm you're not")
+        || lower.contains("confirm you’re not")
+        || lower.contains("sign in to confirm")
+}
+
+fn playability_error_priority(status: &str, reason: &str) -> u8 {
+    if is_bot_check_reason(reason) {
+        4
+    } else if matches!(status, "LOGIN_REQUIRED" | "AGE_VERIFICATION_REQUIRED") {
+        3
+    } else if matches!(status, "UNPLAYABLE" | "ERROR") && !reason.is_empty() {
+        2
+    } else if status == "OK" || !status.is_empty() && status != "ERR" {
+        1
+    } else {
+        0
+    }
+}
+
+fn record_playability(status_slot: &mut String, reason_slot: &mut String, val: &Value) {
+    let Some(new_status) = val["playabilityStatus"]["status"].as_str() else {
+        return;
+    };
+    let new_reason = val["playabilityStatus"]["reason"]
+        .as_str()
+        .map(sanitize_playability_reason)
+        .unwrap_or_default();
+    let cur_prio = playability_error_priority(status_slot, reason_slot);
+    let new_prio = playability_error_priority(new_status, &new_reason);
+    if new_prio >= cur_prio && (new_prio > cur_prio || reason_slot.is_empty() || !new_reason.is_empty()) {
+        *status_slot = new_status.to_owned();
+        *reason_slot = new_reason;
+    }
+}
+
+fn format_playability_error(status: &str, reason: &str, signed_in: bool) -> String {
+    let clean = sanitize_playability_reason(reason);
+    let lower = clean.to_lowercase();
+    if is_bot_check_reason(&clean) {
+        return "YouTube запросил проверку «что вы не бот» (часто из-за IP VPN/прокси). Смените сервер VPN или выключите его и попробуйте снова.".into();
+    }
+    if status == "LOGIN_REQUIRED" {
+        return if signed_in {
+            "YouTube требует вход или подтверждение аккаунта для этого видео. Проверьте вход в Alcyrel или смените сервер VPN.".into()
+        } else {
+            "YouTube требует вход в аккаунт для этого видео. Войдите через «Alcyrel Мост» и попробуйте снова.".into()
+        };
+    }
+    if status == "AGE_VERIFICATION_REQUIRED"
+        || lower.contains("age")
+        || lower.contains("возраст")
+        || lower.contains("18+")
+    {
+        return "Это видео имеет возрастное ограничение YouTube.".into();
+    }
+    if status == "OK" {
+        return "YouTube не выдал прямой поток для этого видео — попробуйте сменить сервер VPN или повторите позже.".into();
+    }
+    if !clean.is_empty() {
+        return format!("Это видео недоступно для воспроизведения ({clean}).");
+    }
+    "Это видео недоступно для воспроизведения или ограничено автором.".into()
+}
+
 async fn query_player_client(
     http: &Http,
     video_id: &str,
@@ -1767,11 +1878,23 @@ async fn query_player_client(
         if !ck_hdr.is_empty() {
             req = req.header(reqwest::header::COOKIE, ck_hdr);
         }
+        // Keep auth and client context headers aligned with `innertube_web_post_with_headers`.
+        // Note: YouTube may still return HTTP 400 when web SAPISIDHASH cookies are sent to
+        // non-web clients (VISIONOS/ANDROID_VR/IOS); `resolve_stream` tracks that cleanly.
         if let Some(auth_hdr) = auth::sapisid_authorization_header(cks, YT_ORIGIN, now) {
             req = req
                 .header(reqwest::header::AUTHORIZATION, auth_hdr)
                 .header(reqwest::header::ORIGIN, YT_ORIGIN)
-                .header("X-Origin", YT_ORIGIN);
+                .header("X-Origin", YT_ORIGIN)
+                .header(reqwest::header::REFERER, format!("{YT_ORIGIN}/watch?v={video_id}"))
+                .header("X-Goog-AuthUser", "0")
+                .header("X-Youtube-Bootstrap-Logged-In", "true");
+            if let Some(cid) = client_obj["clientName"].as_str().and_then(client_name_id) {
+                req = req.header("X-Youtube-Client-Name", cid);
+            }
+            if let Some(cv) = client_obj["clientVersion"].as_str() {
+                req = req.header("X-Youtube-Client-Version", cv);
+            }
         }
     }
     let body = json!({
@@ -2048,6 +2171,10 @@ fn android_vr_client_json(visitor_data: Option<&str>) -> Value {
     client
 }
 
+fn should_fallback_to_webview(signed_in: bool, last_status: &str) -> bool {
+    signed_in || last_status == "OK"
+}
+
 async fn resolve_stream(
     http: &Http,
     st: &YouTubeState,
@@ -2107,12 +2234,12 @@ async fn resolve_stream(
 
     let (vision_res, ios_res, next_res) = tokio::join!(vision_fut, ios_fut, next_fut);
 
-    let mut last_status = vision_res
-        .as_ref()
-        .ok()
-        .and_then(|v| v["playabilityStatus"]["status"].as_str())
-        .unwrap_or("ERR")
-        .to_owned();
+    let mut last_status = "ERR".to_owned();
+    let mut last_reason = String::new();
+    let mut auth_err: Option<String> = None;
+    if let Ok(ref v) = vision_res {
+        record_playability(&mut last_status, &mut last_reason, v);
+    }
     let mut caption_source: Option<Value> = None;
 
     let mut chosen: Option<(ExtractedFormats, &'static str)> = vision_res
@@ -2121,8 +2248,16 @@ async fn resolve_stream(
         .and_then(extract_formats)
         .map(|f| (f, VISIONOS_UA));
 
+    // When direct InnerTube is already bot-gated on a VPN/datacenter IP and the user is signed in,
+    // skip slow doomed retries (fresh visitorData / auth VISIONOS / ANDROID_VR) and fall back
+    // directly to the authenticated child WebView2 player.
+    let skip_direct_retries = chosen.is_none()
+        && cookies.is_some()
+        && is_bot_check_reason(&last_reason)
+        && ios_res.as_ref().ok().and_then(extract_formats).is_none();
+
     // Fallback 1: mint a fresh VISIONOS visitorData (handles rotated/rate-limited cached token)
-    if chosen.is_none() {
+    if chosen.is_none() && !skip_direct_retries {
         if let Some(fresh_vd) = ensure_vision_visitor_data(http, st, true).await {
             if let Ok(fresh_vision) = query_player_client(
                 http,
@@ -2134,9 +2269,7 @@ async fn resolve_stream(
             )
             .await
             {
-                if let Some(st_str) = fresh_vision["playabilityStatus"]["status"].as_str() {
-                    last_status = st_str.to_owned();
-                }
+                record_playability(&mut last_status, &mut last_reason, &fresh_vision);
                 if let Some(f) = extract_formats(&fresh_vision) {
                     chosen = Some((f, VISIONOS_UA));
                     caption_source = Some(fresh_vision);
@@ -2146,8 +2279,8 @@ async fn resolve_stream(
     }
 
     // Fallback 2: age-restricted / account-only videos via authenticated VISIONOS WITHOUT anonymous visitorData.
-    if chosen.is_none() && cookies.is_some() {
-        if let Ok(auth_vision) = query_player_client(
+    if chosen.is_none() && !skip_direct_retries && cookies.is_some() {
+        match query_player_client(
             http,
             vid,
             vision_client_json(None),
@@ -2157,18 +2290,21 @@ async fn resolve_stream(
         )
         .await
         {
-            if let Some(st_str) = auth_vision["playabilityStatus"]["status"].as_str() {
-                last_status = st_str.to_owned();
+            Ok(auth_vision) => {
+                record_playability(&mut last_status, &mut last_reason, &auth_vision);
+                if let Some(f) = extract_formats(&auth_vision) {
+                    chosen = Some((f, VISIONOS_UA));
+                    caption_source = Some(auth_vision);
+                }
             }
-            if let Some(f) = extract_formats(&auth_vision) {
-                chosen = Some((f, VISIONOS_UA));
-                caption_source = Some(auth_vision);
+            Err(e) => {
+                auth_err.get_or_insert(e);
             }
         }
     }
 
     // Fallback 3: ANDROID_VR (Quest 3) with its own freshly minted visitorData (and auth fallback).
-    if chosen.is_none() {
+    if chosen.is_none() && !skip_direct_retries {
         let vr_vd = mint_client_visitor_data(http, "ANDROID_VR", "1.65.10", ANDROID_VR_UA).await;
         if let Ok(vr_res) = query_player_client(
             http,
@@ -2180,16 +2316,14 @@ async fn resolve_stream(
         )
         .await
         {
-            if let Some(st_str) = vr_res["playabilityStatus"]["status"].as_str() {
-                last_status = st_str.to_owned();
-            }
+            record_playability(&mut last_status, &mut last_reason, &vr_res);
             if let Some(f) = extract_formats(&vr_res) {
                 chosen = Some((f, ANDROID_VR_UA));
                 caption_source = Some(vr_res);
             }
         }
         if chosen.is_none() && cookies.is_some() {
-            if let Ok(auth_vr) = query_player_client(
+            match query_player_client(
                 http,
                 vid,
                 android_vr_client_json(None),
@@ -2199,12 +2333,15 @@ async fn resolve_stream(
             )
             .await
             {
-                if let Some(st_str) = auth_vr["playabilityStatus"]["status"].as_str() {
-                    last_status = st_str.to_owned();
+                Ok(auth_vr) => {
+                    record_playability(&mut last_status, &mut last_reason, &auth_vr);
+                    if let Some(f) = extract_formats(&auth_vr) {
+                        chosen = Some((f, ANDROID_VR_UA));
+                        caption_source = Some(auth_vr);
+                    }
                 }
-                if let Some(f) = extract_formats(&auth_vr) {
-                    chosen = Some((f, ANDROID_VR_UA));
-                    caption_source = Some(auth_vr);
+                Err(e) => {
+                    auth_err.get_or_insert(e);
                 }
             }
         }
@@ -2212,17 +2349,74 @@ async fn resolve_stream(
 
     // Fallback 4: last-resort IOS response (useful for live HLS manifests when VISIONOS/ANDROID_VR lack them).
     if chosen.is_none() {
-        if let Some(f) = ios_res.as_ref().ok().and_then(extract_formats) {
-            chosen = Some((f, IOS_UA));
+        if let Ok(ref ios_val) = ios_res {
+            record_playability(&mut last_status, &mut last_reason, ios_val);
+            if let Some(f) = extract_formats(ios_val) {
+                chosen = Some((f, IOS_UA));
+            }
         }
     }
 
     let Some((formats, stream_ua)) = chosen else {
+        let signed_in = cookies.is_some();
+        let reason_log = if last_reason.is_empty() {
+            "none"
+        } else {
+            last_reason.as_str()
+        };
+        let auth_note = auth_err.as_deref().unwrap_or("none");
+        if should_fallback_to_webview(signed_in, &last_status) {
+            crate::journal::write(
+                "youtube",
+                &format!(
+                    "direct formats unavailable (status={last_status}, signed_in={signed_in}, auth_err={auth_note}, reason={reason_log}); falling back to yt-player webview for {vid}"
+                ),
+            );
+            let mut caption_tracks = vision_res
+                .as_ref()
+                .ok()
+                .map(parser::parse_caption_tracks)
+                .unwrap_or_default();
+            if caption_tracks.is_empty() {
+                caption_tracks = ios_res
+                    .as_ref()
+                    .ok()
+                    .map(parser::parse_caption_tracks)
+                    .unwrap_or_default();
+            }
+            let detail_src = vision_res.as_ref().ok().or_else(|| ios_res.as_ref().ok());
+            let duration_sec = detail_src
+                .and_then(|v| v["videoDetails"]["lengthSeconds"].as_str())
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(0);
+            let is_live = detail_src
+                .and_then(|v| v["videoDetails"]["isLiveContent"].as_bool())
+                .unwrap_or(false);
+            let (related, chapters) = next_res
+                .ok()
+                .as_ref()
+                .map(parser::parse_next_response)
+                .unwrap_or_default();
+            return Ok(YtStreamResponse {
+                audio_url: format!("yt-webview:{vid}"),
+                video_url: None,
+                video_quality: None,
+                video_formats: Vec::new(),
+                hls_url: None,
+                duration_sec,
+                is_live,
+                chapters,
+                caption_tracks,
+                related,
+            });
+        }
         crate::journal::write(
             "youtube",
-            &format!("player returned no playable formats (status={last_status})"),
+            &format!(
+                "player returned no playable formats (status={last_status}, signed_in={signed_in}, auth_err={auth_note}, reason={reason_log})"
+            ),
         );
-        return Err("Это видео недоступно для воспроизведения или ограничено автором.".into());
+        return Err(format_playability_error(&last_status, &last_reason, signed_in));
     };
 
     let streamer = st.streamer();
@@ -2681,5 +2875,108 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn client_name_id_maps_known_innertube_clients() {
+        assert_eq!(client_name_id("WEB"), Some("1"));
+        assert_eq!(client_name_id("MWEB"), Some("2"));
+        assert_eq!(client_name_id("IOS"), Some("5"));
+        assert_eq!(client_name_id("TVHTML5"), Some("7"));
+        assert_eq!(client_name_id("ANDROID_VR"), Some("28"));
+        assert_eq!(client_name_id("VISIONOS"), Some("101"));
+        assert_eq!(client_name_id("UNKNOWN"), None);
+    }
+
+    #[test]
+    fn playability_reason_sanitization_and_bot_detection() {
+        assert_eq!(
+            sanitize_playability_reason("  Sign in\r\nto\tconfirm\n  you’re not a bot  "),
+            "Sign in to confirm you’re not a bot"
+        );
+        let long = "a".repeat(250);
+        assert_eq!(sanitize_playability_reason(&long).chars().count(), 160);
+
+        assert!(is_bot_check_reason("Sign in to confirm you’re not a bot"));
+        assert!(is_bot_check_reason("Sign in to confirm you're not a bot"));
+        assert!(is_bot_check_reason("Войдите в аккаунт, чтобы подтвердить, что вы не бот"));
+        assert!(!is_bot_check_reason("Video unavailable"));
+        assert!(!is_bot_check_reason(""));
+    }
+
+    #[test]
+    fn record_playability_preserves_higher_priority_reason() {
+        let mut status = "ERR".to_owned();
+        let mut reason = String::new();
+
+        record_playability(
+            &mut status,
+            &mut reason,
+            &json!({
+                "playabilityStatus": {
+                    "status": "LOGIN_REQUIRED",
+                    "reason": "Войдите в аккаунт, чтобы подтвердить, что вы не бот"
+                }
+            }),
+        );
+        assert_eq!(status, "LOGIN_REQUIRED");
+        assert!(is_bot_check_reason(&reason));
+
+        // An OK response with zero usable formats must not hide the bot-check reason.
+        record_playability(
+            &mut status,
+            &mut reason,
+            &json!({ "playabilityStatus": { "status": "OK" } }),
+        );
+        assert_eq!(status, "LOGIN_REQUIRED");
+        assert!(is_bot_check_reason(&reason));
+
+        // Likewise an empty UNPLAYABLE response must not overwrite it.
+        record_playability(
+            &mut status,
+            &mut reason,
+            &json!({ "playabilityStatus": { "status": "UNPLAYABLE" } }),
+        );
+        assert_eq!(status, "LOGIN_REQUIRED");
+        assert!(is_bot_check_reason(&reason));
+    }
+
+    #[test]
+    fn webview_fallback_decision_respects_auth_and_status() {
+        assert!(should_fallback_to_webview(true, "LOGIN_REQUIRED"));
+        assert!(should_fallback_to_webview(true, "UNPLAYABLE"));
+        assert!(should_fallback_to_webview(true, "OK"));
+        assert!(should_fallback_to_webview(false, "OK"));
+        assert!(!should_fallback_to_webview(false, "LOGIN_REQUIRED"));
+        assert!(!should_fallback_to_webview(false, "UNPLAYABLE"));
+    }
+
+    #[test]
+    fn format_playability_error_reports_accurate_cause() {
+        let bot = format_playability_error(
+            "LOGIN_REQUIRED",
+            "Войдите в аккаунт, чтобы подтвердить, что вы не бот",
+            true,
+        );
+        assert!(bot.contains("не бот"));
+        assert!(bot.contains("VPN"));
+
+        let login_in = format_playability_error("LOGIN_REQUIRED", "Private video", true);
+        assert!(login_in.contains("подтверждение аккаунта"));
+
+        let login_out = format_playability_error("LOGIN_REQUIRED", "Please sign in", false);
+        assert!(login_out.contains("Alcyrel Мост"));
+
+        let age = format_playability_error("AGE_VERIFICATION_REQUIRED", "Age check", false);
+        assert!(age.contains("возрастное"));
+
+        let ok_no_url = format_playability_error("OK", "", true);
+        assert!(ok_no_url.contains("прямой поток"));
+
+        let custom = format_playability_error("UNPLAYABLE", "Видео недоступно в вашей стране", false);
+        assert!(custom.contains("Видео недоступно в вашей стране"));
+
+        let empty = format_playability_error("ERR", "", false);
+        assert!(empty.contains("ограничено автором"));
     }
 }

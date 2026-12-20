@@ -1,6 +1,7 @@
 import { queryClient } from '../app/queryClient'
 import { prefetchLyrics } from '../app/lyrics'
 import { lyricsQueryKey } from '../lyrics/cache'
+import { useSettings } from '../lib/settings'
 import { invoke, isTauri } from '../lib/tauri'
 import * as vk from '../vk/api'
 import * as sc from '../sc/api'
@@ -277,7 +278,7 @@ export function clearPreloadExcept(keepKey: string) {
 
 /** Keeps at most one next track preloaded; cancels and evicts immediately when `track` changes. */
 export function syncNextPreload(track: Track | null | undefined) {
-  if (!track || !track.playable) {
+  if (useSettings.getState().lowPower || !track || !track.playable) {
     if (activeKey !== null) clearPreload()
     return
   }

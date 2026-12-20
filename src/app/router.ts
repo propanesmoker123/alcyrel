@@ -12,7 +12,7 @@ export type Route =
   | { name: 'friend'; id: number; title?: string }
   | { name: 'artist'; id?: string; artist: string }
   | { name: 'recent' }
-  | { name: 'all-search'; q?: string }
+  | { name: 'all-search'; q?: string; filter?: ServiceId }
   | { name: 'stats' }
   | { name: 'saved-queues'; id?: string }
   /** Everything behind a strip: a VK catalog section (`id`) or a block's own list (`block`); `cards` — playlists rather than tracks. */

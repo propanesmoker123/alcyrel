@@ -64,7 +64,8 @@ function MeshStage({
   const playerTrackKey = usePlayer((p) => p?.current?.key) ?? null
   const playerDuration = usePlayer((p) => p?.duration) ?? 0
   const spotifyPlaying = useSpotify((x) => x.owner && x.playing && x.track !== null)
-  const live = reactive && animated && !paused && !reduced && (playerPlaying || spotifyPlaying)
+  const moving = animated && !paused && !reduced
+  const live = reactive && moving && (playerPlaying || spotifyPlaying)
 
   const liveMetaRef = useRef({ playerPlaying, spotifyPlaying, playerTrackKey, playerDuration })
   liveMetaRef.current = { playerPlaying, spotifyPlaying, playerTrackKey, playerDuration }
@@ -153,7 +154,7 @@ function MeshStage({
       aria-hidden="true"
     >
       {player ? (
-        <div className={s.playerMesh} data-resting={!live || undefined} />
+        <div className={s.playerMesh} data-resting={!moving || undefined} />
       ) : (
         <>
           <div className={s.mesh}>

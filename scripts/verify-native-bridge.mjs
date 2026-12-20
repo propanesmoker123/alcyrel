@@ -10,7 +10,7 @@ import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
 const { values } = parseArgs({ options: {
-  exe: { type: 'string', default: 'src-tauri/target/release/Alcyrel-Queue-Lyrics.exe' },
+  exe: { type: 'string', default: 'src-tauri/target/release/Alcyrel.exe' },
   expect: { type: 'string', default: 'offline' },
 } })
 assert.ok(['offline', 'online'].includes(values.expect), '--expect must be offline or online')

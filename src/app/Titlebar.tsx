@@ -38,7 +38,8 @@ export function WindowControls() {
           const [nextMax, nextFs] = await Promise.all([w.isMaximized(), queryFullscreen()])
           if (disposed) return
           setMaximized(nextMax)
-          if (useUi.getState().fullscreen !== nextFs) useUi.setState({ fullscreen: nextFs })
+          const ui = useUi.getState()
+          if (!ui.fullscreenPending && ui.fullscreen !== nextFs) useUi.setState({ fullscreen: nextFs })
         })
         if (disposed) off()
         else un = off
@@ -52,7 +53,7 @@ export function WindowControls() {
   if (!isNativeWindow()) return <div />
   return (
     // the block spans the whole right part of the title bar: it must drag the window too (its buttons still click)
-    <div className={s.windowControls} data-tauri-drag-region>
+    <div className={s.windowControls} data-tauri-drag-region={fullscreen ? undefined : true}>
       <button
         type="button"
         className={s.winBtn}
@@ -102,10 +103,11 @@ export function Titlebar() {
   const { back, forward } = useRouter.getState()
   const title = useChrome((c) => c.title)
   const scrolled = useChrome((c) => c.scrolled)
+  const fullscreen = useUi(u => u.fullscreen)
   const overlay = useUi((u) => u.nowPlaying)
   return (
-    <header className={s.titlebar} data-scrolled={scrolled || undefined} data-overlay={overlay || undefined} data-tauri-drag-region>
-      <div className={s.nav} data-tauri-drag-region>
+    <header className={s.titlebar} data-scrolled={scrolled || undefined} data-overlay={overlay || undefined} data-tauri-drag-region={fullscreen ? undefined : true}>
+      <div className={s.nav} data-tauri-drag-region={fullscreen ? undefined : true}>
         {!overlay && (
           <>
             <IconButton size={30} label="Назад" onClick={back} disabled={!canBack}>
@@ -117,7 +119,7 @@ export function Titlebar() {
           </>
         )}
       </div>
-      <div className={`${s.inlineTitle} truncate`} data-tauri-drag-region>
+      <div className={`${s.inlineTitle} truncate`} data-tauri-drag-region={fullscreen ? undefined : true}>
         {title}
       </div>
       <WindowControls />

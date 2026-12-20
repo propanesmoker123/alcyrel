@@ -4,7 +4,7 @@ import { SERVICES } from '../app/service'
 import { useSheet } from '../app/sheetStore'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { Artwork } from '../components/Artwork'
-import { Button, IconButton } from '../components/controls'
+import { ActionButton, Button } from '../components/controls'
 import { EmptyState } from '../components/cards'
 import { IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
@@ -161,25 +161,27 @@ export function Recent() {
     : 'Показано ' + count.toLocaleString('ru') + ' из ' + history.length.toLocaleString('ru')
   return (
     <div className={r.page} ref={page} onKeyDown={view.onKey}>
-      <PageHeader title="Недавние" subtitle={history.length > 0 && (busy ? 'Ищем…' : <>
+      <PageHeader navigation title="Недавние" subtitle={history.length > 0 && (busy ? 'Ищем…' : <>
         {label}{duration && <span title="Суммарная длительность треков"> · {duration}</span>}
       </>)} actions={history.length > 0 && <>
-        <Button variant="primary" data-local-play disabled={!count} onClick={() => listen(false)}>
-          <IconPlay size={15} /> Слушать
-        </Button>
-        <Button variant="tinted" disabled={!count} onClick={() => listen(true)} title="Перемешать" aria-label="Перемешать">
-          <Shuffle size={15} strokeWidth={2.2} /><span className={r.shuffleLabel}>Перемешать</span>
-        </Button>
-        <IconButton label="Сохранить подборку в плейлист" aria-haspopup="dialog" disabled={!count}
+        <ActionButton primary label="Слушать" data-local-play disabled={!count}
+          onClick={() => listen(false)}>
+          <IconPlay size={16} aria-hidden />
+        </ActionButton>
+        <ActionButton label="Перемешать" disabled={!count}
+          onClick={() => listen(true)}>
+          <Shuffle size={17} aria-hidden />
+        </ActionButton>
+        <ActionButton label="Сохранить подборку в плейлист" aria-haspopup="dialog" disabled={!count}
           onClick={() => { if (!busy && count) useSheet.getState().open({ kind: 'save-queue', tracks: visible }) }}>
           <ListPlus size={19} />
-        </IconButton>
-        <IconButton label="Очистить историю" title="Очистить историю всех площадок" aria-haspopup="dialog" onClick={clearHistory}>
+        </ActionButton>
+        <ActionButton label="Очистить историю" title="Очистить историю всех площадок" aria-haspopup="dialog" onClick={clearHistory}>
           <Trash2 size={17} />
-        </IconButton>
+        </ActionButton>
       </>} />
       {!history.length ? (
-        <EmptyState icon={<Clock3 size={26} />} title="История пуста" text="Здесь появятся треки, которые вы дослушаете хотя бы до половины." />
+        <EmptyState icon={<Clock3 size={26} />} title="История пуста" />
       ) : <>
         <Services history={history} filter={filter} apply={apply} />
         <ShelfBar search={view} label="Поиск в недавних" placeholder="Трек, исполнитель или версия"
@@ -189,7 +191,6 @@ export function Recent() {
         </ShelfBar>
         {!filtered.length ? (
           <EmptyState icon={<Clock3 size={26} />} title="Нет треков по выбранному фильтру"
-            text="Выберите другие площадки или сбросьте фильтр."
             action={<Button variant="tinted" onClick={allServices}>Показать все площадки</Button>} />
         ) : !count ? (
           <ShelfResult search={view} message={all ? 'Проверьте название трека или имя исполнителя.' : 'Можно изменить запрос или включить другие площадки.'} />

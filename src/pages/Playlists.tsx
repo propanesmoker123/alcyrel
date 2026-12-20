@@ -16,7 +16,7 @@ export function Playlists() {
 
   return (
     <>
-      <PageHeader title="Плейлисты" subtitle={q.data ? `${q.data.count} в вашей медиатеке` : undefined} />
+      <PageHeader navigation title="Плейлисты" />
       {q.isLoading && <CardsSkeleton />}
       {q.isError && <EmptyState icon={<ListMusic size={26} />} title="Плейлисты не загрузились" text={describeError(q.error)} />}
       {q.data && (

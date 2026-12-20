@@ -54,7 +54,7 @@ export function SearchPage({ q }: { q: string }) {
     return (
       <>
         <SearchHeader service="VK Музыка" term="" />
-        <SearchPrompt short={!!term} text="Найдите трек, исполнителя, альбом или плейлист в VK Музыке." />
+        <SearchPrompt short={!!term} />
       </>
     )
   }
@@ -81,7 +81,7 @@ export function SearchPage({ q }: { q: string }) {
         </Section>
       )}
       {tracks.data && !lists.isLoading && !own.length && !others.length && !lists.data?.length && (
-        <EmptyState icon={<SearchIcon size={26} />} title="Ничего не нашлось" text="Попробуйте другое написание или имя исполнителя." />
+        <EmptyState icon={<SearchIcon size={26} />} title="Ничего не нашлось" />
       )}
       {scope.includes('tracks') && (tracks.isLoading || tracks.isError || others.length > 0) && (
         <Section

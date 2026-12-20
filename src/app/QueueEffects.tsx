@@ -1,8 +1,9 @@
-import { AudioLines, Check, ChevronDown, CircleSlash, Disc3, Sparkles, Stars, Waves } from 'lucide-react'
+import { AudioLines, Check, CircleSlash, Disc3, Sparkles, Stars, Waves } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import { QUEUE_EFFECTS, useSettings, type QueueEffect } from '../lib/settings'
 import { chooseEffect, type Concrete } from '../lib/effectChoice'
 import { EffectDice } from '../components/EffectDice'
+import { DockTool } from '../components/DockTool'
 import { queueEffectFor } from './queuePresentation'
 import s from './QueueEffects.module.css'
 
@@ -29,7 +30,8 @@ export function QueueEffectPicker({ trackKey, still, choice, roll }: {
   const active = queueEffectFor(choice ?? effect, trackKey, false)
   const resolved = still ? 'off' : active
   const Icon = effects[resolved].icon
-  const label = still ? 'Анимации очереди отключены в облегчённом режиме или настройках движения' : 'Эффекты очереди'
+  const hint = still ? 'Подсветка строки · движение отключено' : 'Подсветка строки · ' + effects[resolved].name
+  const tint = resolved === 'off' ? undefined : 'var(--accent-text)'
 
   useLayoutEffect(() => {
     if (!open) return
@@ -64,12 +66,10 @@ export function QueueEffectPicker({ trackKey, still, choice, roll }: {
           : (index + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length
         items[next]?.focus()
       }}>
-      <button ref={trigger} className={s.trigger} type="button" onClick={() => setOpen(!open)}
-        aria-haspopup="menu" aria-label="Эффекты очереди" title={label} aria-controls={open ? id : undefined} aria-expanded={open}>
-        <Icon size={15} aria-hidden />
-        <span>{resolved === 'off' ? 'Выкл.' : effect === 'auto' ? 'Эффекты' : effects[effect].name}</span>
-        <ChevronDown size={13} aria-hidden />
-      </button>
+      <DockTool ref={trigger} label="Эффекты очереди" caption="Строка" hint={hint} tint={tint}
+        onClick={() => setOpen(!open)} aria-haspopup="menu" aria-controls={open ? id : undefined} aria-expanded={open}>
+        <Icon size={16} aria-hidden />
+      </DockTool>
       {open && (
         <div id={id} role="menu" aria-label="Эффекты очереди" className={s.menu}>
           <div className={s.heading}>

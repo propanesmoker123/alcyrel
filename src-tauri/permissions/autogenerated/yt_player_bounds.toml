@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-yt-player-bounds"
+description = "Enables the yt_player_bounds command without any pre-configured scope."
+commands.allow = ["yt_player_bounds"]
+
+[[permission]]
+identifier = "deny-yt-player-bounds"
+description = "Denies the yt_player_bounds command without any pre-configured scope."
+commands.deny = ["yt_player_bounds"]

@@ -1,13 +1,12 @@
-import { AudioLines, LocateFixed, Minus, Plus, RotateCcw, Timer, Text, X } from 'lucide-react'
 import { Fragment, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { ArtworkOnly } from '../app/galleryState'
 import { useUi } from '../app/ui'
-import { PanelFindBar, PanelFindButton } from '../components/PanelFind'
+import { PanelFindBar } from '../components/PanelFind'
 import { lineKeyTarget } from './lineFind'
 import { useLyricFind } from './useLyricFind'
 import { artworkPalette, toCss } from '../lib/color'
 import { scrollWithin } from '../lib/scrollWithin'
-import { KARAOKE_META, useSettings } from '../lib/settings'
+import { useSettings } from '../lib/settings'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { engine } from '../player/engine'
 import { isEngineAttachedTo, livePlaybackPositionMs, usePlayer } from '../player/store'
@@ -16,10 +15,10 @@ import type { Lyrics, Track } from '../vk/models'
 import s from './AnimatedLyrics.module.css'
 import k from './Karaoke.module.css'
 import { LyricLine } from './LyricLine'
-import { activeKaraokeStyle, hasWordSparks, needsWordPaint, paintWord, sparkForWord, visualWordProgress } from './karaoke'
+import { activeKaraokeStyle, hasWordSparks, karaokeCues, needsWordPaint, paintWord, sparkForWord, visualWordProgress } from './karaoke'
+import { useKaraokeLook } from './karaokeLook'
 import { useLyricsStill } from './useLyricsStill'
 import { leadWordAt } from './meaning'
-import { audioClock, clampShift, formatShift, lyricClock, MAX_SHIFT, providerCues, readShift, saveShift, SHIFT_STEP } from './offset'
 import { sampleBeatAt, sampleVocalEnvelopeAt, stepBeatEnvelope } from './beats'
 import { analysisFor, type TrackMood } from './effects'
 import { ParticlesCanvas, type WordBurst } from './ParticlesCanvas'
@@ -32,7 +31,7 @@ import {
 } from './timing'
 
 /** Compensate OS/decoder audio pipeline latency so karaoke wipes hit on real ear arrival. */
-const EMPTY_WORDS: ReturnType<typeof providerCues>[number] = []
+const EMPTY_WORDS: ReturnType<typeof karaokeCues>[number] = []
 const AUDIO_LEAD_MS = -155
 const SPOTIFY_LEAD_MS = -210
 
@@ -63,24 +62,10 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
   const seek = usePlayer((p) => p.seek)
   const lyricCfg = useSettings((st) => st.lyrics)
   const still = useLyricsStill()
-  const karaoke = activeKaraokeStyle(lyricCfg, lyrics.synced, still)
+  const look = useKaraokeLook(st => st.style)
+  const karaoke = activeKaraokeStyle(lyricCfg, lyrics.synced, still, look)
   const semanticOn = !!karaoke && lyricCfg.semantic
   const [reading, setReading] = useState(false)
-  const shiftId = (lyrics.source === 'youtube' ? 'cc:' : 'song:') + track.key
-  const [shift, setShift] = useState(() => lyrics.synced ? readShift(shiftId) : 0)
-  const [shiftOpen, setShiftOpen] = useState(false)
-  const [shiftSaved, setShiftSaved] = useState(true)
-  const shiftButton = useRef<HTMLButtonElement>(null)
-  const changeShift = (raw: number) => {
-    const value = clampShift(raw)
-    if (value === shift) return
-    setShift(value)
-    setShiftSaved(saveShift(shiftId, value))
-  }
-  const closeShift = () => {
-    setShiftOpen(false)
-    shiftButton.current?.focus()
-  }
   const scrollRef = useRef<HTMLDivElement>(null)
   const edgeRef = useRef<HTMLDivElement>(null)
   const wakeSparks = useRef<(() => void) | null>(null)
@@ -150,14 +135,13 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
   const cursor = finder.open && canJump ? results.selected
     : reading && readerLine !== null ? readerLine
       : activeIndex >= 0 && Number.isFinite(lyrics.lines[activeIndex]?.begin) ? activeIndex : firstTimed
-  useLayoutEffect(() => { if (finder.open) setShiftOpen(false) }, [finder.open])
   const effectsOn = !still && lyricCfg.effects && lyrics.synced
   const wordSyncOn = !still && lyricCfg.wordSync && lyrics.synced
   const frameSync = effectsOn || wordSyncOn
-  const lineWords = useMemo(() => lyrics.synced ? providerCues(lyrics.lines) : [], [lyrics.synced, lyrics.lines])
-  const activeCues = lineWords[Math.max(0, activeIndex)]
+  const lineWords = useMemo(() => karaokeCues(lyrics, wordSyncOn, activeVocal), [lyrics, wordSyncOn, activeVocal])
+  const cueIndex = Math.max(0, activeIndex)
+  const activeCues = lineWords[cueIndex]
   const wordsActive = wordSyncOn && Boolean(activeCues?.length)
-  const grouped = wordsActive && activeCues.some(word => /\s/u.test(word.text))
   const lineWordsRef = useRef(lineWords)
   lineWordsRef.current = lineWords
   const interludeGaps = useMemo(
@@ -171,7 +155,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
   )
   const analyzedRef = useRef(analyzed)
   analyzedRef.current = analyzed
-  // Plain/line-only lyrics and quiet styles cannot emit word bursts. Don't
+  // Untimed lyrics and quiet styles cannot emit word bursts. Don't
   // allocate a transparent panel-sized canvas or its observers in those cases.
   const sparkSource = useMemo(() => (karaoke ? hasWordSparks(karaoke) : !!analyzed)
     && lineWords.some(words => words.length > 0), [karaoke, analyzed, lineWords])
@@ -219,12 +203,6 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
     setActiveInterlude(null)
   }, [track.key, lyrics])
 
-  // A nudge is an intentional discontinuity, not decoder jitter. Preserve reading mode.
-  useEffect(() => {
-    lastSampleMsRef.current = -1
-    seekLockRef.current = null
-    burstsRef.current.length = 0
-  }, [shift])
 
   // Sync clock ref directly from player store without subscribing the React tree to 4Hz position ticks
   useEffect(() => {
@@ -293,7 +271,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
 
       const beatMs = playbackMs
       const serial = engine.seekSerial
-      let nowMs = lyricClock(Math.max(0, playbackMs), shift)
+      let nowMs = Math.max(0, playbackMs)
       if (serial !== seenSeekSerialRef.current) {
         seenSeekSerialRef.current = serial
         burstsRef.current.length = 0
@@ -575,7 +553,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
       clearBeatTarget()
       cancelAnimationFrame(raf)
     }
-  }, [track.key, isPlaying, activeVisible, duration, lyrics, effectsOn, wordSyncOn, frameSync, karaoke, semanticOn, lineWords, gapByAfterLine, shift])
+  }, [track.key, isPlaying, activeVisible, duration, lyrics, effectsOn, wordSyncOn, frameSync, karaoke, semanticOn, lineWords, gapByAfterLine])
 
   const syncSpotlight = useCallback(() => {
     const spotEl = spotlightRef.current
@@ -631,6 +609,32 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
     return () => ro.disconnect()
   }, [syncSpotlight, activeIndex, activeInterlude, theater, browsing, sheetOpen])
 
+  // Give manual reading a few seconds, then follow playback again without a toolbar.
+  useEffect(() => {
+    if (!reading) return
+    if (!sheetOpen) {
+      setReading(false)
+      setReaderLine(null)
+      return
+    }
+    const box = scrollRef.current
+    if (!box || !isPlaying || finder.open || !activeVisible) return
+    let timer: number
+    const resumeAfterIdle = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(() => {
+        setReaderLine(null)
+        setReading(false)
+      }, 4500)
+    }
+    resumeAfterIdle()
+    box.addEventListener('scroll', resumeAfterIdle, { passive: true })
+    return () => {
+      window.clearTimeout(timer)
+      box.removeEventListener('scroll', resumeAfterIdle)
+    }
+  }, [reading, readerLine, sheetOpen, activeVisible, isPlaying, finder.open])
+
   // Smooth spring scroll on line or interlude transitions (and snap immediately when re-opening NowPlaying)
   const wasSheetOpenRef = useRef(sheetOpen)
   useEffect(() => {
@@ -658,17 +662,15 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
     const nextBegin = lyrics.lines[index + 1]?.begin
     const now = performance.now()
     setReading(false)
-    const adjusted = audioClock(begin, shift)
-    const next = nextBegin === undefined ? undefined : audioClock(nextBegin, shift)
-    seek(lineSeekSeconds(adjusted, next))
+    seek(lineSeekSeconds(begin, nextBegin))
     seekLockRef.current = {
       idx: index, lineBeginMs: begin, nextBeginMs: nextBegin, targetMs: begin,
       startedAt: now, untilWall: now + 1450, serial: engine.seekSerial,
     }
     lastSeekWallRef.current = now
     lastSampleMsRef.current = begin
-    syncNowRef.current?.(adjusted, now)
-  }, [lyrics, seek, shift, track.key, leaveSearch])
+    syncNowRef.current?.(begin, now)
+  }, [lyrics, seek, track.key, leaveSearch])
 
   const chooseLine = (readOnly: boolean) => {
     const index = results.selected
@@ -781,8 +783,8 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
         className={s.particles}
       />
 
-      <div className={s.toolbar}>
-        {finder.open ? (
+      {finder.open && (
+        <div className={s.toolbar}>
           <PanelFindBar finder={finder} results={results} label="Поиск по тексту"
             placeholder="Найти слова или фразу" selectedName={matchName}
             actionLabel={canJump ? 'Перейти к моменту строки' : 'Читать отсюда'}
@@ -792,55 +794,10 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
               : 'Стрелки вверх и вниз — совпадения. Enter — читать отсюда без перемотки. Esc — вернуться.'}
             activate={chooseLine}
           />
-        ) : (
-          <>
-            <div className={s.status} title={lyrics.synced ? undefined : 'У источника нет привязки к аудио. Текст можно прокручивать вручную.'}>
-              {lyrics.synced ? <AudioLines size={15} aria-hidden /> : <Text size={15} aria-hidden />}
-              <span>{!lyrics.synced ? 'Обычный текст' : !wordsActive ? 'По строкам' : grouped ? 'По фразам' : 'По словам'}</span>
-              {karaoke && wordsActive && <span className={s.styleName}>{KARAOKE_META[karaoke].label}</span>}
-              {!lyrics.synced && <span className={s.plainNote}>Без синхронизации</span>}
-            </div>
-            <div className={s.syncTools}>
-              <PanelFindButton finder={finder} label="Поиск по тексту" />
-              {lyrics.synced && <>
-                <button ref={shiftButton} type="button" className={s.follow} aria-label="Сдвиг текста"
-                  title={'Сдвиг текста · ' + formatShift(shift)} aria-expanded={shiftOpen}
-                  data-offset={shift !== 0 || undefined} onClick={() => setShiftOpen(!shiftOpen)}>
-                  <Timer size={15} aria-hidden /><span>{shift !== 0 ? formatShift(shift) : 'Сдвиг'}</span>
-                </button>
-                <button type="button" className={s.follow} aria-pressed={!reading} aria-label="Автопрокрутка"
-                  onClick={() => { setReaderLine(null); setReading(current => !current) }}
-                  title={reading ? 'Вернуться к звучащей строке' : 'Остановить автопрокрутку для чтения'}>
-                  <LocateFixed size={15} aria-hidden /><span>{reading ? 'К строке' : 'Авто'}</span>
-                </button>
-              </>}
-            </div>
-          </>
-        )}
-      </div>
-      {lyrics.synced && shiftOpen && (
-        <div className={s.shiftPanel} role="group" aria-label="Синхронизация текста" onKeyDown={event => {
-          if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); closeShift() }
-          else if (event.key.startsWith('Arrow') || ['Home', 'End'].includes(event.key)) event.stopPropagation()
-        }}>
-          <div className={s.shiftTitle}>
-            <strong>Сдвиг текста</strong>
-            <output aria-live="polite">{formatShift(shift)}</output>
-            <button type="button" title="Сбросить сдвиг" aria-label="Сбросить сдвиг" disabled={!shift} onClick={() => changeShift(0)}><RotateCcw size={14} /></button>
-            <button type="button" title="Закрыть" aria-label="Закрыть сдвиг" onClick={closeShift}><X size={16} /></button>
-          </div>
-          <div className={s.shiftControls}>
-            <button type="button" disabled={shift <= -MAX_SHIFT} aria-label="Показать текст на 0,1 секунды раньше" onClick={() => changeShift(shift - SHIFT_STEP)}><Minus size={14} />Раньше</button>
-            <input type="range" min={-MAX_SHIFT} max={MAX_SHIFT} step={SHIFT_STEP} value={shift}
-              aria-label="Задержка текста" aria-valuetext={formatShift(shift)} onChange={event => changeShift(Number(event.target.value))} />
-            <button type="button" disabled={shift >= MAX_SHIFT} aria-label="Показать текст на 0,1 секунды позже" onClick={() => changeShift(shift + SHIFT_STEP)}>Позже<Plus size={14} /></button>
-          </div>
-          <div className={s.shiftHint}>{!shiftSaved ? 'Не удалось сохранить. Сдвиг действует до закрытия.' :
-            shift === 0 ? 'Только для этого трека. Если слова спешат, нажмите «Позже».' :
-              'Слова появятся на ' + formatShift(Math.abs(shift)).slice(1) + (shift > 0 ? ' позже' : ' раньше') + ' · Сохранено на устройстве'}</div>
         </div>
       )}
-      <div ref={scrollRef} className={s.scrollHost} tabIndex={lyrics.synced ? undefined : 0}
+      <div ref={scrollRef} className={s.scrollHost} tabIndex={lyrics.synced ? -1 : 0}
+        data-player-command={finder.open ? undefined : 'find'} aria-keyshortcuts="Control+f Meta+f"
         role="region" aria-label={lyrics.synced ? 'Синхронизированный текст' : 'Текст без синхронизации'}
         onWheel={event => { if (event.deltaY) startReading() }}
         onTouchMove={startReading}
@@ -882,7 +839,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
                 <LyricLine line={line} index={i} active={isActive} past={isPast} distance={dist}
                   canSeek={lyrics.synced && Number.isFinite(line.begin)}
                   tabStop={cursor === i}
-                  words={lineWords[i] ?? EMPTY_WORDS} analysis={analyzed?.lineFx.get(i)} shift={shift}
+                  words={lineWords[i] ?? EMPTY_WORDS} analysis={analyzed?.lineFx.get(i)}
                   lineRefs={lineRefs} wordRefs={wordRefs} onSeek={seekToLine} />
                 {renderInterlude(i)}
               </Fragment>

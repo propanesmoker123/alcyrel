@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { queryClient } from '../../app/queryClient'
 import { useRouter } from '../../app/router'
 import { Artwork } from '../../components/Artwork'
-import { Button, IconButton } from '../../components/controls'
+import { ActionButton, Button, IconButton } from '../../components/controls'
 import { Carousel, EmptyState, PlaylistCard, Section, TrackListSkeleton } from '../../components/cards'
 import { IconPlay } from '../../components/Icons'
 import { TrackList } from '../../components/TrackList'
@@ -112,17 +112,18 @@ function FeedBody() {
             </div>
           )}
           <div className={c.feedActions}>
-            <IconButton label="Обновить" disabled={q.isFetching} onClick={refresh}>
+            <ActionButton label="Обновить" disabled={q.isFetching} onClick={refresh}>
               <RotateCw size={17} />
-            </IconButton>
+            </ActionButton>
             {tracks.length > 0 && (
               <>
-                <IconButton label="Перемешать" disabled={!playable} onClick={() => play(true)}>
+                <ActionButton label="Перемешать" disabled={!playable} onClick={() => play(true)}>
                   <Shuffle size={17} />
-                </IconButton>
-                <Button variant="primary" disabled={!playable} onClick={() => play(false)}>
-                  <IconPlay size={15} /> Слушать
-                </Button>
+                </ActionButton>
+                <ActionButton primary label="Слушать" disabled={!playable}
+                  onClick={() => play(false)}>
+                  <IconPlay size={16} aria-hidden />
+                </ActionButton>
               </>
             )}
           </div>
@@ -136,10 +137,9 @@ function FeedBody() {
         <EmptyState
           icon={<Rss size={26} />}
           title={browser || following ? 'Пока ничего нового' : 'Вы пока ни на кого не подписаны'}
-          text={browser ? 'Здесь появятся новые треки и репосты ваших подписок.' : following ? 'Здесь появятся новые треки, репосты и лайки тех, на кого вы подписаны.' : 'Подпишитесь на артистов — их треки, репосты и лайки появятся здесь.'}
         />
       )}
-      {all.length > 0 && !shown.length && <EmptyState title="Здесь пока пусто" text="Попробуйте другой фильтр." />}
+      {all.length > 0 && !shown.length && <EmptyState title="По этому фильтру ничего нет" />}
       {lists.length > 0 && (
         <Section title="Плейлисты и альбомы">
           <Carousel>

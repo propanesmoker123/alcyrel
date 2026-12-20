@@ -1,14 +1,12 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Bell, Check, ChevronLeft, ChevronRight, CircleAlert, Film, Puzzle, RefreshCw, Search, Shuffle, SlidersHorizontal, X } from 'lucide-react'
+import { Bell, Check, ChevronLeft, ChevronRight, CircleAlert, Film, Puzzle, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react'
 import { Children, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useChrome } from '../../app/chrome'
 import { useRouter } from '../../app/router'
 import { ScrollerContext } from '../../app/scroller'
 import { toast } from '../../app/toast'
-import { useUi } from '../../app/ui'
 import { Carousel, EmptyState, Section } from '../../components/cards'
 import { Button, Spinner } from '../../components/controls'
-import { IconPlay } from '../../components/Icons'
 import { PageHeader } from '../../components/PageHeader'
 import { SearchHeader, SearchPrompt } from '../../components/SearchResults'
 import { useHorizontalScroll } from '../../components/HScroll'
@@ -16,7 +14,6 @@ import { ServiceLogo } from '../../components/ServiceLogo'
 import { ServiceSignIn } from '../../components/ServiceSignIn'
 import signInCss from '../../components/ServiceSignIn.module.css'
 import { bridgeWaitingText, useExtensionBridge } from '../../onboarding/store'
-import { usePlayer } from '../../player/store'
 import type { Playlist, Track } from '../../vk/models'
 import {
   DEFAULT_YT_SEARCH_FILTERS,
@@ -30,7 +27,7 @@ import { useYtLocal } from '../../youtube/localStore'
 import { useYtSession } from '../../youtube/session'
 import type { YtChannelItem, YtChip } from '../../youtube/types'
 import s from './yt.module.css'
-import { playYouTubeTracks, YtChannelCard, YtPlaylistCard, YtVideoCard } from './YtVideoCard'
+import { YtChannelCard, YtPlaylistCard, YtVideoCard } from './YtVideoCard'
 
 export type YtYouTab = 'channel' | 'history' | 'playlists' | 'watch-later' | 'liked' | 'your-videos'
 
@@ -403,14 +400,7 @@ function YtHomeBody() {
 
   return (
     <div className={s.page}>
-      <PageHeader
-        title="Главная"
-        actions={allVideos.length ? (
-          <Button variant="primary" onClick={() => playYouTubeTracks(allVideos, 0, `YouTube · ${selectedChip.label}`)}>
-            <IconPlay size={14} /> Смотреть всё
-          </Button>
-        ) : undefined}
-      />
+      <PageHeader navigation title="Главная" />
       <ChipStrip label="Категории YouTube">
         {chips.map((chip) => {
           const active = chip.id === selectedChip.id
@@ -451,7 +441,7 @@ function YtHomeBody() {
               />
             </>
           ) : (
-            <EmptyState icon={<Film size={26} />} title="В этой категории пока пусто" text="Выберите другую категорию или воспользуйтесь поиском." />
+            <EmptyState icon={<Film size={26} />} title="В этой категории пока пусто" />
           )}
         </>
       )}
@@ -651,11 +641,11 @@ function YtSearchPageBody({ q: query }: { q: string }) {
 
       {trimmed && <YtSearchFiltersBar value={filters} onChange={setFilters} />}
 
-      {!trimmed && <SearchPrompt text="Найдите клип, трек, канал или плейлист на YouTube." />}
+      {!trimmed && <SearchPrompt />}
       {trimmed && res.isLoading && <VideoPlaceholder label="Ищем на YouTube" />}
       {trimmed && res.isError && <VideoProblem error={res.error} retry={() => void res.refetch()} />}
       {trimmed && res.data && nothingFound && !res.isError && (
-        <EmptyState icon={<Search size={24} />} title="Ничего не найдено" text="Измените запрос или параметры фильтра." />
+        <EmptyState icon={<Search size={24} />} title="Ничего не найдено" />
       )}
 
       {trimmed && res.data && !nothingFound && onlyChannels && (
@@ -794,38 +784,21 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
           <img className={s.channelBannerImg} src={heroBanner} alt="" referrerPolicy="no-referrer" />
         </div>
       )}
-      <div className={s.heroHeader}>
-        <div className={s.heroLeft}>
-          {heroAvatar ? (
-            <img className={s.heroAvatar} src={heroAvatar} alt="" referrerPolicy="no-referrer" />
-          ) : (
-            <ServiceLogo id="youtube" size={44} tone="dark" shape="circle" />
-          )}
-          <div className={s.heroTitles}>
-            <h1 className={s.heroTitle}>{pageTitle}</h1>
-            {heroSubtitle && <div className={s.heroSub}>{heroSubtitle}</div>}
+      {tab === 'channel' ? (
+        <div className={s.heroHeader}>
+          <div className={s.heroLeft}>
+            {heroAvatar ? (
+              <img className={s.heroAvatar} src={heroAvatar} alt="" referrerPolicy="no-referrer" />
+            ) : (
+              <ServiceLogo id="youtube" size={40} tone="dark" shape="circle" />
+            )}
+            <div className={s.heroTitles}>
+              <h1 className={s.heroTitle}>{pageTitle}</h1>
+              {heroSubtitle && <div className={s.heroSub}>{heroSubtitle}</div>}
+            </div>
           </div>
         </div>
-
-        {videos.length > 0 && (
-          <div className={s.heroActions}>
-            <Button variant="primary" onClick={() => playYouTubeTracks(videos, 0, tabMeta.label)}>
-              <IconPlay size={14} /> Смотреть всё
-            </Button>
-            <Button
-              onClick={() => {
-                usePlayer.getState().playList(videos, 0, {
-                  shuffle: true,
-                  source: { kind: 'list', service: 'youtube', label: tabMeta.label },
-                })
-                useUi.getState().openNowPlaying('queue')
-              }}
-            >
-              <Shuffle size={14} /> Перемешать
-            </Button>
-          </div>
-        )}
-      </div>
+      ) : <PageHeader navigation title={pageTitle} />}
 
       <ChipStrip label="Раздел Вы">
         {YOU_TABS.map((item) => {
@@ -1078,30 +1051,7 @@ function YtEntityPageBody({
           </div>
         </div>
       ) : (
-        <PageHeader
-          title={title}
-          subtitle={subtitle ?? undefined}
-          actions={
-            videos.length > 0 ? (
-              <>
-                <Button variant="primary" onClick={() => playYouTubeTracks(videos, 0, title)}>
-                  <IconPlay size={15} /> Играть
-                </Button>
-                <Button
-                  onClick={() => {
-                    usePlayer.getState().playList(videos, 0, {
-                      shuffle: true,
-                      source: { kind: 'list', service: 'youtube', label: title },
-                    })
-                    useUi.getState().openNowPlaying('queue')
-                  }}
-                >
-                  <Shuffle size={15} /> Перемешать
-                </Button>
-              </>
-            ) : undefined
-          }
-        />
+        <PageHeader title={title} subtitle={subtitle ?? undefined} />
       )}
 
       {chips.length > 1 && (

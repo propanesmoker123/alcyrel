@@ -45,7 +45,7 @@ function localShelves() {
 export async function runShowcase() {
   if (!isNativeWindow() || isTauri()) throw new Error('Expected the isolated Windows build')
   localShelves()
-  useSettings.getState().updateLyrics({ particles: true, particleStyle: 'mist', particleLevel: 'bright', karaokeStyle: 'silk' })
+  useSettings.getState().updateLyrics({ particles: true, particleStyle: 'petals', particleLevel: 'bright', karaokeStyle: 'silk' })
   useSettings.getState().update({ queueEffect: 'aurora' })
   const { items } = await vk.getTracks(vk.getMeId(), 0, 30)
   const track = items[4]

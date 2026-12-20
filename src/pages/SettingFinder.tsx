@@ -1,4 +1,5 @@
-import { ArrowRight, Search, X } from 'lucide-react'
+import { ArrowRight } from 'lucide-react'
+import { ExpandableSearch } from '../components/ExpandableSearch'
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { findSettings, TAB_LABELS, type SettingTarget } from './settingsIndex'
 import s from './Settings.module.css'
@@ -39,29 +40,16 @@ export function SettingFinder({ onPick }: { onPick: (target: SettingTarget) => v
     <div className={s.finder} onBlur={e => {
       if (!e.currentTarget.contains(e.relatedTarget)) setFocused(false)
     }}>
-      <Search size={16} aria-hidden="true" />
-      <input
-        ref={input}
-        role="combobox"
-        aria-label="Поиск по настройкам"
+      <ExpandableSearch inputRef={input} role="combobox" label="Поиск по настройкам"
         aria-autocomplete="list"
         aria-expanded={open}
         aria-controls={open ? list : undefined}
         aria-activedescendant={open && hits.length ? list + '-' + index : undefined}
         value={query}
-        autoComplete="off"
-        spellCheck={false}
-        placeholder="Поиск по настройкам"
         onFocus={() => setFocused(true)}
-        onChange={e => change(e.target.value)}
+        onChange={change}
         onKeyDown={onKeyDown}
       />
-      {query && (
-        <button type="button" aria-label="Очистить поиск настроек" className={s.clear}
-          onClick={() => { change(''); input.current?.focus() }}>
-          <X size={15} />
-        </button>
-      )}
       {open && (
         <div className={s.suggestions}>
           <div role="listbox" id={list} aria-label="Найденные настройки">

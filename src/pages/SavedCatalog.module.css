@@ -148,7 +148,6 @@
   .hero .sleeve { --size: 102px; }
 }
 @container collection (max-width: 610px) {
-  .shuffleLabel { display: none; }
   .hero .sleeve { --size: 80px; }
   .actions { gap: 7px; }
 }

@@ -28,6 +28,12 @@ describe('Settings search', () => {
     }
     for (const title of Object.values(HOTKEY_LABELS)) expect(findSettings(title)[0]).toEqual({ tab: 'hotkeys', title })
   })
+  it('indexes the restored particle names and automatic mode', () => {
+    for (const name of ['дождь', 'сакура', 'шёлковый туман', 'метеорный поток', 'кольца сатурна', 'искры', 'снег']) {
+      expect(findSettings(name)).toContainEqual({ tab: 'appearance', title: 'Вид фоновых частиц' })
+    }
+    expect(findSettings('авто под трек')).toContainEqual({ tab: 'appearance', title: 'Вид фоновых частиц' })
+  })
   it('covers every section without duplicate results', () => {
     for (const [tab, label] of Object.entries(TAB_LABELS)) {
       const hits = findSettings(label).filter(x => x.tab === tab)

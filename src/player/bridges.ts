@@ -111,7 +111,7 @@ export function startBridges(actions: BridgeActions) {
     lastKey = key
     lastCover = cover
     const seq = ++accentSeq
-    if (!cover) {
+    if (!cover || useSettings.getState().lowPower) {
       applyAccent(null)
       pushIsland()
       return
@@ -221,8 +221,12 @@ export function startBridges(actions: BridgeActions) {
   })
 
   // Heartbeat keeps the island's interpolation honest while playing.
+  let heartbeatTick = 0
   setInterval(() => {
-    if (!useSettings.getState().island.enabled) return
+    const st = useSettings.getState()
+    if (!st.island.enabled) return
+    heartbeatTick += 1
+    if (st.lowPower && heartbeatTick % 2 !== 0) return
     const sp = useSpotify.getState()
     if (usePlayer.getState().isPlaying || (sp.owner && sp.playing)) pushState(false)
   }, 2000)
@@ -248,7 +252,10 @@ export function startBridges(actions: BridgeActions) {
         pushWave()
       }
     }
-    if (st.accent !== prev.accent) applyAccent(artworkColor)
+    if (st.accent !== prev.accent || (st.lowPower !== prev.lowPower && !st.lowPower)) {
+      if (!st.lowPower && prev.lowPower) syncAccentForCurrent(usePlayer.getState())
+      else applyAccent(artworkColor)
+    }
     if (st.accent !== prev.accent || st.lowPower !== prev.lowPower) pushState(true)
   })
 

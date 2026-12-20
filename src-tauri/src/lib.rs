@@ -176,6 +176,14 @@ extern "system" {
     ) -> i32;
 }
 
+pub(crate) fn is_main_fullscreen(app: &tauri::AppHandle) -> bool {
+    app.state::<FullscreenState>()
+        .0
+        .lock()
+        .map(|g| g.active)
+        .unwrap_or(false)
+}
+
 #[tauri::command]
 fn window_is_fullscreen(app: tauri::AppHandle) -> bool {
     let st = app.state::<FullscreenState>();
@@ -290,16 +298,19 @@ async fn window_fullscreen(app: tauri::AppHandle, fullscreen: Option<bool>) -> R
                         SetWindowLongPtrW(hwnd, GWL_STYLE, fs_style);
 
                         let m = mi.rcMonitor;
+                        let mon_w = m.right - m.left;
+                        let mon_h = m.bottom - m.top;
                         SetWindowPos(
                             hwnd,
                             HWND_TOP,
                             m.left,
                             m.top,
-                            m.right - m.left,
-                            m.bottom - m.top,
+                            mon_w,
+                            mon_h,
                             SWP_FRAMECHANGED | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
                         );
                         g.active = true;
+                        youtube::player::sync_fullscreen_bounds(&app_clone, true, mon_w, mon_h);
                     } else {
                         let _ = DwmSetWindowAttribute(
                             hwnd,
@@ -340,6 +351,7 @@ async fn window_fullscreen(app: tauri::AppHandle, fullscreen: Option<bool>) -> R
                             );
                         }
                         g.active = false;
+                        youtube::player::sync_fullscreen_bounds(&app_clone, false, 0, 0);
                     }
 
                     let _ = DwmSetWindowAttribute(
@@ -417,6 +429,7 @@ pub fn run() {
         .manage(spotify::SpotifyState::new())
         .manage(spotify::oauth::BrowserSession::new())
         .manage(youtube::YouTubeState::new())
+        .manage(youtube::YtPlayerState::new())
         .register_asynchronous_uri_scheme_protocol("ytstream", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let webview_label = ctx.webview_label().to_owned();
@@ -464,6 +477,10 @@ pub fn run() {
             youtube::yt_like,
             youtube::yt_watch_later_edit,
             youtube::yt_subscribe,
+            youtube::player::yt_player_play,
+            youtube::player::yt_player_control,
+            youtube::player::yt_player_state,
+            youtube::player::yt_player_bounds,
             youtube::audio_stream_register,
             http::set_user_agent,
             island::island_set_hit_rect,

@@ -6,6 +6,7 @@ import { formatTime } from '../lib/format'
 import { resample } from '../player/peaks'
 import { useWaveform } from '../player/waveformStore'
 import { passageLimit, passagePoint, passageTime, shortest, validPassage, type Passage, type PassageSource } from './repeatPassage'
+import { PassageHandles } from './PassageHandles'
 import type { PassageControl } from './usePassage'
 import s from './PassagePicker.module.css'
 
@@ -35,7 +36,7 @@ const PassageWave = memo(function PassageWave({ trackKey, start, end }: {
     return 'M' + (i * 3 + 1.5) + ' ' + (22 - height) + 'v' + (height * 2)
   }).join(''), [peaks])
   return (
-    <svg viewBox="0 0 360 44" preserveAspectRatio="none" focusable="false">
+    <svg aria-hidden viewBox="0 0 360 44" preserveAspectRatio="none" focusable="false">
       <defs>
         <linearGradient id={gradient} x1={start} x2={end}>
           <stop stopColor="var(--passage)" />
@@ -139,10 +140,12 @@ function PassageDialog({ trackKey, model, source, duration, position, initial }:
         <span>{formatTime(position)} <span className={s.total}>/ {formatTime(duration)}</span></span>
         <strong>{valid ? 'Фрагмент ' + stamp(span) : 'Выберите границы'}</strong>
       </div>
-      <div className={s.map} aria-hidden>
+      <div className={s.map} role="group" aria-label="Границы фрагмента">
         <PassageWave trackKey={trackKey} start={valid ? from / duration : 0} end={valid ? to / duration : 0} />
-        {valid && <span style={{ left: (from / duration * 100) + '%', width: (span / duration * 100) + '%' }} />}
-        <i style={{ left: (Math.min(position / duration, 1) * 100) + '%' }} />
+        {valid && <span aria-hidden style={{ left: (from / duration * 100) + '%', width: (span / duration * 100) + '%' }} />}
+        <i aria-hidden style={{ left: (Math.min(position / duration, 1) * 100) + '%' }} />
+        <PassageHandles duration={duration} range={valid ? { from, to } : initial}
+          onChange={next => { setA(passageTime(next.from)); setB(passageTime(next.to)) }} />
       </div>
       <div className={s.points}>
         {point('A')}
@@ -159,7 +162,7 @@ function PassageDialog({ trackKey, model, source, duration, position, initial }:
         ))}
       </div>
       <p id={warning} className={s.note} data-invalid={!!error || undefined} role="status" aria-atomic="true">
-        {error || '↑ и ↓: шаг 0,1 с. С Shift: 1 с.'}
+        {error || 'Перетяните границы на волне или введите время.'}
       </p>
       <footer className={s.foot}>
         <button type="button" onClick={model.active ? model.stop : model.cancel}>
@@ -177,7 +180,7 @@ export function PassagePicker(props: EditorProps & { dragging: boolean }) {
   const { model, dragging } = props
   const { active, draft, interrupted } = model
   const bounds = active ? stamp(active.from) + ' – ' + stamp(active.to) : ''
-  const label = active ? 'Изменить повтор фрагмента: ' + bounds : 'Повтор фрагмента A–B'
+  const label = active ? 'Изменить повтор фрагмента: ' + bounds : 'Повтор фрагмента'
   const trigger = useRef<HTMLButtonElement>(null)
   const hadDraft = useRef(false)
   useLayoutEffect(() => {
@@ -196,11 +199,6 @@ export function PassagePicker(props: EditorProps & { dragging: boolean }) {
         aria-expanded={!!draft} aria-label={label} title={interrupted ? 'Повтор остановлен. Проверьте позицию и попробуйте снова.' : label}
         onClick={model.open}>
         <IconPassage size={18} />
-        <span className={s.ab}>A–B</span>
-        {active && <>
-          <span className={s.bounds} data-long={bounds.length > 17 || undefined}>{bounds}</span>
-          <span className={s.span}>{stamp(active.to - active.from)}</span>
-        </>}
       </button>
       {active && <button type="button" className={s.stop} title="Выключить повтор фрагмента"
         aria-label="Выключить повтор фрагмента"

@@ -31,6 +31,7 @@ import { useRouter } from '../app/router'
 import { useScroller } from '../app/scroller'
 import { useSession } from '../app/session'
 import { useSheet } from '../app/sheetStore'
+import { useReleaseTheme } from '../app/useReleaseTheme'
 import { renameDevice, unlinkAll, unlinkHere, useDevices } from '../connect/devices'
 import { onlineDevices } from '../connect/logic'
 import { toast } from '../app/toast'
@@ -53,6 +54,7 @@ import {
   PARTICLE_STYLES,
   PARTICLE_STYLE_META,
   WALLPAPER_PRESETS,
+  selectedParticleStyle,
   useSettings,
   type KaraokeStyle,
   type ParticleStyle,
@@ -482,6 +484,7 @@ function useMonitors() {
 
 function AboutRow() {
   const { phase, version, error, progress, check, install } = useUpdates()
+  const theme = useReleaseTheme(phase === 'available' || phase === 'downloading')
   const [current, setCurrent] = useState(appVersion)
   useEffect(() => {
     if (!isTauri()) return
@@ -509,7 +512,7 @@ function AboutRow() {
               ? error || 'Не удалось обновить. Повторите позже.'
               : isTauri() ? 'Музыкальный плеер для Windows' : 'Проверка обновлений доступна в приложении для Windows'
   return (
-    <div role="group" aria-label="Версия" data-setting="Версия" tabIndex={-1} className={`${s.row} ${s.accountRow} ${s.versionCard}`}>
+    <div role="group" aria-label="Версия" data-setting="Версия" tabIndex={-1} className={`${s.row} ${s.accountRow} ${s.versionCard}`} {...theme}>
       <div className={s.accountInfo}>
         <div className={s.accountIcon} aria-hidden="true">
           <img src={appIcon} alt="" style={{ borderRadius: 9 }} />
@@ -557,6 +560,7 @@ export function SettingsPage() {
   }, [pending, tab])
 
   const st = useSettings()
+  const part = selectedParticleStyle(st.lyrics)
   const devices = useDevices()
   const online = onlineDevices(devices.devices, Date.now())
   const failed = useHotkeyStatus((h) => h.failed)
@@ -739,18 +743,12 @@ export function SettingsPage() {
             </Group>
 
             <Group title="Частицы">
-              <Row title="Фоновые частицы и свет" sub="Можно менять и в плеере: Текст → Частицы">
-                <Switch label="Фоновые частицы и свет" checked={st.lyrics.particles} onChange={(v) => st.updateLyrics({ particles: v })} />
-              </Row>
-              <Row title="Вид фоновых частиц" sub={st.lyrics.particles
-                ? PARTICLE_STYLE_META[st.lyrics.particleStyle].desc
-                : 'Включите частицы, чтобы выбрать эффект'}>
+              <Row title="Вид фоновых частиц" sub={PARTICLE_STYLE_META[part].desc}>
                 <select
                   className={s.select}
                   aria-label="Вид фоновых частиц"
-                  value={st.lyrics.particleStyle}
-                  disabled={!st.lyrics.particles}
-                  onChange={(e) => st.updateLyrics({ particleStyle: e.target.value as ParticleStyle })}
+                  value={part}
+                  onChange={(e) => st.setParticleStyle(e.target.value as ParticleStyle)}
                 >
                   {PARTICLE_STYLES.map((style) => (
                     <option key={style} value={style}>
@@ -769,7 +767,7 @@ export function SettingsPage() {
               <button type="button" onClick={() => setPending({ tab, title: 'Показывать остров' })}>Мини-плеер <ChevronDown size={13} /></button>
             }>
               <SleepTimerRow />
-              <Row title="Облегчённый режим" sub="Меньше анимации и нагрузки на компьютер">
+              <Row title="Облегчённый режим" sub="Отключает размытие, анимации, живой фон, предзагрузку треков и анализ аудиоволны">
                 <Switch label="Облегчённый режим" checked={st.lowPower} onChange={(v) => st.update({ lowPower: v })} />
               </Row>
               <Row title="Выравнивание громкости" sub="Коррекция уровня звука для каждого сервиса">

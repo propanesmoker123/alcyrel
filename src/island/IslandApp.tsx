@@ -2,7 +2,7 @@ import { LocateFixed, Minus, Pin, PinOff, Users } from 'lucide-react'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState, type WheelEvent } from 'react'
 import { Artwork } from '../components/Artwork'
-import { EqualizerBars, IconButton, Spinner } from '../components/controls'
+import { EqualizerBars, IconButton, PlaybackLoader } from '../components/controls'
 import { IconBackward, IconCheck, IconForward, IconPause, IconPlay, IconPlus, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
 import { WaveformScrubber } from '../components/Waveform'
@@ -70,7 +70,7 @@ async function watchMoves() {
 
 /** What the player is doing right now: loading, playing (live bars) or paused. */
 function StatusGlyph({ st, accent, size, animate = true }: { st: PlayerSnapshot; accent: string; size: number; animate?: boolean }) {
-  if (st.isLoading) return <Spinner size={size} />
+  if (st.isLoading) return <PlaybackLoader size={size} />
   if (st.isPlaying) return <EqualizerBars playing={animate} height={size} width={size > 15 ? 3.5 : 3} color={accent} />
   return (
     <span className={s.paused} aria-label="Пауза">
@@ -233,8 +233,8 @@ function Expanded({ st, accent, locked, moved, waveColor, visible, reduced }: { 
         <IconButton size={38} plain label="Предыдущий" onClick={() => send({ type: 'prev' })}>
           <IconBackward size={24} />
         </IconButton>
-        <IconButton size={44} plain label={st.isPlaying || st.isLoading ? 'Пауза' : 'Играть'} onClick={() => send({ type: 'toggle' })}>
-          {st.isLoading ? <Spinner size={22} /> : st.isPlaying ? <IconPause size={30} /> : <IconPlay size={30} />}
+        <IconButton size={44} plain label={st.isPlaying || st.isLoading ? 'Пауза' : 'Играть'} aria-busy={st.isLoading || undefined} onClick={() => send({ type: 'toggle' })}>
+          {st.isLoading ? <PlaybackLoader size={22} /> : st.isPlaying ? <IconPause size={30} /> : <IconPlay size={30} />}
         </IconButton>
         <IconButton size={38} plain label="Следующий" onClick={() => send({ type: 'next' })}>
           <IconForward size={24} />

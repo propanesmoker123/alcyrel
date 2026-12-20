@@ -1,4 +1,4 @@
-/* All nine looks sample one normalized, audio-clock-driven value. Pausing or seeking
+/* The nine looks sample one normalized, audio-clock-driven value. Pausing or seeking
    does not leave a timer, animation or offset running independently of the song. */
 .glyph {
   --wp: calc(var(--progress, 0) * 100%);

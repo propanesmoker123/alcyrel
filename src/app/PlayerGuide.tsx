@@ -2,6 +2,7 @@ import { AudioLines, Clock3, Image, Keyboard, Pause, Play, Search, X, type Lucid
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as Key } from 'react'
 import { IconButton } from '../components/controls'
 import { IconPassage } from '../components/Icons'
+import { OPEN_PANEL_FIND } from '../components/PanelFind'
 import { cycleDialogFocus } from '../components/useModalFocus'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { useWindowVisibility } from '../lib/windowVisibility'
@@ -28,7 +29,7 @@ function entry(action: PlayerAction, { playing, lyrics, caption }: Props): Entry
   switch (action) {
     case 'toggle': return { name: playing ? 'Пауза' : 'Играть', hint: caption, icon: playing ? Pause : Play, keys: ['Alt', 'K'] }
     case 'time': return { name: 'Перейти к моменту', hint: 'Время: 1:23 или 83. Сдвиг: +10 или −5', icon: Clock3, keys: ['Alt', 'T'] }
-    case 'passage': return { name: 'Повтор фрагмента A–B', hint: 'Выберите начало и конец отрывка', icon: IconPassage, keys: ['Alt', 'B'] }
+    case 'passage': return { name: 'Повтор фрагмента', hint: 'Перетяните границы на волне или введите время', icon: IconPassage, keys: ['Alt', 'B'] }
     case 'find': return lyrics
       ? { name: 'Поиск по тексту', hint: 'Найдите слово или целую фразу', icon: Search, keys: ['Ctrl', 'F'] }
       : { name: 'Поиск по очереди', hint: 'Название, исполнитель или номер: #7', icon: Search, keys: ['Ctrl', 'F'] }
@@ -50,6 +51,7 @@ function activateControl(node: HTMLElement) {
   node.focus({ preventScroll: true })
   if (node instanceof HTMLInputElement) node.select()
   else if (node instanceof HTMLButtonElement) node.click()
+  else if (node.dataset.playerCommand === 'find') node.dispatchEvent(new Event(OPEN_PANEL_FIND))
 }
 
 function foreground(sheet: HTMLElement, event: KeyboardEvent) {

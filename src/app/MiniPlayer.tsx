@@ -4,7 +4,7 @@ import { albumMenuItems } from '../albums/addMenu'
 import { Artwork } from '../components/Artwork'
 import { EqualizerButton } from '../components/EqualizerPopover'
 import { DevicesButton, openDevicesPanel } from '../connect/DevicesPanel'
-import { IconButton, Spinner } from '../components/controls'
+import { IconButton, PlaybackLoader } from '../components/controls'
 import { IconBackward, IconEqualizer, IconForward, IconLyrics, IconNote, IconPause, IconPlay, IconQueue, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
 import { AlbumAddButton, HeartButton, SoundCloudTrackLink } from '../components/TrackButtons'
@@ -220,7 +220,16 @@ export function MiniPlayer() {
                 type="button"
                 className={s.artButton}
                 data-player-art
-                onClick={() => openNowPlaying(current.service === 'youtube' ? 'queue' : undefined)}
+                onClick={() => {
+                  if (current.service === 'youtube') {
+                    const ui = useUi.getState()
+                    ui.setVideoTheater(true)
+                    ui.setTab('queue')
+                    ui.openNowPlaying()
+                  } else {
+                    openNowPlaying()
+                  }
+                }}
                 aria-label="Открыть «Сейчас играет»"
               >
                 <Artwork crossfade src={current.cover?.s || current.cover?.m || current.cover?.l} size={52} radius={8} seed={current.key} />
@@ -263,8 +272,8 @@ export function MiniPlayer() {
             <IconButton size={36} plain label="Предыдущий" onClick={() => prev()} disabled={locked}>
               <IconBackward size={22} />
             </IconButton>
-            <IconButton className={s.play} size={40} plain label={isPlaying || isLoading ? 'Пауза' : 'Играть'} onClick={toggle} disabled={!current}>
-              {isLoading ? <Spinner size={20} /> : isPlaying ? <IconPause size={26} /> : <IconPlay size={26} />}
+            <IconButton className={s.play} size={40} plain label={isPlaying || isLoading ? 'Пауза' : 'Играть'} aria-busy={isLoading || undefined} onClick={toggle} disabled={!current}>
+              {isLoading ? <PlaybackLoader /> : isPlaying ? <IconPause size={26} /> : <IconPlay size={26} />}
             </IconButton>
             <IconButton size={36} plain label="Следующий" onClick={() => next(true)} disabled={locked}>
               <IconForward size={22} />

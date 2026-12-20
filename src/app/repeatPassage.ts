@@ -42,6 +42,16 @@ export function validPassage(passage: Passage, duration: number) {
     to - from + 1e-8 >= shortest && to <= passageLimit(duration)
 }
 
+/** Work in milliseconds so a 1.5 s segment stays valid even when the
+ * opposite endpoint was entered manually with sub-second precision. */
+export function movePassageEdge(range: Passage, edge: keyof Passage, seconds: number, duration: number): Passage {
+  if (!Number.isFinite(seconds) || !validPassage(range, duration)) return range
+  const min = edge === 'from' ? 0 : range.from + shortest
+  const max = edge === 'from' ? range.to - shortest : passageLimit(duration)
+  const value = Math.max(Math.round(min * 1000), Math.min(Math.round(max * 1000), Math.round(seconds * 1000)))
+  return { ...range, [edge]: value / 1000 }
+}
+
 /** A preset near the end moves both handles rather than making a tiny loop. */
 export function passageWindow(position: number, duration: number, span = 12): Passage | null {
   const last = Math.round(passageLimit(duration) * 1000)

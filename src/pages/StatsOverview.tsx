@@ -1,5 +1,7 @@
 import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Flame, Headphones, Play, Undo2, X } from 'lucide-react'
-import { memo, useId, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { memo, useId, useRef, type CSSProperties } from 'react'
+import { Hint } from '../components/Hint'
+import { useChartCursor } from './useChartCursor'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { pluralRu } from '../lib/format'
@@ -118,16 +120,6 @@ export function Summary({ view }: { view: ListeningView }) {
   )
 }
 
-function chartKey(event: KeyboardEvent<HTMLElement>) {
-  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
-  const buttons = Array.from(event.currentTarget.querySelectorAll('button'))
-  const next = choiceIndex(event.key, buttons.indexOf(event.target as HTMLButtonElement), buttons.length)
-  if (next === null) return
-  event.preventDefault()
-  event.stopPropagation()
-  buttons[next].focus()
-}
-
 export function MeasurePicker({ view, label }: { view: ListeningView; label: string }) {
   const { report, tint } = view
   const plays = tint.metric === 'plays'
@@ -155,21 +147,18 @@ export function Activity({ view }: { view: ListeningView }) {
   const { overview: r, focused, archived, toggle } = view
   const chart = useRef<HTMLDivElement>(null)
   const focusChart = () => chart.current?.querySelector<HTMLButtonElement>('button[tabindex="0"]')?.focus({ preventScroll: true })
-  const [hover, setHover] = useState<number | null>(null)
-  const [focus, setFocus] = useState<number | null>(null)
   const { metric, selected, timeline, pin } = view.tint
   const plays = metric === 'plays'
   const measures = r.buckets.map(b => plays ? b.plays : b.seconds)
   const max = Math.max(...measures)
   const pinned = focused ? r.buckets.findIndex(b => b.from === view.report.from) : -1
-  const cursor = focus ?? (pinned >= 0 ? pinned : measures.lastIndexOf(max))
-  const active = hover ?? cursor
+  const cursor = useChartCursor(pinned >= 0 ? pinned : measures.lastIndexOf(max))
+  const active = cursor.active
   const current = r.buckets[active] ?? r.buckets[0]
   const hasRecord = (b: typeof current) => Boolean(b.seconds || b.plays)
   const value = (b: typeof current) => !hasRecord(b) ? 'Нет записей' :
     plays ? playCount(b.plays) : b.seconds ? duration(b.seconds) : 'Время не сохранено'
   const canSelect = r.span > 1
-  const month = r.period === 365
   const serviceValue = (i: number) => {
     const n = timeline?.[i]?.[metric] ?? 0
     return n ? (plays ? playCount(n) : duration(n)) : 'Нет записей'
@@ -180,21 +169,23 @@ export function Activity({ view }: { view: ListeningView }) {
         <h2>Активность{focused && <small className={s.distinct}>{periods[r.period]}</small>}</h2>
         <MeasurePicker view={view} label="Показатель" />
       </div>
+      {cursor.anchor && <Hint anchor={cursor.anchor}>
+        <small>{bucketLabel(current)}</small>
+        <strong>{value(current)}</strong>
+        {selected && <small>{selected.name} · {serviceValue(active)}</small>}
+      </Hint>}
       <div className={s.detail} onKeyDown={event => {
         if (event.key === 'Escape' && event.target instanceof HTMLButtonElement) focusChart()
       }}>
-        <span>{bucketLabel(current)}</span><strong>{value(current)}</strong>
         {selected ? <button type="button" className={s.mark} style={{ '--brand': selected.color } as CSSProperties}
           aria-label={'Снять подсветку: ' + selected.name}
-          title={selected.name + ' · ' + serviceValue(active) + ' · Снять подсветку'} onClick={() => { focusChart(); pin(null) }}>
-          <ServiceLogo id={selected.id} size={14} />{serviceValue(active)}<X size={12} aria-hidden />
+          title={'Снять подсветку: ' + selected.name} onClick={() => { focusChart(); pin(null) }}>
+          <ServiceLogo id={selected.id} size={14} />{selected.name}<X size={12} aria-hidden />
         </button> : focused ? <button type="button" onClick={() => { focusChart(); view.reset() }}>{back[r.period]}</button>
-          : canSelect && <span className={s.selectHint}>{month ? 'Выберите месяц' : 'Выберите день'}</span>}
+          : null}
       </div>
       <div ref={chart} className={s.chart} data-period={r.period} data-tint={selected?.id}
-        style={selected ? { '--brand': selected.color } as CSSProperties : undefined} role="group" aria-label="Активность по датам" onKeyDown={chartKey}
-        onMouseLeave={() => setHover(null)}
-        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocus(null) }}>
+        style={selected ? { '--brand': selected.color } as CSSProperties : undefined} role="group" aria-label="Активность по датам" {...cursor.group}>
         {r.buckets.map((b, i) => {
           const chosen = i === pinned
           const available = canSelect && hasRecord(b)
@@ -203,11 +194,9 @@ export function Activity({ view }: { view: ListeningView }) {
           const overlay = selected ? ' · ' + selected.name + ': ' + serviceValue(i) : ''
           const share = timeline && measures[i] ? Math.min(1, timeline[i][metric] / measures[i]) : 0
           return (
-            <button type="button" key={b.from} tabIndex={cursor === i ? 0 : -1}
+            <button type="button" key={b.from} {...cursor.bar(i)}
               data-current={i === active || undefined} aria-pressed={chosen} aria-disabled={!available}
-              onMouseEnter={() => setHover(i)} onClick={() => { if (available) toggle(b.from) }}
-              onFocus={() => { setHover(null); setFocus(i) }}
-              title={date + ' · ' + value(b) + overlay + hint}
+              onClick={() => { if (available) toggle(b.from) }}
               aria-label={date + ', ' + (hasRecord(b) ? [b.seconds ? duration(b.seconds) : '', playCount(b.plays)].filter(Boolean).join(', ') : 'нет записей') + overlay + hint}>
               <span className={s.column}><i style={{ '--ratio': measures[i] ? Math.max(.045, measures[i] / max) : .03 } as CSSProperties}
                 data-empty={!measures[i] || undefined}>

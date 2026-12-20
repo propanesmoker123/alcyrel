@@ -22,7 +22,7 @@ export function Explore() {
 
   return (
     <>
-      <PageHeader title="Обзор" />
+      <PageHeader navigation title="Обзор" />
       {loading && (
         <>
           <CardsSkeleton />

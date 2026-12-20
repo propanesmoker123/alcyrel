@@ -136,9 +136,8 @@ export function SavedCatalog({ lists }: { lists: LocalPlaylist[] }) {
   const grid = useRef<HTMLDivElement>(null)
   return (
     <div className={s.catalog} onKeyDown={search.onKey}>
-      <PageHeader title="Мои плейлисты" subtitle={lists.length ? playlistCount(lists.length) + ' на этом устройстве' : undefined} />
-      {!lists.length ? <EmptyState icon={<ListMusic size={26} />} title="Здесь появятся ваши подборки"
-        text="Откройте очередь в «Сейчас играет» и нажмите «Сохранить очередь в плейлист»." /> : <>
+      <PageHeader navigation title="Мои плейлисты" subtitle={lists.length ? playlistCount(lists.length) : undefined} />
+      {!lists.length ? <EmptyState icon={<ListMusic size={26} />} title="Нет сохранённых плейлистов" /> : <>
         <ShelfBar search={search} label="Поиск по плейлистам" placeholder="Плейлист, трек или исполнитель"
           order={order} orders={playlistOrders} onOrder={setOrder}
           enter={() => grid.current?.querySelector<HTMLButtonElement>('[data-open-at][tabindex="0"]')?.focus()} />

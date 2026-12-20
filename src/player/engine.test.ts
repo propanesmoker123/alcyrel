@@ -1590,4 +1590,182 @@ describe('Engine crossfade', () => {
     engine.load('spotify:track:4cOdK2wGLETKBW3PvgPWqT', 0, false)
     expect(engine.eqMode).toBe('spotify')
   })
+
+  test('yt-webview fallback plays, tracks progress/qualities, emits ended, and hides bounds on stop', async () => {
+    const vid = '1Ue4_fqWGS8'
+    const calls: { cmd: string; payload: unknown }[] = []
+    let rawState: Record<string, unknown> = {
+      ready: true,
+      videoId: vid,
+      playing: true,
+      paused: false,
+      buffering: false,
+      ended: false,
+      position: 12.5,
+      duration: 210,
+      buffered: 45,
+      quality: 'hd1080',
+      qualities: ['hd1080', 'hd720', 'large'],
+      videoWidth: 1920,
+      videoHeight: 1080,
+      adPlaying: false,
+    }
+    const onEnded = vi.fn()
+    const offEnded = engine.on('ended', onEnded)
+    try {
+      await withInvokeMock(async (cmd, payload) => {
+        calls.push({ cmd: String(cmd), payload })
+        if (cmd === 'yt_player_play') return true
+        if (cmd === 'yt_player_state') return rawState
+        return true
+      }, async () => {
+        engine.load(`yt-webview:${vid}`, 0, true)
+        expect(engine.isYtWebview).toBe(true)
+        expect(engine.isRemoteClock).toBe(true)
+
+        await vi.advanceTimersByTimeAsync(450)
+        expect(engine.playing).toBe(true)
+        expect(engine.waiting).toBe(false)
+        expect(engine.duration).toBe(210)
+        expect(engine.position).toBeGreaterThanOrEqual(12.5)
+        expect(engine.ytWebviewInfo.quality).toBe('hd1080')
+        expect(engine.ytWebviewInfo.qualities).toEqual(['hd1080', 'hd720', 'large'])
+
+        engine.setPlaybackRate(1.5)
+        expect(calls.some((c) => c.cmd === 'yt_player_control' && (c.payload as { action?: string }).action === 'rate')).toBe(true)
+
+        rawState = { ...rawState, playing: false, ended: true, position: 210 }
+        await vi.advanceTimersByTimeAsync(450)
+        expect(onEnded).toHaveBeenCalledTimes(1)
+
+        engine.stop()
+        expect(engine.isYtWebview).toBe(false)
+        expect(calls.some((c) => c.cmd === 'yt_player_control' && (c.payload as { action?: string }).action === 'stop')).toBe(true)
+        expect(calls.some((c) => c.cmd === 'yt_player_bounds' && (c.payload as { visible?: boolean }).visible === false)).toBe(true)
+      })
+    } finally {
+      offEnded()
+      engine.setPlaybackRate(1)
+    }
+  })
+
+  test('yt-webview fallback surfaces fatal LOGIN_REQUIRED session errors instead of hanging', async () => {
+    const vid = '1Ue4_fqWGS8'
+    const onError = vi.fn()
+    const offError = engine.on('error', onError)
+    try {
+      await withInvokeMock(async (cmd) => {
+        if (cmd === 'yt_player_play') return true
+        if (cmd === 'yt_player_state') {
+          return {
+            ready: false,
+            videoId: vid,
+            playing: false,
+            buffering: false,
+            ended: false,
+            error: 'Sign in to confirm',
+            errorStatus: 'LOGIN_REQUIRED',
+          }
+        }
+        return true
+      }, async () => {
+        engine.load(`yt-webview:${vid}`, 0, true)
+        await vi.advanceTimersByTimeAsync(3000)
+        expect(onError).toHaveBeenCalledOnce()
+        expect(engine.lastErrorKind).toBe('fatal')
+        expect(engine.lastError).toMatch(/Alcyrel Мост/)
+      })
+    } finally {
+      offError()
+    }
+  })
+
+  test('yt-webview ignores outgoing video state during track switch, resets interaction seqs on bridge reload, and stops when loaded paused', async () => {
+    const vidA = 'aaaaaaaaaaa'
+    const vidB = 'bbbbbbbbbbb'
+    const calls: { cmd: string; payload: unknown }[] = []
+    let rawState: Record<string, unknown> = {
+      bridgeInstance: 'inst-1',
+      ready: true,
+      frameReady: true,
+      videoId: vidA,
+      requestedVideoId: vidA,
+      playing: true,
+      paused: false,
+      buffering: false,
+      ended: false,
+      position: 95,
+      duration: 300,
+      buffered: 120,
+      userFullscreenSeq: 0,
+      userToggleSeq: 0,
+      lastUserToggle: '',
+    }
+    const onEnded = vi.fn()
+    const onFs = vi.fn()
+    const onToggle = vi.fn()
+    const offEnded = engine.on('ended', onEnded)
+    engine.onYtWebviewFullscreenToggle = onFs
+    engine.onYtWebviewUserToggle = onToggle
+    try {
+      await withInvokeMock(async (cmd, payload) => {
+        calls.push({ cmd: String(cmd), payload })
+        if (cmd === 'yt_player_play') return true
+        if (cmd === 'yt_player_state') return rawState
+        return true
+      }, async () => {
+        engine.load(`yt-webview:${vidA}`, 0, true)
+        await vi.advanceTimersByTimeAsync(250)
+        expect(engine.playing).toBe(true)
+        expect(engine.duration).toBe(300)
+
+        // Trigger double-click fullscreen & user pause in bridge instance 1
+        rawState = { ...rawState, userFullscreenSeq: 1, userToggleSeq: 1, lastUserToggle: 'pause' }
+        await vi.advanceTimersByTimeAsync(250)
+        expect(onFs).toHaveBeenCalledTimes(1)
+        expect(onToggle).toHaveBeenCalledWith(false)
+
+        // Switch to vidB while poll still returns outgoing vidA ended state
+        rawState = { ...rawState, videoId: vidA, requestedVideoId: vidA, playing: false, ended: true, position: 300, duration: 300 }
+        engine.load(`yt-webview:${vidB}`, 0, true)
+        await vi.advanceTimersByTimeAsync(250)
+        expect(onEnded).not.toHaveBeenCalled()
+        expect(engine.playing).toBe(false)
+        expect(engine.duration).toBe(0)
+
+        // After full navigation reload (new bridgeInstance), seq=1 must fire again!
+        rawState = {
+          bridgeInstance: 'inst-2',
+          ready: true,
+          frameReady: true,
+          videoId: vidB,
+          requestedVideoId: vidB,
+          playing: true,
+          paused: false,
+          buffering: false,
+          ended: false,
+          position: 2,
+          duration: 180,
+          buffered: 20,
+          userFullscreenSeq: 1,
+          userToggleSeq: 0,
+          lastUserToggle: '',
+        }
+        await vi.advanceTimersByTimeAsync(250)
+        expect(onFs).toHaveBeenCalledTimes(2)
+        expect(engine.playing).toBe(true)
+        expect(engine.duration).toBe(180)
+
+        // Loading a new yt-webview track with autoplay=false must stop the previous playing video
+        calls.length = 0
+        engine.load(`yt-webview:${vidA}`, 0, false)
+        expect(calls.some((c) => c.cmd === 'yt_player_control' && (c.payload as { action?: string }).action === 'stop')).toBe(true)
+      })
+    } finally {
+      offEnded()
+      engine.onYtWebviewFullscreenToggle = null
+      engine.onYtWebviewUserToggle = null
+      engine.stop()
+    }
+  })
 })

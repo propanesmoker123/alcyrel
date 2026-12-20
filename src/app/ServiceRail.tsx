@@ -8,6 +8,7 @@ import { ServiceLogo } from '../components/ServiceLogo'
 import { routeSection, useRouter } from './router'
 import { SERVICES, useService } from './service'
 import { useSession } from './session'
+import { useUi } from './ui'
 import s from './ServiceRail.module.css'
 
 /** Use manual activation: exploring the rail shouldn't open a login or load another catalog. */
@@ -27,6 +28,7 @@ function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
 
 /** The column of services at the window's left edge (like servers in Discord). */
 export function ServiceRail() {
+  const fullscreen = useUi(u => u.fullscreen)
   const current = useService((x) => x.current)
   const select = useService((x) => x.select)
   const vkPhase = useSession((x) => x.phase)
@@ -39,7 +41,7 @@ export function ServiceRail() {
   const mine = section === 'mine'
   return (
     <nav className={s.rail} aria-label="Сервисы">
-      <div className={s.drag} data-tauri-drag-region />
+      <div className={s.drag} data-tauri-drag-region={fullscreen ? undefined : true} />
       <div className={s.list} role="tablist" onKeyDown={moveFocus} aria-orientation="vertical" aria-label="Сервисы">
         {SERVICES.map((info) => {
           const on = !mine && info.id === current
@@ -85,7 +87,7 @@ export function ServiceRail() {
           <img className={s.mine} src={appIcon} alt="" />
         </button>
       </div>
-      <div className={s.rest} data-tauri-drag-region />
+      <div className={s.rest} data-tauri-drag-region={fullscreen ? undefined : true} />
     </nav>
   )
 }

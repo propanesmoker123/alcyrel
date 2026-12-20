@@ -20,6 +20,7 @@ describe('queue geometry', () => {
         expect(queueSlot(-300, pos, count)).toBe(0)
         expect(queueSlot(top + 300, pos, count)).toBe(count - 1)
         expect(currentAnchor(pos)).toBe(pos <= 1 ? 0 : rowTop(pos - 1, pos))
+        expect(currentAnchor(pos, true)).toBe(rowTop(pos, pos) - GROUP)
       }
     }
   })

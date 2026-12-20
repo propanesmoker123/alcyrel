@@ -1,5 +1,6 @@
 import { mist, rain } from './weather'
 import type { ParticleLevel } from '../lib/settings'
+import type { AmbientCursor } from './cursorField'
 import type { ConcreteParticleStyle } from './effects'
 
 export const PARTICLE_OPACITY: Record<ParticleLevel, number> = { soft: .48, normal: .8, bright: 1 }
@@ -23,6 +24,7 @@ export interface Scene {
   accent: string
   pearl: string
   glow: HTMLCanvasElement | null
+  cursor?: AmbientCursor
 }
 
 export type ExtendedPreset = Exclude<ConcreteParticleStyle, 'bokeh' | 'stars' | 'embers'>
@@ -130,14 +132,16 @@ function petals(s: Scene) {
     const p = seeds[i]!
     const drift = t * (.27 + p.z * .12) + p.phase
     const sway = Math.sin(drift)
-    const x = p.x * w + 49 * sway + 14 * Math.sin(t * .7 + p.x * 8)
-    const y = frac(p.y + t * (.017 + .028 * p.z)) * (h + 64) - 32
+    const x0 = p.x * w + 49 * sway + 14 * Math.sin(t * .7 + p.x * 8)
+    const y0 = frac(p.y + t * (.017 + .028 * p.z)) * (h + 64) - 32
+    const gust = s.cursor?.deflect(i, x0, y0, .54 + .46 * p.z)
+    const x = gust?.x ?? x0, y = gust?.y ?? y0
     const size = (4 + 6.3 * p.z) * (1 + energy * .075)
     const flower = i % 11 === 4
     if (flower) halo(s, x, y, 18 + 9 * p.z, .14)
     ctx.save()
     ctx.translate(x, y)
-    ctx.rotate(t * (.21 + p.z * .42) + p.phase + .37 * sway)
+    ctx.rotate(t * (.21 + p.z * .42) + p.phase + .37 * sway + (x - x0) * .023)
     ctx.globalAlpha = .3 + p.z * .46
     if (flower) {
       const radius = 4.65 + p.z * 2.8

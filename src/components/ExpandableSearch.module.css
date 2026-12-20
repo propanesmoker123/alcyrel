@@ -1,0 +1,53 @@
+.root {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  color: var(--label-2);
+}
+.root[data-expanded] {
+  width: 266px;
+  background: var(--fill-4);
+  box-shadow: inset 0 0 0 1px #ffffff1a;
+}
+.root[data-expanded]:focus-within {
+  color: var(--accent-text);
+  background: color-mix(in oklab, var(--accent-text) 6%, #202029);
+  box-shadow: inset 0 0 0 1.5px color-mix(in oklab, var(--accent-text) 57%, transparent);
+}
+.root[data-expanded] .trigger { color: inherit; background: none; box-shadow: none; cursor: text; }
+.root input {
+  width: 0;
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  padding: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--label);
+  font: var(--t-subhead);
+  height: 100%;
+}
+.root:not([data-expanded]) input { opacity: 0; pointer-events: none; position: absolute; }
+.root input::placeholder { color: var(--label-3); }
+.clear {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 25px;
+  height: 25px;
+  margin: 0 6px;
+  border-radius: 50%;
+  color: var(--label-2);
+}
+.clear:hover { background: var(--fill-2); color: var(--label); }
+.status { flex: none; font: var(--t-meta); color: var(--label-2); font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .root[data-expanded] input { animation: reveal .17s var(--ease-out); }
+}
+@keyframes reveal { from { opacity: 0; transform: translateX(5px); } }
+@media (forced-colors: active) { .root[data-expanded] { outline: 1px solid CanvasText; } }

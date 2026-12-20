@@ -10,7 +10,7 @@ import { makeCover, MAX_SOURCE, pickImage } from '../../albums/coverImage'
 import { albumArt, liveEntries, toTrack } from '../../albums/model'
 import { useAlbums } from '../../albums/store'
 import { Artwork } from '../../components/Artwork'
-import { Button, IconButton } from '../../components/controls'
+import { ActionButton } from '../../components/controls'
 import { EmptyState } from '../../components/cards'
 import { IconMore, IconPlay } from '../../components/Icons'
 import { TrackList } from '../../components/TrackList'
@@ -155,20 +155,22 @@ export function AlbumPage({ id }: { id: string }) {
           <h1 className={s.heroTitle}>{name}</h1>
           <div className={s.heroMeta}>{[shared ? 'Общий альбом' : null, `${tracks.length} ${pluralRu(tracks.length, 'трек', 'трека', 'треков')}`, total ? formatLongDuration(total) : null].filter(Boolean).join(' · ')}</div>
           <div className={s.heroActions}>
-            <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source })}>
-              <IconPlay size={15} /> Слушать
-            </Button>
-            <Button variant="tinted" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true, source })}>
-              <Shuffle size={15} strokeWidth={2.2} /> Перемешать
-            </Button>
-            <IconButton label="Ещё" onClick={(e) => showMenu(e, menu)}>
+            <ActionButton primary label="Слушать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source })}>
+              <IconPlay size={16} aria-hidden />
+            </ActionButton>
+            <ActionButton label="Перемешать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true, source })}>
+              <Shuffle size={17} aria-hidden />
+            </ActionButton>
+            <ActionButton label="Ещё" onClick={(e) => showMenu(e, menu)}>
               <IconMore size={20} />
-            </IconButton>
+            </ActionButton>
           </div>
         </div>
       </div>
       {tracks.length === 0 ? (
-        <EmptyState icon={<Disc3 size={26} />} title="В альбоме пока нет треков" text="Плюс в строке любого трека VK, SoundCloud или Spotify добавляет его сюда." />
+        <EmptyState icon={<Disc3 size={26} />} title="В альбоме пока нет треков" />
       ) : (
         <>
           {missingAuth.length > 0 && (

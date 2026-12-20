@@ -292,7 +292,12 @@ function play({ key, next }: QuickPlay) {
           ? { kind: 'mix', service: 'youtube', seed: list[index].youtubeId, label: `Поиск: «${shown.q}»` }
           : { kind: 'list', service: shown.service, label: `Поиск: «${shown.q}»` },
     })
-    if (shown.service === 'youtube') useUi.getState().openNowPlaying('queue')
+    if (shown.service === 'youtube') {
+      const ui = useUi.getState()
+      ui.setVideoTheater(true)
+      ui.setTab('queue')
+      ui.openNowPlaying()
+    }
   }
 }
 

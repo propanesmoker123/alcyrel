@@ -71,6 +71,21 @@ export type NotificationItem =
       synthetic?: boolean
     }
 
+export type NotificationTab = 'replies' | 'updates'
+
+export function notificationTab(item: NotificationItem): NotificationTab {
+  return item.kind === 'reply' ? 'replies' : 'updates'
+}
+
+export function unreadByTab(items: NotificationItem[], seenIds: string[]) {
+  const seen = new Set(seenIds)
+  const counts = { replies: 0, updates: 0 }
+  for (const item of items) {
+    if (!seen.has(item.itemId)) counts[notificationTab(item)]++
+  }
+  return counts
+}
+
 interface PersistedReadState {
   seeded?: boolean
   seenIds?: string[]
@@ -170,13 +185,8 @@ export function seedInitialSeenIds(currentVersion: string, items: NotificationIt
 }
 
 export function unreadNotificationCount(items: NotificationItem[], seenIds: string[]): number {
-  if (!items.length) return 0
-  const seen = new Set(seenIds)
-  let count = 0
-  for (const item of items) {
-    if (!seen.has(item.itemId)) count += 1
-  }
-  return count
+  const { replies, updates } = unreadByTab(items, seenIds)
+  return replies + updates
 }
 
 export interface NotificationsStore {
@@ -194,9 +204,9 @@ export interface NotificationsStore {
   lastCheckedAt: number | null
   hydrate(): Promise<void>
   refresh(silent?: boolean): Promise<void>
-  markAllRead(): Promise<void>
+  markTabRead(tab: NotificationTab): Promise<void>
   markSeen(itemId: string): Promise<void>
-  openSheet(): void
+  openSheet(initialTab?: NotificationTab): void
 }
 
 // Persist in the same order as UI actions. A slow initial save must not overwrite a later dismissal.
@@ -267,10 +277,6 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
         }
 
         const sheetOpen = useSheet.getState().sheet?.kind === 'notifications'
-        if (sheetOpen) {
-          const merged = [...new Set([...seenIds, ...items.map((x) => x.itemId)])].slice(-MAX_SEEN_IDS)
-          seenIds = merged
-        }
 
         const hadInitial = get().lastCheckedAt !== null
         const newlyArrivedReply =
@@ -293,11 +299,11 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
           error: !payload.inboxOk && !payload.releasesOk && !items.length ? 'Не удалось загрузить уведомления' : '',
         })
 
-        if (initial || sheetOpen) await persistRead(seenIds)
+        if (initial) await persistRead(seenIds)
         if (newlyArrivedReply) {
           toast('Ответ от разработчика в Alcyrel', 'info', {
             label: 'Открыть',
-            run: () => get().openSheet(),
+            run: () => get().openSheet('replies'),
           })
         }
       } catch (e) {
@@ -314,12 +320,22 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
     return inflightRefresh
   },
 
-  async markAllRead() {
-    if (!get().hydrated) await get().hydrate()
-    const { items, seenIds } = get()
-    const next = [...new Set([...seenIds, ...items.map((x) => x.itemId)])].slice(-MAX_SEEN_IDS)
-    set({ seenIds: next, seeded: true })
-    await persistRead(next, true)
+  async markTabRead(tab) {
+    // Take the snapshot before hydration: a later refresh can add items that
+    // have not yet been rendered, or the listener may have switched tabs.
+    const ids = get().items.filter(item => notificationTab(item) === tab).map(item => item.itemId)
+    if (ids.length && !get().hydrated) await get().hydrate()
+    const { seenIds, highlightedIds } = get()
+    const unseen = ids.filter(id => !seenIds.includes(id))
+    // Preserve the highlight during refresh, never after leaving this tab.
+    const retained = highlightedIds.filter(id => ids.includes(id))
+    if (!unseen.length) {
+      if (retained.length !== highlightedIds.length) set({ highlightedIds: retained })
+      return
+    }
+    const next = [...new Set([...seenIds, ...unseen])].slice(-MAX_SEEN_IDS)
+    set({ seenIds: next, highlightedIds: [...retained, ...unseen], seeded: true })
+    await persistRead(next)
   },
 
   async markSeen(itemId: string) {
@@ -332,13 +348,10 @@ export const useNotifications = create<NotificationsStore>((set, get) => ({
     await persistRead(next, true)
   },
 
-  openSheet() {
-    const { items, seenIds, lastCheckedAt } = get()
-    const seen = new Set(seenIds)
-    const unreadNow = items.filter((x) => !seen.has(x.itemId)).map((x) => x.itemId)
-    set({ highlightedIds: unreadNow })
-    useSheet.getState().open({ kind: 'notifications' })
-    void get().markAllRead()
+  openSheet(initialTab) {
+    const { lastCheckedAt } = get()
+    set({ highlightedIds: [] })
+    useSheet.getState().open({ kind: 'notifications', initialTab })
     if (lastCheckedAt === null || Date.now() - lastCheckedAt > 20_000) {
       void get().refresh(true)
     }

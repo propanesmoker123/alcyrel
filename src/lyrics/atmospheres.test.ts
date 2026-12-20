@@ -1,12 +1,15 @@
 import { describe, expect, test } from 'vitest'
-import { PARTICLE_STYLES } from '../lib/settings'
+import { PARTICLE_SCENES } from '../lib/settings'
+import { createBeatAcc, accumulateBeatPcm, finalizeBeatEnvelope, sampleBeatAt, stepBeatEnvelope } from './beats'
+import { AmbientCursor } from './cursorField'
 import { mistBand } from './weather'
 import { AMBIENT_FRAME_MS, PARTICLE_OPACITY, canvasScale, drawAtmosphere, type ExtendedPreset } from './atmospheres'
 
-const extra = PARTICLE_STYLES.filter((name): name is ExtendedPreset =>
-  !['auto', 'stars', 'embers', 'bokeh'].includes(name))
+const extra = PARTICLE_SCENES.filter((name): name is ExtendedPreset =>
+  !['stars', 'embers', 'bokeh'].includes(name))
 
-function record(preset: ExtendedPreset, time: number, width = 1280, height = 720) {
+function record(preset: ExtendedPreset, time: number, width = 1280, height = 720,
+  envelope = { energy: .95, kick: .9 }, cursor?: AmbientCursor) {
   let depth = 0
   let maxDepth = 0
   let finite = true
@@ -21,10 +24,11 @@ function record(preset: ExtendedPreset, time: number, width = 1280, height = 720
     },
     set: (_, key, value) => {
       if (key === 'globalAlpha' && !(value >= 0 && value <= 1)) finite = false
+      if (key === 'globalAlpha') ops.push('alpha:' + value)
       return true
     },
   })
-  drawAtmosphere(preset, { ctx, width, height, time, energy: .95, beat: .9, pearl: '#ede', accent: '#edf', glow: null })
+  drawAtmosphere(preset, { ctx, width, height, time, energy: envelope.energy, beat: envelope.kick, pearl: '#ede', accent: '#edf', glow: null, cursor })
   expect(depth).toBe(0)
   expect(maxDepth).toBeLessThanOrEqual(2)
   expect(finite).toBe(true)
@@ -81,6 +85,37 @@ describe('atmosphere rendering', () => {
     expect(shift(0)).toBeLessThan(0)
     expect(shift(1)).toBeGreaterThan(0)
     expect(shift(2)).toBeLessThan(0)
+  })
+
+  test('the original scenes respond to real bass energy at the same playback instant', () => {
+    const rate = 8000, duration = 2
+    const acc = createBeatAcc(duration)
+    const pcm = Float32Array.from({ length: rate * duration }, (_, i) =>
+      i >= rate && i < rate * 1.08 ? .9 * Math.sin(2 * Math.PI * 85 * i / rate) : 0)
+    accumulateBeatPcm(acc, [pcm], rate, 0)
+    const beats = finalizeBeatEnvelope(acc)
+    const envelopeAt = (ms: number) => {
+      const { kick, energy } = sampleBeatAt(beats, null, duration, ms)
+      return stepBeatEnvelope({ kick: 0, energy: 0 }, kick, energy, AMBIENT_FRAME_MS)
+    }
+    const quiet = envelopeAt(400), hit = envelopeAt(1020)
+    expect(hit.kick).toBeGreaterThan(.6)
+    expect(quiet.kick).toBe(0)
+    for (const name of extra) {
+      expect(record(name, 1, 960, 620, hit), name).not.toEqual(record(name, 1, 960, 620, quiet))
+    }
+  })
+
+  test('only rain and sakura deflect when a live pointer is supplied', () => {
+    for (const name of extra) {
+      const pointer = new AmbientCursor()
+      pointer.move(480, 310, 0)
+      pointer.step(name === 'rain' ? 'rain' : 'petals', 960, 620, 1 / 30, 30)
+      const normal = record(name, 1, 960, 620)
+      const moved = record(name, 1, 960, 620, undefined, pointer)
+      if (name === 'petals' || name === 'rain') expect(moved, name).not.toEqual(normal)
+      else expect(moved, name).toEqual(normal)
+    }
   })
 
   test('every extra scene has its own motion, repeats on pause and avoids unbounded drawing at 8K', () => {

@@ -1,18 +1,140 @@
-import { describe, expect, test } from 'vitest'
+import { describe, expect, test, vi } from 'vitest'
 import { DEFAULT_SETTINGS, KARAOKE_STYLES } from '../lib/settings'
-import { activeKaraokeStyle, hasWordSparks, needsWordPaint, paintWord, previewProgress, sparkForWord, visualWordProgress } from './karaoke'
+import { activeKaraokeStyle, hasWordSparks, karaokeCues, needsWordPaint, paintWord, previewProgress, resolveKaraokeLook, sparkForWord, visualWordProgress } from './karaoke'
 import { wordProgressAt } from './timing'
 import { leadWordAt } from './meaning'
+import { BEAT_HZ } from './beats'
+import { parseLrc, spotifyLines } from './parse'
+import { checkedLyrics } from './quality'
+
+describe('automatic karaoke timing', () => {
+  const line = { text: 'Тише над водой', begin: 1000, end: 3200 }
+  const timed = {
+    text: 'Вечер плывёт', begin: 3200, end: 6100,
+    words: [{ text: 'Вечер', begin: 3225, end: 4000 }, { text: 'плывёт', begin: 4510, end: 5820 }],
+  }
+  const lyrics = { synced: true, lines: [line, timed, { text: 'Дальше', begin: 6100 }] }
+
+  test('fills line-only rows and the last row, preserving exact words and pauses on adjacent rows', () => {
+    const [first, second, last] = karaokeCues(lyrics, true)
+    expect(first!.map(word => word.text)).toEqual(line.text.split(' '))
+    expect(first![0]!.begin).toBe(1000)
+    expect(first!.at(-1)!.end).toBeLessThanOrEqual(3200)
+    expect(second).toEqual(timed.words)
+    expect(last![0]!.end).toBeGreaterThan(6100)
+    expect(line).not.toHaveProperty('words')
+    const word = first![1]!
+    const now = (word.begin + word.end) / 2
+    expect(first!.map(cue => wordProgressAt(cue, now))).toEqual([1, .5, 0])
+    expect(first!.map(cue => wordProgressAt(cue, line.begin))).toEqual([0, 0, 0])
+  })
+
+  test('restores a word sweep on ordinary LRC and Spotify line timestamps, without spanning an instrumental break', () => {
+    const lrc = { synced: true, lines: parseLrc('[00:01.00]Тише над водой\n[00:19.00]Дальше') }
+    const spotify = spotifyLines({ syncType: 'LINE_SYNCED', lines: [
+      { startTimeMs: '1000', words: line.text }, { startTimeMs: '19000', words: 'Дальше' },
+    ] })
+    for (const parsed of [lrc, spotify]) {
+      const first = karaokeCues(checkedLyrics(parsed, 25)!, true)[0]!
+      expect(first.map(w => w.text)).toEqual(line.text.split(' '))
+      expect(first.at(-1)!.end).toBeLessThan(5000)
+    }
+  })
+
+  test('keeps real phrase boundaries; ignores partial metadata rejected by the lyrics reader', () => {
+    const rows = checkedLyrics({ synced: true, lines: [
+      { ...line, words: [{ text: 'Тише над', begin: 1000 }, { text: 'водой', begin: 2300 }] },
+      { ...timed, words: timed.words.slice(0, 1) },
+    ] })!
+    const [phrases, estimated] = karaokeCues(rows, true)
+    expect(phrases).toEqual([{ text: 'Тише над', begin: 1000, end: 2300 }, { text: 'водой', begin: 2300, end: 3200 }])
+    expect(estimated!.map(w => w.text)).toEqual(['Вечер', 'плывёт'])
+    expect(rows.lines[1]!.words).toBeUndefined()
+  })
+
+  test('uses the vocal envelope for estimated timing without retiming provider words', () => {
+    const vocal = new Float32Array(BEAT_HZ * 7)
+    vocal.fill(.95, Math.round(1.18 * BEAT_HZ), 3 * BEAT_HZ)
+    const [first, second] = karaokeCues(lyrics, true, vocal)
+    expect(first![0]!.begin).toBeGreaterThan(line.begin)
+    expect(second).toEqual(timed.words)
+  })
+
+  test('does not infer words when disabled, unsynced or missing a line start, or for musical rests', () => {
+    expect(karaokeCues({ ...lyrics, synced: false }, true)).toEqual([])
+    expect(karaokeCues(lyrics, false)[0]).toEqual([])
+    expect(karaokeCues({ synced: true, lines: [
+      { text: 'Без метки' }, { text: '♪', begin: 1200 }, { text: ' ', begin: 2200 },
+    ] }, true)).toEqual([[], [], []])
+  })
+
+  test('short lines finish before the next row and an absent final word end does not drop the row', () => {
+    const [first, last] = karaokeCues({ synced: true, lines: [
+      { text: 'Раз два три четыре пять', begin: 1000 },
+      { text: 'Конец', begin: 1200, words: [{ text: 'Конец', begin: 1300 }] },
+    ] }, true)
+    expect(first).toHaveLength(5)
+    expect(first!.every(word => word.end > word.begin && word.end <= 1200)).toBe(true)
+    expect(last![0]!.begin).toBe(1300)
+    expect(last![0]!.end).toBeGreaterThan(1300)
+  })
+})
+
+describe('random automatic karaoke look', () => {
+  const manual = ['prism', 'bounce', 'orbit', 'spectrum', 'silk', 'neon', 'comet', 'liquid', 'bloom']
+
+  test('selects only existing manual looks; every look is reachable', () => {
+    const picked = manual.map((_, i) => resolveKaraokeLook(undefined, 'track-a', 'auto', () => (i + .5) / manual.length).style)
+    expect(picked).toEqual(manual)
+  })
+
+  test('draws once per track and per entry to Auto, never during a manual selection or without a track', () => {
+    const random = vi.fn()
+      .mockReturnValueOnce(.01).mockReturnValueOnce(.66).mockReturnValueOnce(.99).mockReturnValueOnce(.24)
+    const empty = resolveKaraokeLook(undefined, null, 'auto', random)
+    expect(empty.style).toBeUndefined()
+    expect(random).not.toHaveBeenCalled()
+
+    const first = resolveKaraokeLook(empty, 'track-a', 'auto', random)
+    expect(first.style).toBe('prism')
+    for (let i = 0; i < 50; i++) expect(resolveKaraokeLook(first, 'track-a', 'auto', random)).toBe(first)
+    expect(random).toHaveBeenCalledTimes(1)
+
+    const second = resolveKaraokeLook(first, 'track-b', 'auto', random)
+    expect(second.style).toBe('neon')
+    const manual = resolveKaraokeLook(second, 'track-b', 'silk', random)
+    expect(manual.style).toBe('silk')
+    expect(resolveKaraokeLook(manual, 'track-a', 'silk', random).style).toBe('silk')
+    expect(random).toHaveBeenCalledTimes(2)
+    const automatic = resolveKaraokeLook(manual, 'track-b', 'auto', random)
+    expect(automatic.style).toBe('bloom')
+    expect(resolveKaraokeLook(automatic, 'track-a', 'auto', random).style).toBe('orbit')
+    expect(random).toHaveBeenCalledTimes(4)
+  })
+
+  test('disabling word sync, visual effects or motion hides the look without changing the selected roll', () => {
+    const auto = resolveKaraokeLook(undefined, 'track-a', 'auto', () => .77)
+    const saved = DEFAULT_SETTINGS.lyrics
+    expect(auto.style).toBe('comet')
+    expect(activeKaraokeStyle(saved, true, false, auto.style)).toBe('comet')
+    expect(activeKaraokeStyle(saved, false, false, auto.style)).toBeUndefined()
+    expect(activeKaraokeStyle(saved, true, true, auto.style)).toBeUndefined()
+    expect(activeKaraokeStyle({ ...saved, wordSync: false }, true, false, auto.style)).toBeUndefined()
+    expect(activeKaraokeStyle({ ...saved, effects: false }, true, false, auto.style)).toBeUndefined()
+    expect(activeKaraokeStyle(saved, true, false, auto.style)).toBe('comet')
+    expect(saved.karaokeStyle).toBe('auto')
+  })
+})
 
 describe('karaoke looks', () => {
   test('manual looks require timing, motion and both toggles, without changing the saved preference', () => {
-    for (const karaokeStyle of KARAOKE_STYLES) {
+    for (const karaokeStyle of KARAOKE_STYLES.filter(style => style !== 'auto')) {
       const saved = { ...DEFAULT_SETTINGS.lyrics, karaokeStyle }
-      expect(activeKaraokeStyle(saved, true, false)).toBe(karaokeStyle)
-      expect(activeKaraokeStyle(saved, false, false)).toBeUndefined()
-      expect(activeKaraokeStyle(saved, true, true)).toBeUndefined()
-      expect(activeKaraokeStyle({ ...saved, effects: false }, true, false)).toBeUndefined()
-      expect(activeKaraokeStyle({ ...saved, wordSync: false }, true, false)).toBeUndefined()
+      expect(activeKaraokeStyle(saved, true, false, karaokeStyle)).toBe(karaokeStyle)
+      expect(activeKaraokeStyle(saved, false, false, karaokeStyle)).toBeUndefined()
+      expect(activeKaraokeStyle(saved, true, true, karaokeStyle)).toBeUndefined()
+      expect(activeKaraokeStyle({ ...saved, effects: false }, true, false, karaokeStyle)).toBeUndefined()
+      expect(activeKaraokeStyle({ ...saved, wordSync: false }, true, false, karaokeStyle)).toBeUndefined()
       expect(saved.karaokeStyle).toBe(karaokeStyle)
     }
   })

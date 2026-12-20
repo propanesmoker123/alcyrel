@@ -1,18 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
-import { Check, ChevronLeft, ChevronRight, Gauge, Headphones, SlidersHorizontal, Sparkles, Subtitles } from 'lucide-react'
+import { AlertCircle, Check, ChevronLeft, ChevronRight, Gauge, Headphones, SlidersHorizontal, Sparkles, Subtitles } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useUi } from '../app/ui'
 import { speakerLevel } from '../app/MiniPlayer'
-import { IconButton, Spinner } from '../components/controls'
+import { IconButton, PlaybackLoader } from '../components/controls'
 import { IconBackward, IconEqualizer, IconForward, IconPause, IconPlay, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
 import { artworkPalette, toCss } from '../lib/color'
 import { formatTime } from '../lib/format'
+import { invoke, isTauri } from '../lib/tauri'
 import { useSettings } from '../lib/settings'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { sampleBeatAt, sampleVocalEnvelopeAt, stepBeatEnvelope } from '../lyrics/beats'
-import { engine } from '../player/engine'
+import { engine, type YtWebviewMeta } from '../player/engine'
 import { isEqualizerActive, useEqualizer } from '../player/equalizer'
 import { usePlayer } from '../player/store'
 import { useWaveform } from '../player/waveformStore'
@@ -216,18 +217,114 @@ function IconCinemaExpand({ exit = false }: { exit?: boolean }) {
 
 type SettingsScreen = 'main' | 'quality' | 'speed' | 'captions'
 
+const YT_WEBVIEW_QUALITY_MAP: Record<string, { height: number; label: string }> = {
+  highres: { height: 2160, label: '2160p' },
+  hd2160: { height: 2160, label: '2160p' },
+  hd1440: { height: 1440, label: '1440p' },
+  hd1080: { height: 1080, label: '1080p' },
+  hd720: { height: 720, label: '720p' },
+  large: { height: 480, label: '480p' },
+  medium: { height: 360, label: '360p' },
+  small: { height: 240, label: '240p' },
+  tiny: { height: 144, label: '144p' },
+}
+
+function heightToYtWebviewQuality(pref: YtQualityPreference, available: string[]): string {
+  if (pref === 'auto') return 'auto'
+  for (const lvl of available) {
+    const mapped = YT_WEBVIEW_QUALITY_MAP[lvl]
+    if (mapped && mapped.height === pref) return lvl
+  }
+  if (pref >= 2160) return 'hd2160'
+  if (pref >= 1440) return 'hd1440'
+  if (pref >= 1080) return 'hd1080'
+  if (pref >= 720) return 'hd720'
+  if (pref >= 480) return 'large'
+  if (pref >= 360) return 'medium'
+  if (pref >= 240) return 'small'
+  return 'tiny'
+}
+
+function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
+  return (
+    a.width > 0 &&
+    a.height > 0 &&
+    b.width > 0 &&
+    b.height > 0 &&
+    a.left < b.right - 2 &&
+    a.right > b.left + 2 &&
+    a.top < b.bottom - 2 &&
+    a.bottom > b.top + 2
+  )
+}
+
+function hasBlockingOverlay(stageEl: HTMLElement | null, viewportEl: HTMLElement | null): boolean {
+  if (typeof document === 'undefined' || !viewportEl) return false
+  const vr = viewportEl.getBoundingClientRect()
+  if (vr.width < 10 || vr.height < 10) return false
+  const ownSheet = stageEl?.closest('[aria-modal="true"]') ?? null
+  const nodes = document.querySelectorAll(
+    '[aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"], aside[data-forced="true"]',
+  )
+  for (const node of nodes) {
+    if (node === ownSheet) continue
+    if (!(node instanceof HTMLElement)) continue
+    if (node.inert || node.hidden) continue
+    const style = window.getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden' || (style.opacity === '0' && style.pointerEvents === 'none')) continue
+    if (rectsOverlap(node.getBoundingClientRect(), vr)) return true
+  }
+  return false
+}
+
 export function YouTubeVideoStage({ track, playing }: { track: Track; playing: boolean }) {
   const videoId = extractVideoId(track)
   const meta = useYtStreamMeta((st) => (videoId ? st.byVideoId[videoId] : undefined))
-  const videoFormats = meta?.videoFormats ?? []
-  const captionTracks = meta?.captionTracks ?? []
+  const isLoading = usePlayer((p) => p.isLoading)
+  const directWebviewFallback = Boolean(
+    track.url?.startsWith('yt-webview:') || meta?.audioUrl?.startsWith('yt-webview:'),
+  )
+  const wasWebviewFallbackRef = useRef(directWebviewFallback)
+  if (directWebviewFallback) {
+    wasWebviewFallbackRef.current = true
+  } else if (!isLoading || meta?.videoUrl || (track.url && !track.url.startsWith('yt-webview:'))) {
+    wasWebviewFallbackRef.current = false
+  }
+  const isWebviewFallback =
+    directWebviewFallback || (isLoading && !meta && !track.url && wasWebviewFallbackRef.current)
+  const [webviewMeta, setWebviewMeta] = useState<YtWebviewMeta>(() => engine.ytWebviewInfo)
+
+  const videoFormats = useMemo(() => {
+    if (!isWebviewFallback) return meta?.videoFormats ?? []
+    const seen = new Set<number>()
+    const out: { qualityLabel: string; height: number; fps: number; url: string }[] = []
+    for (const lvl of webviewMeta.qualities) {
+      const info = YT_WEBVIEW_QUALITY_MAP[lvl]
+      if (!info || seen.has(info.height)) continue
+      seen.add(info.height)
+      out.push({ qualityLabel: info.label, height: info.height, fps: 30, url: `yt-webview-q:${lvl}` })
+    }
+    out.sort((a, b) => b.height - a.height)
+    return out
+  }, [isWebviewFallback, meta?.videoFormats, webviewMeta.qualities])
+
+  const captionTracks = useMemo(() => {
+    if (!isWebviewFallback) return meta?.captionTracks ?? []
+    if (meta?.captionTracks?.length) return meta.captionTracks
+    return webviewMeta.captionTracks.map((ct) => ({
+      baseUrl: `yt-native:${ct.languageCode}`,
+      languageCode: ct.languageCode,
+      name: ct.name,
+      isAuto: false,
+    }))
+  }, [isWebviewFallback, meta?.captionTracks, webviewMeta.captionTracks])
 
   const nowPlaying = useUi((u) => u.nowPlaying)
   const fullscreen = useUi((u) => u.fullscreen)
   const videoTheater = useUi((u) => u.videoTheater)
+  const sideOpen = useUi((u) => u.sideOpen)
   const position = usePlayer((p) => p.position)
   const duration = usePlayer((p) => p.duration || track.duration || 0)
-  const isLoading = usePlayer((p) => p.isLoading)
   const volume = usePlayer((p) => p.volume)
   const muted = usePlayer((p) => p.muted)
   const { toggle, next, prev, seek, setVolume, toggleMute } = usePlayer.getState()
@@ -263,11 +360,20 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     }),
   )
 
+  const webviewQualityLabel = isWebviewFallback
+    ? (YT_WEBVIEW_QUALITY_MAP[webviewMeta.quality]?.label ?? null)
+    : null
   const activeFormat = useMemo(
-    () => resolveActiveVideoFormat(videoFormats, meta?.videoUrl ?? null, meta?.videoQuality ?? null, qualityPref),
-    [videoFormats, meta?.videoUrl, meta?.videoQuality, qualityPref],
+    () =>
+      resolveActiveVideoFormat(
+        videoFormats,
+        isWebviewFallback ? null : (meta?.videoUrl ?? null),
+        isWebviewFallback ? webviewQualityLabel : (meta?.videoQuality ?? null),
+        qualityPref,
+      ),
+    [videoFormats, isWebviewFallback, meta?.videoUrl, meta?.videoQuality, webviewQualityLabel, qualityPref],
   )
-  const videoUrl = audioOnly ? null : activeFormat.url
+  const videoUrl = audioOnly || isWebviewFallback ? null : activeFormat.url
   const [hdPosterFailed, setHdPosterFailed] = useState(false)
   useEffect(() => setHdPosterFailed(false), [videoId])
   const posterSrc =
@@ -287,7 +393,13 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   const captionsQuery = useQuery({
     queryKey: ['yt-stage-captions', videoId, activeCaptionTrack?.baseUrl],
     queryFn: () => fetchYouTubeCaptionLines(activeCaptionTrack!.baseUrl),
-    enabled: Boolean(captionsOn && videoId && activeCaptionTrack?.baseUrl),
+    enabled: Boolean(
+      !isWebviewFallback &&
+        captionsOn &&
+        videoId &&
+        activeCaptionTrack?.baseUrl &&
+        !activeCaptionTrack.baseUrl.startsWith('yt-native:'),
+    ),
     staleTime: Infinity,
   })
 
@@ -314,9 +426,11 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   }, [captionsOn, captionsQuery.data, position])
 
   const stageRef = useRef<HTMLDivElement>(null)
+  const viewportRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const menuWrapRef = useRef<HTMLDivElement>(null)
   const [videoReady, setVideoReady] = useState(false)
+  const [overlayBlocking, setOverlayBlocking] = useState(false)
   const [idle, setIdle] = useState(false)
   const idleTimer = useRef<number | null>(null)
 
@@ -332,12 +446,44 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   }, [track.key])
 
   useEffect(() => {
-    const syncRate = () => setPlaybackRateState(engine.playbackRate)
-    const off = engine.on('state', syncRate)
+    const syncState = () => {
+      setPlaybackRateState(engine.playbackRate)
+      if (engine.isYtWebview) {
+        const info = engine.ytWebviewInfo
+        setWebviewMeta(info)
+        if (info.videoWidth > 0 && info.videoHeight > 0) {
+          const ratio = Math.min(3.2, Math.max(0.55, info.videoWidth / info.videoHeight))
+          setNaturalAspect(ratio)
+        }
+      }
+    }
+    syncState()
+    const off = engine.on('state', syncState)
     return () => {
       off()
     }
-  }, [])
+  }, [track.key])
+
+  useEffect(() => {
+    engine.setYtWebviewAudioOnly(audioOnly)
+  }, [audioOnly])
+
+  useEffect(() => {
+    engine.setYtWebviewQuality(heightToYtWebviewQuality(qualityPref, webviewMeta.qualities))
+  }, [qualityPref, webviewMeta.qualities])
+
+  useEffect(() => {
+    engine.setYtWebviewZoomFill(zoomFill)
+  }, [zoomFill])
+
+  useEffect(() => {
+    engine.setYtWebviewFullscreen(fullscreen)
+  }, [fullscreen])
+
+  useEffect(() => {
+    if (!isWebviewFallback) return
+    engine.setYtWebviewCaptions(captionsOn, activeCaptionTrack?.languageCode ?? null)
+  }, [isWebviewFallback, videoId, captionsOn, activeCaptionTrack?.languageCode])
 
   // Close settings menu on outside pointerdown or Escape
   useEffect(() => {
@@ -567,7 +713,10 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     return () => window.removeEventListener('keydown', onKey)
   }, [nowPlaying, toggleCinemaFullscreen, toggleTheaterMode, toggleCaptions, toggleMute])
 
-  // Auto-hide HUD in fullscreen after 2.4s of pointer stillness (unless settings menu or equalizer is open)
+  // Auto-hide HUD in fullscreen after 2.4s of pointer stillness (unless settings menu or equalizer is open).
+  // In native WebView2 fallback mode, entering fullscreen while playing starts cleanly edge-to-edge (idle=true)
+  // so HUD bars never flash and jump the video; moving the mouse reveals the controls bar on demand.
+  const prevFullscreenForIdleRef = useRef(fullscreen)
   const bumpActivity = useCallback(() => {
     setIdle(false)
     if (idleTimer.current) window.clearTimeout(idleTimer.current)
@@ -577,11 +726,274 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   }, [fullscreen, playing, menuOpen, eqOpen])
 
   useEffect(() => {
+    const justEnteredFs = fullscreen && !prevFullscreenForIdleRef.current
+    prevFullscreenForIdleRef.current = fullscreen
+    if (idleTimer.current) window.clearTimeout(idleTimer.current)
+    if (!fullscreen) {
+      setIdle(false)
+      return
+    }
+    if (justEnteredFs && isWebviewFallback && playing && !menuOpen && !eqOpen) {
+      setIdle(true)
+      return
+    }
     bumpActivity()
     return () => {
       if (idleTimer.current) window.clearTimeout(idleTimer.current)
     }
-  }, [fullscreen, playing, menuOpen, eqOpen, bumpActivity])
+  }, [fullscreen, isWebviewFallback, playing, menuOpen, eqOpen, bumpActivity])
+
+  // Hook user interactions inside the native yt-player child WebView2 back to Alcyrel HUD/controls
+  useEffect(() => {
+    if (!isWebviewFallback || !activeVisible) return
+    engine.onYtWebviewActivity = () => {
+      if (useUi.getState().fullscreen) bumpActivity()
+    }
+    engine.onYtWebviewFullscreenToggle = () => {
+      toggleCinemaFullscreen()
+    }
+    engine.onYtWebviewEscape = () => {
+      if (useUi.getState().fullscreen) void useUi.getState().setFullscreen(false)
+    }
+    engine.onYtWebviewMuteToggle = () => {
+      toggleMute()
+    }
+    return () => {
+      engine.onYtWebviewActivity = null
+      engine.onYtWebviewFullscreenToggle = null
+      engine.onYtWebviewEscape = null
+      engine.onYtWebviewMuteToggle = null
+    }
+  }, [isWebviewFallback, activeVisible, bumpActivity, toggleCinemaFullscreen, toggleMute])
+
+  // Detect any modal, dialog, menu, or overlapping floating Queue/Lyrics drawer so the native child HWND parks offscreen
+  useEffect(() => {
+    if (!isWebviewFallback || !activeVisible || audioOnly || typeof document === 'undefined') {
+      setOverlayBlocking(false)
+      return
+    }
+    const check = () => setOverlayBlocking(hasBlockingOverlay(stageRef.current, viewportRef.current))
+    check()
+    const obs = new MutationObserver(check)
+    obs.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['aria-modal', 'role', 'hidden', 'inert', 'style', 'class', 'data-forced'],
+    })
+    window.addEventListener('resize', check)
+    return () => {
+      obs.disconnect()
+      window.removeEventListener('resize', check)
+      setOverlayBlocking(false)
+    }
+  }, [isWebviewFallback, activeVisible, audioOnly, sideOpen, fullscreen, videoTheater, menuOpen, eqOpen])
+
+  const webviewFrameReady = Boolean(
+    isWebviewFallback &&
+      webviewMeta.frameReady &&
+      (!videoId || webviewMeta.videoId === videoId),
+  )
+
+  const lastNativeSizeRef = useRef<{ w: number; h: number } | null>(null)
+  const lastNativeVisibleRef = useRef(false)
+
+  // Always park yt-player offscreen if this stage unmounts
+  useEffect(() => {
+    return () => {
+      lastNativeVisibleRef.current = false
+      if (isTauri()) {
+        void invoke('yt_player_bounds', { x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {})
+      }
+    }
+  }, [])
+
+  // Synchronize native yt-player child WebView2 bounds cleanly without mid-animation resize storms:
+  // 1) Before OS fullscreen resize (`fullscreenPending`), while loading (`!webviewFrameReady`), or under overlays,
+  //    park offscreen at the target (w, h) so Chromium/DComp never jumps or flickers.
+  // 2) Before revealing after a size change (e.g. fullscreen enter/exit or initial mount), pre-size offscreen first
+  //    and wait 95ms so Chromium/YouTube paint at the exact final (w, h), then move on-screen in a single pure (x,y) move.
+  useEffect(() => {
+    if (!isTauri()) return
+    const sendBounds = (r: { left: number; top: number; width: number; height: number } | null, visible: boolean) => {
+      const w = r ? Math.round(r.width) : 0
+      const h = r ? Math.round(r.height) : 0
+      if (w >= 120 && h >= 80) {
+        lastNativeSizeRef.current = { w, h }
+      }
+      lastNativeVisibleRef.current = visible && Boolean(r)
+      void invoke('yt_player_bounds', {
+        x: visible && r ? r.left : 0,
+        y: visible && r ? r.top : 0,
+        width: r ? r.width : 0,
+        height: r ? r.height : 0,
+        visible: visible && Boolean(r),
+      }).catch(() => {})
+    }
+    const wantPreSize = Boolean(isWebviewFallback && activeVisible && !audioOnly)
+    const shouldShow = Boolean(wantPreSize && webviewFrameReady && !overlayBlocking)
+    if (!wantPreSize) {
+      sendBounds(null, false)
+      return
+    }
+
+    let alive = true
+    let raf = 0
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null
+    let preSizeTimer: ReturnType<typeof setTimeout> | null = null
+    let lastRect: { left: number; top: number; width: number; height: number } | null = null
+    let stableFrames = 0
+    let revealed = lastNativeVisibleRef.current
+
+    const readRect = () => {
+      const el = viewportRef.current
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      const vw = window.innerWidth
+      const vh = window.innerHeight
+      const inside =
+        r.width >= 120 &&
+        r.height >= 80 &&
+        r.left >= -2 &&
+        r.top >= -2 &&
+        r.right <= vw + 2 &&
+        r.bottom <= vh + 2
+      return inside ? { left: r.left, top: r.top, width: r.width, height: r.height } : null
+    }
+
+    const commitBounds = (r: { left: number; top: number; width: number; height: number } | null) => {
+      if (!alive) return
+      if (preSizeTimer) {
+        clearTimeout(preSizeTimer)
+        preSizeTimer = null
+      }
+      if (!r) {
+        revealed = false
+        sendBounds(null, false)
+        return
+      }
+      if (!shouldShow) {
+        revealed = false
+        sendBounds(r, false)
+        return
+      }
+      const nextW = Math.round(r.width)
+      const nextH = Math.round(r.height)
+      const prevSize = lastNativeSizeRef.current
+      const sizeChanged = !prevSize || Math.abs(prevSize.w - nextW) > 1 || Math.abs(prevSize.h - nextH) > 1
+      if (!revealed && sizeChanged) {
+        // Pre-size offscreen first so Chromium & YouTube render a full crisp frame at (nextW, nextH)
+        // before moving on-screen — prevents corner-scale flash and fullscreen jump.
+        sendBounds(r, false)
+        preSizeTimer = setTimeout(() => {
+          preSizeTimer = null
+          if (!alive) return
+          const fresh = readRect() ?? r
+          revealed = true
+          sendBounds(fresh, true)
+        }, 95)
+        return
+      }
+      revealed = true
+      sendBounds(r, true)
+    }
+
+    const waitUntilSettled = (requiredFrames = 2) => {
+      if (raf) cancelAnimationFrame(raf)
+      lastRect = null
+      stableFrames = 0
+      const deadline = performance.now() + 700
+      const step = () => {
+        if (!alive) return
+        const r = readRect()
+        if (
+          r &&
+          lastRect &&
+          Math.abs(r.left - lastRect.left) < 0.5 &&
+          Math.abs(r.top - lastRect.top) < 0.5 &&
+          Math.abs(r.width - lastRect.width) < 0.5 &&
+          Math.abs(r.height - lastRect.height) < 0.5
+        ) {
+          stableFrames += 1
+        } else {
+          stableFrames = 0
+        }
+        lastRect = r
+        if (stableFrames >= requiredFrames || performance.now() >= deadline) {
+          raf = 0
+          commitBounds(r)
+          return
+        }
+        raf = requestAnimationFrame(step)
+      }
+      raf = requestAnimationFrame(step)
+    }
+
+    if (!shouldShow) {
+      commitBounds(readRect())
+    } else if (revealed) {
+      // Already visible (e.g. fullscreen enter/exit or idle bar toggle): apply immediately on next paint
+      // so the video tracks window_fullscreen seamlessly without hiding, flashing poster, or lagging.
+      raf = requestAnimationFrame(() => {
+        raf = 0
+        commitBounds(readRect())
+      })
+    } else {
+      waitUntilSettled(2)
+    }
+
+    const onResize = () => {
+      if (!alive) return
+      if (useUi.getState().fullscreenPending) {
+        if (raf) cancelAnimationFrame(raf)
+        raf = requestAnimationFrame(() => {
+          raf = 0
+          if (alive && revealed) commitBounds(readRect())
+        })
+        return
+      }
+      if (resizeTimer) clearTimeout(resizeTimer)
+      // Debounce window drag-resizing so we don't thrash WebView2's hardware swapchain 60 times/sec
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null
+        if (!alive) return
+        if (revealed) {
+          commitBounds(readRect())
+        } else {
+          waitUntilSettled(2)
+        }
+      }, 90)
+    }
+
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(onResize) : null
+    if (ro && viewportRef.current) ro.observe(viewportRef.current)
+    window.addEventListener('resize', onResize)
+    window.addEventListener('scroll', onResize, true)
+
+    return () => {
+      alive = false
+      if (raf) cancelAnimationFrame(raf)
+      if (resizeTimer) clearTimeout(resizeTimer)
+      if (preSizeTimer) clearTimeout(preSizeTimer)
+      ro?.disconnect()
+      window.removeEventListener('resize', onResize)
+      window.removeEventListener('scroll', onResize, true)
+    }
+  }, [
+    isWebviewFallback,
+    webviewFrameReady,
+    activeVisible,
+    audioOnly,
+    menuOpen,
+    eqOpen,
+    overlayBlocking,
+    fullscreen,
+    videoTheater,
+    sideOpen,
+    idle,
+    track.key,
+    naturalAspect,
+  ])
 
   const effectiveAspect = zoomFill ? Math.max(naturalAspect, 2.35) : naturalAspect
 
@@ -765,7 +1177,14 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
           >
             <span className={s.menuCheckSlot}>{qualityPref === 'auto' && <Check size={15} strokeWidth={2.4} />}</span>
             <span>
-              Автонастройка{meta?.videoQuality ? ` (${meta.videoQuality})` : ''}
+              Автонастройка
+              {isWebviewFallback
+                ? webviewQualityLabel
+                  ? ` (${webviewQualityLabel})`
+                  : ''
+                : meta?.videoQuality
+                  ? ` (${meta.videoQuality})`
+                  : ''}
             </span>
           </button>
         </div>
@@ -937,12 +1356,19 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   )
 
   const videoContent = (
-    <div className={s.mediaViewport} data-zoom-fill={zoomFill || undefined} data-audio-only={audioOnly || undefined}>
+    <div
+      ref={viewportRef}
+      className={s.mediaViewport}
+      data-zoom-fill={zoomFill || undefined}
+      data-audio-only={audioOnly || undefined}
+    >
       <img
         className={s.poster}
         src={posterSrc}
         alt=""
-        data-hidden={videoReady || undefined}
+        data-hidden={
+          (videoReady || (webviewFrameReady && activeVisible && !audioOnly && !overlayBlocking)) || undefined
+        }
         referrerPolicy="no-referrer"
         onError={() => {
           if (audioOnly && !hdPosterFailed) setHdPosterFailed(true)
@@ -999,6 +1425,29 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     </div>
   )
 
+  const fallbackNoticeNode = isWebviewFallback && (
+    <div
+      className={s.fallbackBadgeWrap}
+      tabIndex={0}
+      role="note"
+      aria-label="Запущен встроенный плеер YouTube из-за антибот-ограничения IP"
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+    >
+      <span className={s.fallbackBadge}>
+        <AlertCircle size={16} strokeWidth={2.1} aria-hidden="true" />
+      </span>
+      <div className={s.fallbackTip} role="tooltip">
+        <strong>Включён оригинальный плеер YouTube</strong>
+        <span>
+          Антибот-система YouTube не пропустила прямой поток с этого IP (VPN/сервер), поэтому ролик открыт через
+          встроенный плеер YouTube. Эквалайзер здесь недоступен — чтобы вернуть родной плеер Alcyrel, смените сервер
+          VPN.
+        </span>
+      </div>
+    </div>
+  )
+
   const displayVolume = muted ? 0 : volume
 
   return (
@@ -1009,11 +1458,13 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       data-reactive={ambientBg && !lowPower && !fullscreen ? 'true' : 'false'}
       data-theater={(!fullscreen && videoTheater) || undefined}
       data-fullscreen={fullscreen || undefined}
+      data-menu-open={menuOpen || undefined}
     >
       <div className={s.ambilight} aria-hidden="true" />
       <div
         className={s.screen}
         data-fullscreen={fullscreen || undefined}
+        data-webview-fallback={(isWebviewFallback && !audioOnly) || undefined}
         data-idle={(fullscreen && idle && !menuOpen && !eqOpen) || undefined}
         data-menu-open={menuOpen || undefined}
         onPointerMove={fullscreen ? bumpActivity : undefined}
@@ -1039,6 +1490,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
                 <div className={`${s.cinemaTitle} truncate`}>{track.title}</div>
                 <div className={`${s.cinemaSub} truncate`}>{track.artist}</div>
               </div>
+              {fallbackNoticeNode}
             </div>
 
             <div className={s.cinemaBar} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
@@ -1054,8 +1506,8 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
                   <IconButton size={38} plain label="Предыдущее" onClick={() => prev()}>
                     <IconBackward size={24} />
                   </IconButton>
-                  <IconButton size={44} plain label={playing ? 'Пауза' : 'Играть'} onClick={toggle}>
-                    {isLoading ? <Spinner size={22} /> : playing ? <IconPause size={30} /> : <IconPlay size={30} />}
+                  <IconButton size={44} plain label={playing ? 'Пауза' : 'Играть'} aria-busy={isLoading || undefined} onClick={toggle}>
+                    {isLoading ? <PlaybackLoader size={22} /> : playing ? <IconPause size={30} /> : <IconPlay size={30} />}
                   </IconButton>
                   <IconButton size={38} plain label="Следующее" onClick={() => next(true)}>
                     <IconForward size={24} />
@@ -1107,6 +1559,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
             onClick={(e) => e.stopPropagation()}
             onDoubleClick={(e) => e.stopPropagation()}
           >
+            {fallbackNoticeNode}
             {rightModeButtons}
           </div>
         )}

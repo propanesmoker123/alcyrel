@@ -127,6 +127,16 @@ export async function getRecentlyPlayed(): Promise<Track[]> {
   return fullOnes(raw.collection ?? []).map(track)
 }
 
+/** Related tracks for a SoundCloud track (supported on both api-v2 and public api.soundcloud.com). */
+export async function getRelatedTracks(trackId: number, limit = 24): Promise<Track[]> {
+  if (!Number.isSafeInteger(trackId) || trackId <= 0) return []
+  const path = browserAccount
+    ? `/tracks/${urn('tracks', trackId)}/related?${partitioned(limit)}`
+    : `/tracks/${trackId}/related?limit=${limit}`
+  const raw = await readPage<RawScTrack>(path)
+  return fullOnes(raw.collection ?? []).map(track)
+}
+
 /** Full tracks for these ids, 50 per request, in the order asked; unknown ones are left out. */
 export async function getTracks(ids: number[]): Promise<Track[]> {
   const uniqueIds = [...new Set(ids.filter((id) => Number.isSafeInteger(id) && id > 0))]

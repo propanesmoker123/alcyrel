@@ -1,5 +1,5 @@
 import { paymentContext } from './meaning'
-import type { ParticleStyle } from '../lib/settings'
+import type { PARTICLE_SCENES } from '../lib/settings'
 import type { Lyrics, LyricsLine } from '../vk/models'
 import type { TimedWord } from './timing'
 
@@ -605,7 +605,7 @@ export function describeLyricsMethod(
   return { sourceLabel, syncLabel, fxLabel }
 }
 
-export type ConcreteParticleStyle = Exclude<ParticleStyle, 'auto'>
+export type ConcreteParticleStyle = (typeof PARTICLE_SCENES)[number]
 
 const palettes: Record<TrackMood | 'instrumental', readonly ConcreteParticleStyle[]> = {
   energetic: ['embers', 'meteors', 'tide'],
@@ -617,7 +617,7 @@ const palettes: Record<TrackMood | 'instrumental', readonly ConcreteParticleStyl
 
 /** Stable for the whole track and across restarts. Manual choices always win. */
 export function resolveParticleStyle(
-  style: ParticleStyle,
+  style: 'auto' | ConcreteParticleStyle,
   mood?: TrackMood | null,
   instrumental?: boolean,
   trackKey?: string,

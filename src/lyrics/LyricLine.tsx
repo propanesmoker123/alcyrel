@@ -4,7 +4,6 @@ import type { LyricsLine } from '../vk/models'
 import type { AnalyzedLine } from './effects'
 import type { TimedWord } from './timing'
 import { motifAt } from './meaning'
-import { audioClock } from './offset'
 import { WordArt } from './WordArt'
 import art from './WordArt.module.css'
 import k from './Karaoke.module.css'
@@ -19,7 +18,6 @@ interface Props {
   canSeek: boolean
   tabStop: boolean
   words: TimedWord[]
-  shift: number
   analysis?: AnalyzedLine
   lineRefs: RefObject<Map<number, HTMLButtonElement>>
   wordRefs: RefObject<Map<string, HTMLSpanElement>>
@@ -48,7 +46,7 @@ const Words = memo(function Words({ index, active, words, analysis, wordRefs }: 
   })
 })
 
-// Line-only sources get one illustration for the whole line, never a fake word cursor.
+// Use one illustration when a row has no playable word cues.
 function rowMotif(text: string) {
   const tokens = text.split(/\s+/u).map(text => ({ text }))
   for (let i = 0; i < tokens.length; i++) {
@@ -58,7 +56,7 @@ function rowMotif(text: string) {
 }
 
 export const LyricLine = memo(function LyricLine({
-  line, index, active, past, distance, canSeek, tabStop, words, analysis, lineRefs, wordRefs, onSeek, shift,
+  line, index, active, past, distance, canSeek, tabStop, words, analysis, lineRefs, wordRefs, onSeek,
 }: Props) {
   if (!canSeek) return <p className={s.line} data-line={index} tabIndex={-1} dir="auto">{line.text}</p>
   const cueArt = !words.length && active && analysis ? rowMotif(line.text) : undefined
@@ -66,7 +64,7 @@ export const LyricLine = memo(function LyricLine({
     <button type="button" className={s.line} data-active={active || undefined} data-past={past || undefined}
       data-dist={distance} data-line-mode={analysis?.mode} data-line={index} tabIndex={tabStop ? 0 : -1}
       aria-current={active || undefined} aria-label={line.text}
-      title={'Перейти к ' + formatTime(audioClock(line.begin ?? 0, shift) / 1000)}
+      title={'Перейти к ' + formatTime(Math.max(0, line.begin ?? 0) / 1000)}
       ref={el => {
         if (el) lineRefs.current.set(index, el)
         else lineRefs.current.delete(index)

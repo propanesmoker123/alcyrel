@@ -474,52 +474,18 @@
   cursor: not-allowed;
 }
 
-/* Reading controls stay in place as the words move underneath. */
+/* Ctrl+F takes space only while the search field is open. */
 .toolbar {
   position: relative;
   z-index: 3;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 47px;
-  padding: 7px 15px 7px 21px;
-  gap: 8px;
+  padding: 7px 12px;
   border-bottom: 1px solid #ffffff10;
   color: #e0dfe9;
   font: 540 12px/1.25 var(--font);
 }
-.status, .follow {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  white-space: nowrap;
-}
-.status { min-width: 0; }
-.status svg, .follow svg { flex: none; color: var(--ly-ink-b); }
-.styleName {
-  color: #c3c0d1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  border-left: 1px solid #ffffff2e;
-  padding-left: 8px;
-}
-.follow {
-  justify-content: center;
-  border-radius: 9px;
-  min-height: 30px;
-  padding: 0 10px;
-  font-size: 11.5px;
-  cursor: pointer;
-  color: #f6f5fc;
-  background: #ffffff12;
-  box-shadow: inset 0 0 0 1px #ffffff10;
-}
-.follow[aria-pressed='false'] {
-  background: color-mix(in oklab, var(--ly-c1) 35%, #272334);
-  box-shadow: inset 0 0 0 1px #ffffff30;
-}
-.follow:hover, .actionPill[aria-pressed='true'] { background-color: #ffffff25; }
-.wrap :is(.line, .follow, .actionPill, .interlude):focus-visible {
+.actionPill[aria-pressed='true'] { background-color: #ffffff25; }
+.wrap :is(.line, .actionPill, .interlude):focus-visible {
   outline: 2px solid var(--ly-ink-b);
   outline-offset: 2px;
   border-radius: 8px;
@@ -566,68 +532,12 @@
   font: 560 12px/1.2 var(--font);
   font-variant-numeric: tabular-nums;
 }
-@container (max-width: 348px) {
-  .toolbar { padding-inline: 13px; }
-  .styleName { display: none; }
-}
 @media (forced-colors: active) {
   .wrap .line { opacity: 1 !important; }
   .wrap .line[data-active] { outline: 1px solid Highlight; }
   .wrap .line[data-active] .word { -webkit-text-fill-color: ButtonText !important; }
 }
 
-.syncTools, .shiftControls, .shiftTitle, .shiftPanel button {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-.syncTools { flex: none; }
-.syncTools .follow { gap: 5px; padding: 0 8px; font-variant-numeric: tabular-nums; }
-.syncTools .follow:is([data-offset], [aria-expanded="true"]) {
-  color: white;
-  background: color-mix(in oklab, var(--ly-c2) 30%, #252330);
-  box-shadow: inset 0 0 0 1px #ffffff30;
-}
-.plainNote { font-weight: 450; color: #c3c0d1; }
-.shiftPanel {
-  flex: none;
-  margin: 7px 11px 0;
-  padding: 8px 10px 10px;
-  border-radius: 14px;
-  background: linear-gradient(135deg, color-mix(in oklab, var(--ly-c2) 13%, #171722), #191a25);
-  box-shadow: inset 0 0 0 1px #ffffff1c;
-  position: relative;
-  z-index: 2;
-}
-.shiftTitle { padding-left: 3px; font: 540 13px/1.3 var(--font); }
-.shiftTitle strong { margin-right: auto; font-weight: 650; color: #f7f6fb; }
-.shiftTitle output {
-  color: var(--ly-ink-b);
-  font-size: 13px;
-  font-variant-numeric: tabular-nums;
-}
-.shiftPanel button {
-  border-radius: 8px;
-  justify-content: center;
-  min-height: 29px;
-  min-width: 29px;
-  color: #f0effa;
-  cursor: pointer;
-  background: #ffffff0c;
-}
-.shiftPanel button:hover:not(:disabled) { background: #ffffff24; }
-.shiftPanel button:disabled { opacity: .44; cursor: default; }
-.shiftControls { margin: 7px 0; gap: 10px; }
-.shiftControls button { padding: 0 8px; font: 540 12px/1.2 var(--font); background: #ffffff14; }
-.shiftControls input {
-  flex: 1;
-  min-width: 0;
-  margin: 0;
-  accent-color: color-mix(in oklab, #e4d9ff 67%, var(--ly-c1));
-  cursor: ew-resize;
-}
-.shiftPanel :is(button, input):focus-visible { outline: 2px solid var(--ly-ink-a); outline-offset: 2px; }
-.shiftHint { padding: 0 3px; color: #cbc7db; font: 450 11.5px/1.4 var(--font); }
 .lineArt {
   display: block;
   pointer-events: none;
@@ -647,15 +557,6 @@
 @media (prefers-reduced-motion: no-preference) {
   .wrap[data-playing='true'] .lineArt { animation: cueArtIn .35s ease-out; }
   @keyframes cueArtIn { from { opacity: 0; transform: translateY(3px); } }
-}
-@container (max-width: 388px) {
-  .styleName { display: none; }
-  .toolbar { padding-inline: 12px; }
-}
-@container (max-width: 290px) {
-  .syncTools .follow span, .status svg { display: none; }
-  .shiftControls { gap: 6px; }
-  .shiftControls button { padding-inline: 5px; }
 }
 
 /* A search is a reading surface, not a second karaoke clock. Highlight
@@ -692,30 +593,6 @@
     from { opacity: .38; transform: translateX(4px); }
     to { opacity: 1; transform: none; }
   }
-}
-.syncTools > button:first-child {
-  width: 31px;
-  height: 30px;
-  border-radius: 9px;
-  color: var(--ly-ink-b);
-  background: #ffffff12;
-}
-.syncTools > button:first-child:hover { background: #ffffff25; color: white; }
-.status > span:first-of-type { overflow: hidden; text-overflow: ellipsis; }
-.plainNote {
-  border-left: 1px solid #ffffff2e;
-  padding-left: 8px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-@container (max-width: 410px) {
-  .toolbar { padding-inline: 13px; }
-}
-@container (max-width: 364px) {
-  .syncTools .follow[aria-expanded]:not([data-offset]) span { display: none; }
-}
-@container (max-width: 338px) {
-  .plainNote, .syncTools .follow[aria-pressed] span { display: none; }
 }
 @media (forced-colors: active) {
   .line[data-lyric-match]::before { border: 2px dashed Highlight; }

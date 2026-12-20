@@ -1,13 +1,11 @@
 import { Monitor, MonitorSmartphone, Smartphone } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { renderSVG } from 'uqr'
-import { create } from 'zustand'
 import { Button, IconButton } from '../components/controls'
 import { isAndroid } from '../lib/platform'
 import { usePlayer } from '../player/store'
-import { useTogether } from '../together/session'
 import { useSheet } from '../app/sheetStore'
-import { ensureCode, joinGroup, unlinkHere, useDevices } from './devices'
+import { ensureCode, joinGroup, useDevices } from './devices'
 import s from './devices.module.css'
 import { linkFor } from './link'
 import { onlineDevices } from './logic'
@@ -82,112 +80,25 @@ export function DevicesList() {
   )
 }
 
-const useDevicesPanel = create<{
-  open: boolean
-  linking: boolean
-  setOpen(open: boolean): void
-  setLinking(linking: boolean): void
-}>((set) => ({
-  open: false,
-  linking: false,
-  setOpen: (open) => set({ open }),
-  setLinking: (linking) => set({ linking }),
-}))
-
+/** The player button and its compact menu entry share the same preview. */
 export function openDevicesPanel(): void {
-  const code = useDevices.getState().code
-  useDevicesPanel.setState({ open: true, linking: !code })
+  useSheet.getState().open({ kind: 'devices-preview' })
 }
 
-/** The «Устройства» button: lit while another device plays; its card lists the devices or offers to link one. */
 export function DevicesButton({ buttonClassName }: { buttonClassName?: string } = {}) {
-  const { open, linking, setOpen, setLinking } = useDevicesPanel()
-  const code = useDevices((d) => d.code)
-  const heard = useDevices((d) => Object.keys(d.devices).length)
-  const heardBefore = useRef(heard)
-  // a device that just linked by this code shows up: the card turns to the list of devices
-  useEffect(() => {
-    if (heard > heardBefore.current) setLinking(false)
-    heardBefore.current = heard
-  }, [heard, setLinking])
+  const open = useSheet((x) => x.sheet?.kind === 'devices-preview')
   const remoteName = usePlayer((p) => p.remoteName)
-  const togetherOn = useTogether((t) => !!t.role)
-  const box = useRef<HTMLDivElement>(null)
-  useEffect(() => {
-    if (!open) return
-    const onDown = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false)
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        setOpen(false)
-      }
-    }
-    window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey, true)
-    }
-  }, [open, setOpen])
   return (
-    <div ref={box} className={s.anchor}>
-      <IconButton
-        className={buttonClassName}
-        size={32}
-        label={remoteName ? `Играет на устройстве «${remoteName}»` : 'Устройства'}
-        active={open || !!remoteName}
-        onClick={() => {
-          // not linked yet: the card opens on the code and QR (its first render makes the code); linked — on the devices
-          if (!open) setLinking(!code)
-          setOpen(!open)
-        }}
-      >
-        <MonitorSmartphone size={18} strokeWidth={2} />
-      </IconButton>
-      {open && (
-        <div className={s.card} role="dialog" aria-label="Устройства">
-          <div className={s.title}>Устройства</div>
-          {togetherOn && <p className={s.hint}>Пока идёт совместное прослушивание, музыку не перенести.</p>}
-          {!code || linking ? (
-            <>
-              {!code && <p className={s.hint}>Свяжите телефон и компьютер: музыка будет переезжать между ними, а одно станет пультом для другого.</p>}
-              <LinkDevice onLinked={() => setLinking(false)} />
-              {code && (
-                <Button onClick={() => setLinking(false)}>
-                  Готово
-                </Button>
-              )}
-            </>
-          ) : (
-            <>
-              <DevicesList />
-              <div className={s.actions}>
-                <button type="button" className={s.more} onClick={() => setLinking(true)}>
-                  Связать ещё устройство
-                </button>
-                <button
-                  type="button"
-                  className={s.unlink}
-                  onClick={() => {
-                    setOpen(false)
-                    useSheet.getState().open({
-                      kind: 'confirm',
-                      title: 'Отвязать это устройство?',
-                      message: 'Оно перестанет видеть остальные ваши устройства и управлять ими. Альбомы на этом устройстве удалятся (на других останутся). Связать снова можно кодом или QR.',
-                      confirmLabel: 'Отвязать',
-                      danger: true,
-                      onConfirm: unlinkHere,
-                    })
-                  }}
-                >
-                  Отвязать
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-    </div>
+    <IconButton
+      className={buttonClassName}
+      size={32}
+      label={remoteName ? `Играет на устройстве «${remoteName}»` : 'Устройства'}
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      active={open || !!remoteName}
+      onClick={openDevicesPanel}
+    >
+      <MonitorSmartphone size={18} strokeWidth={2} />
+    </IconButton>
   )
 }

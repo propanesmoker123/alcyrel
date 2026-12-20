@@ -23,10 +23,10 @@ function PlaylistsBody() {
   const q = useQuery({ queryKey: scKeys.myPlaylists(me), queryFn: sc.getMyPlaylists, enabled: me > 0 })
   return (
     <>
-      <PageHeader title="Плейлисты" subtitle="Ваши и те, что вам понравились" />
+      <PageHeader navigation title="Плейлисты" />
       {(q.isLoading || !me) && <CardsSkeleton />}
       {q.isError && <EmptyState title="Плейлисты не загрузились" text={describeScError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />}
-      {q.data && !q.data.length && <EmptyState icon={<ListMusic size={26} />} title="Плейлистов пока нет" text="Плейлисты, которые вы создадите или лайкнете в SoundCloud, появятся здесь." />}
+      {q.data && !q.data.length && <EmptyState icon={<ListMusic size={26} />} title="Плейлистов пока нет" />}
       {q.data && q.data.length > 0 && (
         <PlaylistGrid>
           {q.data.map((p) => (

@@ -1,14 +1,12 @@
-import { Disc3, Plus } from 'lucide-react'
+import { Disc3, Plus, TicketPlus } from 'lucide-react'
 import { useRouter } from '../../app/router'
 import { useSheet } from '../../app/sheetStore'
 import { albumArt, liveEntries } from '../../albums/model'
 import { useAlbums } from '../../albums/store'
 import { Artwork } from '../../components/Artwork'
-import { Button } from '../../components/controls'
-import { EmptyState } from '../../components/cards'
+import { ActionButton } from '../../components/controls'
 import c from '../../components/cards.module.css'
 import { PageHeader } from '../../components/PageHeader'
-import { useDevices } from '../../connect/devices'
 import { pluralRu } from '../../lib/format'
 import a from './albums.module.css'
 
@@ -16,26 +14,29 @@ import a from './albums.module.css'
 export function AlbumsPage() {
   const list = useAlbums((x) => x.list)
   const docs = useAlbums((x) => x.docs)
-  const linked = useDevices((x) => !!x.code)
   const push = useRouter((r) => r.push)
   const albums = list.filter((e) => !e.removedAt && docs[e.id] && !docs[e.id].meta.deletedAt)
   const open = useSheet.getState().open
   return (
     <>
-      <PageHeader
+      <PageHeader navigation
         title="Альбомы"
-        subtitle={!linked ? 'Свяжите телефон в «Устройствах», чтобы альбомы были и там' : undefined}
         actions={
           <>
-            <Button onClick={() => open({ kind: 'album-join' })}>Добавить альбом по коду</Button>
-            <Button variant="primary" onClick={() => open({ kind: 'album-create' })}>
-              <Plus size={15} strokeWidth={2.4} /> Новый альбом
-            </Button>
+            <ActionButton label="Добавить альбом по коду" aria-haspopup="dialog" onClick={() => open({ kind: 'album-join' })}>
+              <TicketPlus size={18} aria-hidden />
+            </ActionButton>
+            <ActionButton primary label="Новый альбом" aria-haspopup="dialog" onClick={() => open({ kind: 'album-create' })}>
+              <Plus size={19} strokeWidth={2.25} aria-hidden />
+            </ActionButton>
           </>
         }
       />
       {albums.length === 0 ? (
-        <EmptyState icon={<Disc3 size={26} />} title="Альбомов пока нет" text="Соберите свой альбом из треков VK, SoundCloud и Spotify — плюс в строке трека добавляет его в альбом." />
+        <button type="button" className={a.emptyCreate} aria-haspopup="dialog" onClick={() => open({ kind: 'album-create' })}>
+          <span aria-hidden><Disc3 size={30} strokeWidth={1.7} /><Plus size={16} strokeWidth={2.25} /></span>
+          Создать первый альбом
+        </button>
       ) : (
         <div className={a.grid}>
           {albums.map((e) => {

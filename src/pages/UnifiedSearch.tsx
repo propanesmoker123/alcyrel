@@ -1,8 +1,9 @@
 import { useQueries } from '@tanstack/react-query'
-import { ArrowRight, CircleAlert, Globe, LayoutList, ListMusic, Plus, RotateCw, Search, SearchX } from 'lucide-react'
+import { ArrowRight, CircleAlert, LayoutList, ListMusic, Plus, RotateCw, Search, SearchX } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { SERVICES, useService } from '../app/service'
 import { useChrome } from '../app/chrome'
+import { useRouter } from '../app/router'
 import { useSession } from '../app/session'
 import { TrackListSkeleton } from '../components/cards'
 import { ServiceLogo } from '../components/ServiceLogo'
@@ -50,7 +51,7 @@ function navigate(e: KeyboardEvent<HTMLDivElement>) {
   next.scrollIntoView({ block: 'nearest' })
 }
 
-export function UnifiedSearch({ q }: { q: string }) {
+export function UnifiedSearch({ q, filter }: { q: string; filter?: ServiceId }) {
   const setTitle = useChrome((s) => s.setTitle)
   useEffect(() => setTitle('Поиск'), [setTitle])
   const available: Record<ServiceId, boolean> = {
@@ -59,17 +60,30 @@ export function UnifiedSearch({ q }: { q: string }) {
     spotify: useSpotifySession((s) => s.phase === 'signed-in' && !s.regionBlocked),
     youtube: useYtSession((s) => s.phase === 'signed-in'),
   }
-  return <SearchResults q={q} available={available} />
+  const select = (filter: ServiceId | null) => {
+    const { route, replace } = useRouter.getState()
+    if (route.name === 'all-search' && route.filter !== (filter ?? undefined)) {
+      replace({ name: 'all-search', q: route.q, filter: filter ?? undefined })
+    }
+  }
+  return <SearchResults q={q} available={available} selected={filter} select={select} />
 }
 
-function SearchResults({ q, available }: { q: string; available: Record<ServiceId, boolean> }) {
-  const [selected, select] = useState<ServiceId | null>(null)
+function SearchResults({ q, available, selected, select }: {
+  q: string
+  available: Record<ServiceId, boolean>
+  selected?: ServiceId
+  select: (filter: ServiceId | null) => void
+}) {
   const [mixed, setMixed] = useState(false)
   const root = useRef<HTMLDivElement>(null)
   const term = useDebounced(q.trim(), 300)
   const ready = term.length >= 2 && term === q.trim()
   const sources = SERVICES.filter((svc) => available[svc.id])
-  const active = sources.some((svc) => svc.id === selected) ? selected : null
+  const active = selected && available[selected] ? selected : null
+  useEffect(() => {
+    if (selected && !active) select(null)
+  }, [selected, active, select])
   const queries = useQueries({
     queries: sources.map(({ id }) => ({
       queryKey: [searchKeys[id], term],
@@ -89,11 +103,6 @@ function SearchResults({ q, available }: { q: string; available: Record<ServiceI
   const byService = !active && sources.length > 1 && !mixed
   const introTitle = !sources.length ? 'Подключите площадку' : !incoming ? 'Что послушаем?'
     : failed ? 'На доступных площадках ничего нет' : 'Ничего не нашлось'
-  const introText = !sources.length ? 'Нажмите на название сервиса выше, чтобы подключить его.'
-    : !incoming ? 'Введите имя исполнителя или название трека в поле слева.'
-    : failed ? 'Повторите поиск выше или измените запрос.'
-    : active ? 'Попробуйте другое название или посмотрите другие площадки.'
-    : 'Попробуйте другое название или проверьте написание.'
   const summary = !sources.length ? 'Нет подключённых площадок' : !incoming
     ? q.trim() ? 'Введите ещё один символ' : ''
     : !ready || pending && !tracks.length ? 'Ищем музыку…'
@@ -115,7 +124,6 @@ function SearchResults({ q, available }: { q: string; available: Record<ServiceI
   return (
     <div ref={root} id="unified-search" className={s.page} onKeyDown={navigate}>
       <header className={s.heading}>
-        <span className={s.globe}><Globe size={23} strokeWidth={1.75} aria-hidden /></span>
         <div className={s.titles}>
           <h1 title={incoming ? q.trim() : undefined}>{incoming ? q.trim() : 'Вся музыка'}</h1>
           <div className={s.detail} role="status">
@@ -162,7 +170,7 @@ function SearchResults({ q, available }: { q: string; available: Record<ServiceI
             {!sources.length ? <Plus size={25} aria-hidden /> : incoming ? <SearchX size={25} aria-hidden /> : <Search size={25} aria-hidden />}
           </div>
           <h2>{introTitle}</h2>
-          <p>{introText}</p>
+          {!sources.length && <p>Выберите сервис выше, чтобы подключить его.</p>}
           {!!sources.length && <button type="button" onClick={active && incoming ? () => select(null) : focusInput}>
             {active && incoming ? 'Все площадки' : incoming ? 'Изменить запрос' : 'Начать поиск'}
             <ArrowRight size={15} aria-hidden />

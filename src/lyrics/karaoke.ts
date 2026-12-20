@@ -1,6 +1,63 @@
-import type { KaraokeStyle, LyricsSettings } from '../lib/settings'
+import { chooseEffect, type Concrete } from '../lib/effectChoice'
+import { KARAOKE_STYLES, type KaraokeStyle, type LyricsSettings } from '../lib/settings'
+import type { Lyrics } from '../vk/models'
 import type { WordFx } from './effects'
-import type { TimedWord } from './timing'
+import { providerCues } from './offset'
+import { buildLineWords, estimateTrackCharRateMs, type TimedWord } from './timing'
+
+/** Resolve each row independently: exact word/phrase timestamps always win.
+ * Estimates are a display aid only; never save them back into the lyrics cache. */
+export function karaokeCues({ synced, lines }: Lyrics, wordSync: boolean, vocal?: Float32Array | null): TimedWord[][] {
+  if (!synced) return []
+  const cues = providerCues(lines)
+  if (!wordSync) return cues
+
+  let rate: number | undefined
+  return cues.map((exact, i) => {
+    if (exact.length) return exact
+    const line = lines[i]!
+    const start = line.begin
+    if (start === undefined || !Number.isFinite(start) || !/[\p{L}\p{N}]/u.test(line.text)) return []
+    const next = lines[i + 1]?.begin
+    rate ??= estimateTrackCharRateMs(lines)
+    const words = buildLineWords(line, next, rate, vocal)
+    // Keep known word starts even when the provider omitted the final end.
+    if (line.words?.length) return words
+    // The estimator has minimum display times. Fit even a rapid, short
+    // phrase inside its own row instead of clipping the last words on advance.
+    const limit = Math.min(
+      line.end !== undefined && line.end > start ? line.end : Infinity,
+      next !== undefined && next > start ? next : Infinity,
+    )
+    const end = words.at(-1)!.end
+    if (end <= limit) return words
+    const scale = (limit - start) / (end - start)
+    return words.map(({ text, begin, end }) => ({
+      text, begin: start + (begin - start) * scale, end: Math.min(limit, start + (end - start) * scale),
+    }))
+  })
+}
+
+type ManualKaraokeStyle = Concrete<KaraokeStyle>
+
+export interface KaraokeLook {
+  track: string | null
+  preference: KaraokeStyle
+  style: ManualKaraokeStyle | undefined
+}
+
+/** Resolve the look once on a song or preference change; timing and motion are independent. */
+export function resolveKaraokeLook(
+  previous: KaraokeLook | undefined,
+  track: KaraokeLook['track'],
+  preference: KaraokeStyle,
+  random = Math.random,
+): KaraokeLook {
+  if (previous?.track === track && previous.preference === preference) return previous
+  const style = preference !== 'auto' ? preference
+    : track === null ? undefined : chooseEffect(KARAOKE_STYLES, 'auto', random)
+  return { track, preference, style }
+}
 
 const sparkKinds: Partial<Record<KaraokeStyle, WordFx>> = {
   comet: 'velocity', orbit: 'gleam', neon: 'intox', prism: 'frost', spectrum: 'ripple', bloom: 'haze',
@@ -21,12 +78,12 @@ export function needsWordPaint(word: TimedWord, previous: number | null, now: nu
 }
 
 export function activeKaraokeStyle(
-  config: Pick<LyricsSettings, 'karaokeStyle' | 'wordSync' | 'effects'>,
+  config: Pick<LyricsSettings, 'wordSync' | 'effects'>,
   synced: boolean,
   still: boolean,
-): KaraokeStyle | undefined {
-  return synced && !still && config.effects && config.wordSync
-    ? config.karaokeStyle : undefined
+  style: ManualKaraokeStyle | undefined,
+): ManualKaraokeStyle | undefined {
+  return synced && !still && config.effects && config.wordSync ? style : undefined
 }
 
 /** Keep the original held-note curve and exact timing boundaries in every style. */

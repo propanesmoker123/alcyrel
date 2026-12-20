@@ -33,7 +33,7 @@
   text-align: left;
   cursor: pointer;
 }
-.slot .tile strong { overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
+.slot .tile strong { font: var(--t-headline); overflow: hidden; max-width: 100%; text-overflow: ellipsis; white-space: nowrap; }
 .slot .logo { align-self: start; }
 .page .slot:not([data-on]) .logo { opacity: .84; filter: saturate(.5) brightness(1.13); }
 .slot .check, .slot .art { pointer-events: none; }
@@ -71,7 +71,6 @@
 }
 .page .reset:hover { background: #ffffff0b; text-decoration: none; }
 @container recent (max-width: 420px) {
-  .shuffleLabel { display: none; }
   .page .slot { grid-template-columns: minmax(0,1fr) 30px; }
 }
 @container service (max-width: 226px) {

@@ -5,7 +5,7 @@ import { useChrome } from '../../app/chrome'
 import { showMenu } from '../../app/menu'
 import { toast } from '../../app/toast'
 import { Artwork } from '../../components/Artwork'
-import { Button, IconButton, Segmented } from '../../components/controls'
+import { ActionButton, Button, Segmented } from '../../components/controls'
 import { Carousel, EmptyState, PlaylistCard, Section, TrackListSkeleton } from '../../components/cards'
 import { IconMore, IconPlay } from '../../components/Icons'
 import { TrackList } from '../../components/TrackList'
@@ -135,36 +135,39 @@ function UserBody({ id, title }: { id: number; title?: string }) {
           <h1 className={s.heroTitle}>{name || '…'}</h1>
           {user.data && <div className={s.heroMeta}>{countsLine(user.data)}</div>}
           <div className={s.heroActions}>
-            <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tabTracks, 0, { shuffle: false, source })}>
-              <IconPlay size={15} /> Слушать
-            </Button>
-            <Button variant="tinted" disabled={!playable} onClick={() => usePlayer.getState().playList(tabTracks, 0, { shuffle: true, source })}>
-              <Shuffle {...ic} /> Перемешать
-            </Button>
+            <ActionButton primary label="Слушать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tabTracks, 0, { shuffle: false, source })}>
+              <IconPlay size={16} aria-hidden />
+            </ActionButton>
+            <ActionButton label="Перемешать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tabTracks, 0, { shuffle: true, source })}>
+              <Shuffle size={17} aria-hidden />
+            </ActionButton>
             {canFollow(id, me) && (
-              <Button variant={following ? 'gray' : 'tinted'} onClick={() => void toggleFollow({ id, permalink })}>
-                {following ? <UserCheck {...ic} /> : <UserPlus {...ic} />} {following ? 'Вы подписаны' : 'Подписаться'}
-              </Button>
+              <ActionButton label={following ? 'Отписаться' : 'Подписаться'} aria-pressed={following}
+                onClick={() => void toggleFollow({ id, permalink })}>
+                {following ? <UserCheck {...ic} /> : <UserPlus {...ic} />}
+              </ActionButton>
             )}
             {canFollow(id, me) && permalink && (
-              <Button
+              <ActionButton label="Написать в SoundCloud"
                 onClick={() => {
                   // the site has no address of its own for a new message: its «Message» is on the profile
                   void openInSoundCloud(permalink)
                   toast('В SoundCloud нажмите «Message» на странице профиля', 'info')
                 }}
               >
-                <MessageCircle {...ic} /> Написать
-              </Button>
+                <MessageCircle {...ic} />
+              </ActionButton>
             )}
             {own && (
-              <Button onClick={() => void openInSoundCloud('https://soundcloud.com/settings')}>
-                <Settings2 {...ic} /> Изменить профиль
-              </Button>
+              <ActionButton label="Изменить профиль в SoundCloud" onClick={() => void openInSoundCloud('https://soundcloud.com/settings')}>
+                <Settings2 {...ic} />
+              </ActionButton>
             )}
-            <IconButton label="Ещё" onClick={(e) => showMenu(e, menu())}>
+            <ActionButton label="Ещё" onClick={(e) => showMenu(e, menu())}>
               <IconMore size={20} />
-            </IconButton>
+            </ActionButton>
           </div>
         </div>
       </div>

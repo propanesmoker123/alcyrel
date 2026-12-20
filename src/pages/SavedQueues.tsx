@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from '../app/router'
 import { useSheet } from '../app/sheetStore'
 import { EmptyState } from '../components/cards'
-import { Button, IconButton, Spinner } from '../components/controls'
+import { ActionButton, Button, Spinner } from '../components/controls'
 import { IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
 import { TrackList } from '../components/TrackList'
@@ -64,15 +64,17 @@ function SavedDetail({ playlist }: { playlist: LocalPlaylist }) {
         <div className={s.heading}>
           <PageHeader title={title} subtitle={subtitle} />
           <div className={s.actions}>
-            <Button data-local-play variant="primary" disabled={!count} onClick={() => listen(false)}>
-              <IconPlay size={14} /> Слушать
-            </Button>
-            <Button variant="tinted" disabled={!count} title="Перемешать" aria-label="Перемешать" onClick={() => listen(true)}>
-              <Shuffle size={16} aria-hidden /><span className={s.shuffleLabel}>Перемешать</span>
-            </Button>
-            {!!tracks.length && <IconButton label="Редактировать плейлист" aria-haspopup="dialog"
-              onClick={() => { setSaved(false); setEditing(playlist) }}><PencilLine size={17} /></IconButton>}
-            <IconButton label="Удалить плейлист" aria-haspopup="dialog" onClick={remove}><Trash2 size={17} /></IconButton>
+            <ActionButton primary label="Слушать" data-local-play disabled={!count}
+              onClick={() => listen(false)}>
+              <IconPlay size={16} aria-hidden />
+            </ActionButton>
+            <ActionButton label="Перемешать" disabled={!count}
+              onClick={() => listen(true)}>
+              <Shuffle size={17} aria-hidden />
+            </ActionButton>
+            {!!tracks.length && <ActionButton label="Редактировать плейлист" aria-haspopup="dialog"
+              onClick={() => { setSaved(false); setEditing(playlist) }}><PencilLine size={17} /></ActionButton>}
+            <ActionButton label="Удалить плейлист" aria-haspopup="dialog" onClick={remove}><Trash2 size={17} /></ActionButton>
           </div>
         </div>
       </div>
@@ -80,16 +82,16 @@ function SavedDetail({ playlist }: { playlist: LocalPlaylist }) {
       {saved && <p className={s.saved} role="status">Плейлист сохранён. Очередь не менялась.</p>}
       {!tracks.length ? (
         <EmptyState icon={<ListMusic size={25} />} title="В плейлисте нет треков"
-          text="Сохранённая подборка пуста. Вернитесь к списку, чтобы выбрать другую." action={
+          action={
             <Button variant="tinted" onClick={() => useRouter.getState().replace({ name: 'saved-queues' })}>К плейлистам</Button>
           } />
       ) : <>
         <ShelfBar search={view} label="Поиск в плейлисте" placeholder="Трек, исполнитель или версия" orders={trackOrders}
           order={view.order} onOrder={view.setOrder} enter={() => page.current?.querySelector<HTMLButtonElement>('[data-local-play]')?.focus()}>
-          {(term || view.order !== 'source') && <IconButton label="Сохранить подборку в новый плейлист" aria-haspopup="dialog"
+          {(term || view.order !== 'source') && <ActionButton label="Сохранить подборку в новый плейлист" aria-haspopup="dialog"
             disabled={!count} onClick={() => { if (count) useSheet.getState().open({ kind: 'save-queue', tracks: visible }) }}>
             <ListPlus size={19} />
-          </IconButton>}
+          </ActionButton>}
         </ShelfBar>
         {count ? <TrackList tracks={visible} markService queueSource={visible} queueMeta={queueMeta} />
           : <ShelfResult search={view} message="Проверьте название трека, имя исполнителя или версию." />}

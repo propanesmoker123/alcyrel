@@ -5,7 +5,7 @@ import { useChrome } from '../../app/chrome'
 import { showMenu } from '../../app/menu'
 import { playlistMenuItems } from '../../app/trackActions'
 import { Artwork } from '../../components/Artwork'
-import { Button, IconButton } from '../../components/controls'
+import { ActionButton, Button } from '../../components/controls'
 import { EmptyState, TrackListSkeleton, usePlaylistCovers } from '../../components/cards'
 import { IconMore, IconPlay } from '../../components/Icons'
 import { TrackList } from '../../components/TrackList'
@@ -52,17 +52,19 @@ function PlaylistBody({ id, urn, title }: { id: number; urn?: string; title?: st
           <div className={s.heroMeta}>{[urn ? 'Подборка SoundCloud' : p?.type === 'album' ? 'Альбом' : 'Плейлист', count ? `${count} ${pluralRu(count, 'трек', 'трека', 'треков')}` : null, totalSec ? formatLongDuration(totalSec) : null].filter(Boolean).join(' · ')}</div>
           {p?.description && <p className={s.heroDesc}>{p.description}</p>}
           <div className={s.heroActions}>
-            <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source })}>
-              <IconPlay size={15} /> Слушать
-            </Button>
-            <Button variant="tinted" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true, source })}>
-              <Shuffle size={15} strokeWidth={2.2} /> Перемешать
-            </Button>
+            <ActionButton primary label="Слушать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source })}>
+              <IconPlay size={16} aria-hidden />
+            </ActionButton>
+            <ActionButton label="Перемешать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true, source })}>
+              <Shuffle size={17} aria-hidden />
+            </ActionButton>
             {p && <PlaylistSaveButton key={urn ?? String(id)} playlist={p} />}
             {p && (
-              <IconButton label="Ещё" onClick={(e) => showMenu(e, playlistMenuItems(p, tracks))}>
+              <ActionButton label="Ещё" onClick={(e) => showMenu(e, playlistMenuItems(p, tracks))}>
                 <IconMore size={20} />
-              </IconButton>
+              </ActionButton>
             )}
           </div>
         </div>

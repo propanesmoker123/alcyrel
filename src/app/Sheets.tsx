@@ -1,11 +1,12 @@
 import { AnimatePresence, motion, useIsPresent } from 'motion/react'
-import { Bell, Bug, ChevronDown, Lightbulb, Megaphone, MessageCircle, MessageSquareText, RefreshCw, Send, Sparkles, X } from 'lucide-react'
-import { Fragment, useId, useLayoutEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { Bell, Bug, ChevronDown, Lightbulb, Megaphone, MessageCircle, MessageSquareText, MonitorSmartphone, RefreshCw, Send, X } from 'lucide-react'
+import { Fragment, useEffect, useId, useLayoutEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Button, IconButton, Spinner, Switch } from '../components/controls'
 import { useModalFocus } from '../components/useModalFocus'
 import { sendFeedback, type FeedbackKind } from '../lib/feedback'
 import { journalTail } from '../lib/journal'
-import { compareSemver, formatNotificationDate, useNotifications } from '../lib/notifications'
+import { compareSemver, formatNotificationDate, notificationTab, unreadByTab, useNotifications, type NotificationTab } from '../lib/notifications'
+import { useWindowVisibility } from '../lib/windowVisibility'
 import { useUpdates } from '../lib/updates'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { useStill } from '../lib/useStill'
@@ -19,6 +20,7 @@ import { queryClient } from './queryClient'
 import s from './overlays.module.css'
 import { useRouter } from './router'
 import { useSheet, type SheetRequest } from './sheetStore'
+import { useReleaseTheme } from './useReleaseTheme'
 import { toast } from './toast'
 import { addTracksToPlaylist, copyTrackLink, myPlaylistsKey } from './trackActions'
 import { splitNotes } from '../lib/whatsNew'
@@ -282,6 +284,18 @@ function SendTrackBody({ req }: { req: Extract<SheetRequest, { kind: 'send-track
   )
 }
 
+function DevicesPreview() {
+  const close = useSheet((x) => x.close)
+  return (
+    <div className={s.devicesPreview}>
+      <span className={s.panelIcon} aria-hidden="true"><MonitorSmartphone size={26} strokeWidth={1.75} /></span>
+      <h2 className={s.sheetTitle}>Устройства</h2>
+      <p id="devices-preview-description">Синхронизация с телефонами появится в будущих обновлениях Alcyrel.</p>
+      <Button variant="primary" onClick={close}>Понятно</Button>
+    </div>
+  )
+}
+
 function LinkDeviceBody() {
   const close = useSheet((x) => x.close)
   return (
@@ -349,7 +363,7 @@ function PanelTabs<T extends string>({ id, label, value, options, onChange, disa
   id: string
   label: string
   value: T
-  options: { value: T; label: string; icon?: ReactNode }[]
+  options: { value: T; label: string; icon?: ReactNode; count?: number }[]
   onChange(next: T): void
   disabled?: boolean
 }) {
@@ -369,6 +383,9 @@ function PanelTabs<T extends string>({ id, label, value, options, onChange, disa
             document.getElementById(`${id}-${target.value}`)?.focus()
           }}>
           {option.icon}{option.label}
+          {!!option.count && <span className={s.unreadBadge} aria-label={'Новых: ' + option.count}>
+            {option.count}
+          </span>}
         </button>
       ))}
     </div>
@@ -488,10 +505,17 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
   )
 }
 
-function NotificationsBody() {
+function NotificationsBody({ initialTab = 'updates' }: { initialTab?: NotificationTab }) {
   const panel = useId()
-  const [tab, setTab] = useState<'all' | 'replies' | 'updates'>('all')
   const items = useNotifications((n) => n.items)
+  const seenIds = useNotifications(n => n.seenIds)
+  const counts = unreadByTab(items, seenIds)
+  const [tab, setTab] = useState<NotificationTab>(initialTab)
+  const foreground = useWindowVisibility(x => x.visible)
+  const present = useIsPresent()
+  useEffect(() => {
+    if (foreground && present) void useNotifications.getState().markTabRead(tab)
+  }, [tab, items, foreground, present])
   const sentReports = useNotifications((n) => n.sentReports)
   const highlightedIds = useNotifications((n) => n.highlightedIds)
   const loading = useNotifications((n) => n.loading)
@@ -506,11 +530,11 @@ function NotificationsBody() {
     items.filter((x): x is Extract<(typeof items)[number], { kind: 'reply' }> => x.kind === 'reply').map((x) => x.reply.reportId),
   )
   const waitingReports = sentReports.filter((r) => !repliedIds.has(r.id))
-  const visible = items.filter((item) => {
-    if (tab === 'replies') return item.kind === 'reply'
-    if (tab === 'updates') return item.kind === 'release' || item.kind === 'announcement'
-    return true
-  })
+  const visible = items.filter(item => notificationTab(item) === tab)
+  // Keep the new-items marker while reading. Switching away clears only
+  // this tab's badge; unopened items keep their persisted unread state.
+  const activeNew = visible.filter(item => highlighted.has(item.itemId) || !seenIds.includes(item.itemId)).length
+  counts[tab] = activeNew
 
   const hasContent = visible.length > 0 || (tab === 'replies' && waitingReports.length > 0)
   return (
@@ -519,15 +543,15 @@ function NotificationsBody() {
         <h2 className={s.sheetTitle}>
           <span className={s.panelIcon}><Bell size={20} /></span>Уведомления
         </h2>
-        <IconButton size={34} label="Проверить ответы и обновления" disabled={loading} onClick={() => void refresh(false)}>
+        <IconButton size={34} label="Проверить обновления и ответы" aria-disabled={loading}
+          onClick={() => { if (!loading) void refresh(false) }}>
           <RefreshCw size={17} className={loading ? s.notifSpin : undefined} />
         </IconButton>
       </div>
       <PanelTabs<typeof tab> id={panel} label="Раздел уведомлений" value={tab} onChange={setTab}
         options={[
-          { value: 'all', label: 'Все' },
-          { value: 'replies', label: 'Ответы', icon: <MessageCircle size={15} /> },
-          { value: 'updates', label: 'Обновления', icon: <Sparkles size={15} /> },
+          { value: 'updates', label: 'Обновления', icon: <MessageSquareText size={16} />, count: counts.updates },
+          { value: 'replies', label: 'Ответы', icon: <MessageCircle size={16} />, count: counts.replies },
         ]}
       />
       {error && hasContent && <p role="status" className={s.refreshError}>{error}</p>}
@@ -546,13 +570,7 @@ function NotificationsBody() {
           <div className={s.notifEmpty}>
             <Bell size={22} strokeWidth={1.7} className={s.notifEmptyIcon} />
             <p className={s.notifEmptyTitle}>
-              {tab === 'replies' ? 'Ответов от разработчика пока нет' : tab === 'updates' ? 'Список обновлений пуст' : 'Новых уведомлений нет'}
-            </p>
-            <p className={s.notifEmptySub}>
-              {tab === 'replies'
-                ? 'Здесь появятся ответы на ваши обращения.'
-                : tab === 'updates' ? 'Здесь будут новости и описания новых версий Alcyrel.'
-                : 'Здесь будут новости Alcyrel и ответы разработчика.'}
+              {tab === 'replies' ? 'Ответов пока нет' : 'Новых обновлений нет'}
             </p>
           </div>
         ) : (
@@ -616,7 +634,7 @@ function NotificationsBody() {
                 <div key={item.itemId} className={s.notifItem} data-new={isNew ? 'true' : undefined}>
                   <div className={s.notifMeta}>
                     <span className={s.notifAuthor}>
-                      <Sparkles size={14} />
+                      <MessageSquareText size={14} />
                       Alcyrel {rel.version}
                     </span>
                     <span className={s.notifMetaRight}>
@@ -692,7 +710,12 @@ function Layer({ children, onDismiss, layerRef, reduced }: { children: ReactNode
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={reduced ? { duration: 0.01 } : { duration: 0.16 }}
-      onMouseDown={(e) => e.target === e.currentTarget && onDismiss()}
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return
+        // Keep the backdrop's default focus action from undoing focus restoration.
+        e.preventDefault()
+        onDismiss()
+      }}
     >
       {children}
     </motion.div>
@@ -704,6 +727,7 @@ export function Sheets() {
   const seq = useSheet((x) => x.seq)
   const close = useSheet((x) => x.close)
   const reduced = useStill()
+  const releaseTheme = useReleaseTheme(sheet?.kind === 'notes' || sheet?.kind === 'notifications')
   const baseTitleId = useId()
   const { layerRef, dialogRef } = useModalFocus(!!sheet, close, seq)
   const [titleId, setTitleId] = useState<string | undefined>(undefined)
@@ -731,9 +755,11 @@ export function Sheets() {
             role="dialog"
             aria-modal="true"
             aria-labelledby={titleId}
+            aria-describedby={sheet.kind === 'devices-preview' ? 'devices-preview-description' : undefined}
+            {...releaseTheme}
             aria-label={titleId ? undefined : 'Диалог'}
             tabIndex={-1}
-            data-panel={sheet.kind === 'feedback' || sheet.kind === 'notifications' ? sheet.kind : undefined}
+            data-panel={sheet.kind === 'feedback' || sheet.kind === 'notifications' || sheet.kind === 'devices-preview' ? sheet.kind : undefined}
             className={sheet.kind === 'notifications' || sheet.kind === 'share-stats' ? `${s.sheet} ${s.sheetWide}` : s.sheet}
             initial={reduced ? { opacity: 0 } : { y: 16, scale: 0.98, opacity: 0 }}
             animate={reduced ? { opacity: 1 } : { y: 0, scale: 1, opacity: 1 }}
@@ -754,6 +780,8 @@ export function Sheets() {
                 <CaptchaBody req={sheet} />
               ) : sheet.kind === 'send-track' ? (
                 <SendTrackBody req={sheet} />
+              ) : sheet.kind === 'devices-preview' ? (
+                <DevicesPreview />
               ) : sheet.kind === 'link-device' ? (
                 <LinkDeviceBody />
               ) : sheet.kind === 'album-create' || sheet.kind === 'album-rename' ? (
@@ -765,7 +793,7 @@ export function Sheets() {
               ) : sheet.kind === 'feedback' ? (
                 <FeedbackBody req={sheet} />
               ) : sheet.kind === 'notifications' ? (
-                <NotificationsBody />
+                <NotificationsBody initialTab={sheet.initialTab} />
               ) : sheet.kind === 'sc-google-help' ? (
                 <ScGoogleHelpBody />
               ) : (

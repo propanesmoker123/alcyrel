@@ -1,4 +1,6 @@
 import { AMBIENT_FRAME_MS, PARTICLE_OPACITY, canvasScale, drawAtmosphere } from './atmospheres'
+import { AmbientCursor, isCursorPreset } from './cursorField'
+import { CursorWake } from './cursorWake'
 import { useLyricsStill } from './useLyricsStill'
 import { useSettings } from '../lib/settings'
 import { useEffect, useRef, type RefObject } from 'react'
@@ -28,6 +30,8 @@ interface Props {
   burstsRef?: RefObject<WordBurst[]>
   wakeRef?: RefObject<(() => void) | null>
   sampleFrame?: (time: number, pixels: number) => void
+  /** Listen on the player, never on the canvas itself. */
+  interactive?: boolean
   className?: string
 }
 
@@ -314,6 +318,7 @@ export function ParticlesCanvas({
   burstsRef,
   wakeRef,
   sampleFrame,
+  interactive = false,
   className,
 }: Props) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
@@ -322,6 +327,7 @@ export function ParticlesCanvas({
   const level = useSettings(state => state.lyrics.particleLevel)
   const active = enabled && !still
   const mistSurface = mode === 'ambient' && stylePreset === 'mist'
+  const cursorEnabled = mode === 'ambient' && interactive && isCursorPreset(stylePreset)
   const observe = useRef(sampleFrame)
   observe.current = sampleFrame
   const sceneTime = useRef(0)
@@ -471,12 +477,44 @@ export function ParticlesCanvas({
     let nextDrawAt = 0
     const frameInterval = isSparks ? 1000 / 60 : AMBIENT_FRAME_MS
 
+    // Only the two interactive scenes own pointer listeners or wake-up state.
+    const host = cursorEnabled ? canvas.parentElement : null
+    const cursor = host ? new AmbientCursor() : null
+    const wake = host ? new CursorWake() : null
+    let sample: { x: number; y: number; time: number } | null = null
+
     const scheduleFrame = () => {
       if (disposed || raf) return
       last = performance.now()
       nextDrawAt = last
       raf = requestAnimationFrame(frame)
     }
+
+    const leaveScene = () => { sample = null; cursor?.leave() }
+    const moveScene = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || !e.isPrimary || e.buttons) {
+        leaveScene()
+        return
+      }
+      const node = e.target
+      if (!(node instanceof Element) || node.closest('[role="dialog"]') !== host ||
+        node.closest('button, a, input, textarea, select, [role="button"], [role="menu"], [role="slider"], [contenteditable], [data-particle-shield]')) {
+        leaveScene()
+        return
+      }
+      // Consume just the freshest input at paint time; 1000 Hz mice should
+      // not force a layout read, state render, or physics step per event.
+      if (sample) {
+        sample.x = e.clientX; sample.y = e.clientY; sample.time = performance.now()
+      } else sample = { x: e.clientX, y: e.clientY, time: performance.now() }
+      scheduleFrame()
+    }
+    host?.addEventListener('pointermove', moveScene, { passive: true })
+    host?.addEventListener('pointerleave', leaveScene, { passive: true })
+    host?.addEventListener('pointerdown', leaveScene, { passive: true, capture: true })
+    host?.addEventListener('pointercancel', leaveScene, { passive: true })
+    host?.addEventListener('wheel', leaveScene, { passive: true, capture: true })
+    if (host) window.addEventListener('blur', leaveScene)
 
     const mo =
       typeof MutationObserver !== 'undefined'
@@ -527,16 +565,26 @@ export function ParticlesCanvas({
         return
       }
 
-      if (live) sceneTime.current += dt
+      let field: AmbientCursor | undefined
+      if (cursor && isCursorPreset(preset)) {
+        const prevForce = cursor.active
+        if (sample) {
+          const box = canvas.getBoundingClientRect()
+          cursor.move(sample.x - box.left, sample.y - box.top, sample.time)
+          sample = null
+        }
+        cursor.step(preset, width, height, dt, now)
+        if (prevForce || cursor.strength > 0) field = cursor
+      }
+
+      // Ambient motion follows the visible scene clock. Pausing the track
+      // lets the beat response decay without stopping or resetting the scene.
+      sceneTime.current += dt
       const t = sceneTime.current
       const colorStep = 1 - Math.exp(-dt * 5.2)
       accentRgb[0] += (targetAccentRgb[0] - accentRgb[0]) * colorStep
       accentRgb[1] += (targetAccentRgb[1] - accentRgb[1]) * colorStep
       accentRgb[2] += (targetAccentRgb[2] - accentRgb[2]) * colorStep
-      const colorSettling =
-        Math.abs(targetAccentRgb[0] - accentRgb[0]) > 0.6 ||
-        Math.abs(targetAccentRgb[1] - accentRgb[1]) > 0.6 ||
-        Math.abs(targetAccentRgb[2] - accentRgb[2]) > 0.6
 
       let targetKick = 0
       let targetEnergy = 0
@@ -547,8 +595,7 @@ export function ParticlesCanvas({
       }
       stepBeatEnvelope(beatState, targetKick, targetEnergy, dtMs)
       const beat = beatState
-      const settling = beat.kick > 0.002 || beat.energy > 0.002 || colorSettling
-      const speedScale = live ? 1 + beat.energy * 0.42 + beat.kick * .65 : 0
+      const speedScale = 1 + beat.energy * 0.42 + beat.kick * .65
       const area = width * height
       const orbScale = Math.min(1.85, Math.max(1, Math.hypot(width, height) / 980))
 
@@ -589,10 +636,8 @@ export function ParticlesCanvas({
           const p = embers[i]!
           const curlVx = Math.sin(t * 1.55 + p.phase + p.ny * 4.5) * p.sway * (1 + beat.kick * 1.35)
           const riseVy = p.vy * 1.35 * (1 + beat.energy * 0.55 + beat.kick * 1.25)
-          if (speedScale > 0) {
-            p.ny -= (riseVy * dt * (live ? 1 : 0.25)) / height
-            p.nx += (curlVx * dt * (live ? 1 : 0.25)) / width
-          }
+          p.ny -= riseVy * dt / height
+          p.nx += curlVx * dt / width
           if (p.ny < -0.04) {
             p.ny = 1.04
             p.nx = Math.random()
@@ -634,18 +679,16 @@ export function ParticlesCanvas({
         const starCount = Math.min(stars.length, Math.max(40, Math.round(area / 18000)))
         for (let i = 0; i < starCount; i++) {
           const st = stars[i]!
-          if (speedScale > 0) {
-            const dx = st.nx - 0.5
-            const dy = st.ny - 0.5
-            const warp = (0.008 + beat.kick * 0.045 + beat.energy * 0.016) * st.depth * dt
-            st.nx += dx * warp + Math.sin(t * 0.25 + st.phase) * 0.004 * st.depth * dt
-            st.ny += dy * warp - 0.006 * st.depth * dt
-            if (st.nx < -0.03 || st.nx > 1.03 || st.ny < -0.03 || st.ny > 1.03) {
-              st.nx = 0.15 + Math.random() * 0.7
-              st.ny = 0.15 + Math.random() * 0.7
-              st.fade = 0
-            } else st.fade = Math.min(1, st.fade + dt * .76)
-          }
+          const dx = st.nx - 0.5
+          const dy = st.ny - 0.5
+          const warp = (0.008 + beat.kick * 0.045 + beat.energy * 0.016) * st.depth * dt
+          st.nx += dx * warp + Math.sin(t * 0.25 + st.phase) * 0.004 * st.depth * dt
+          st.ny += dy * warp - 0.006 * st.depth * dt
+          if (st.nx < -0.03 || st.nx > 1.03 || st.ny < -0.03 || st.ny > 1.03) {
+            st.nx = 0.15 + Math.random() * 0.7
+            st.ny = 0.15 + Math.random() * 0.7
+            st.fade = 0
+          } else st.fade = Math.min(1, st.fade + dt * .76)
           const sx = st.nx * width
           const sy = st.ny * height
           const tw = .76 + .24 * Math.sin(t * st.twinkle * .58 + st.phase)
@@ -679,10 +722,8 @@ export function ParticlesCanvas({
         for (let i = 0; i < activeOrbs; i++) {
           const orb = orbs[i]!
           const radius = orb.r * orbScale * (1 + beat.energy * 0.16 + beat.kick * 0.16)
-          if (speedScale > 0) {
-            orb.ny += (orb.vy * dt * speedScale) / height
-            orb.nx += ((orb.vx + Math.sin(t * 0.55 + orb.phase) * 7) * dt * speedScale) / width
-          }
+          orb.ny += (orb.vy * dt * speedScale) / height
+          orb.nx += ((orb.vx + Math.sin(t * 0.55 + orb.phase) * 7) * dt * speedScale) / width
           const padY = (radius * 1.3) / height
           const padX = (radius * 1.1) / width
           if (orb.ny < -padY) {
@@ -715,10 +756,8 @@ export function ParticlesCanvas({
 
         for (let i = 0; i < activeEmbers; i++) {
           const p = embers[i]!
-          if (speedScale > 0) {
-            p.ny -= (p.vy * 0.78 * dt * speedScale) / height
-            p.nx += (Math.sin(t * 1.05 + p.phase) * p.sway * dt * speedScale) / width
-          }
+          p.ny -= (p.vy * 0.78 * dt * speedScale) / height
+          p.nx += (Math.sin(t * 1.05 + p.phase) * p.sway * dt * speedScale) / width
           const padY = 14 / height
           const padX = 14 / width
           if (p.ny < -padY) {
@@ -743,17 +782,12 @@ export function ParticlesCanvas({
       } else {
         drawAtmosphere(preset, {
           ctx, width, height, time: t, beat: beat.kick, energy: beat.energy,
-          accent: `rgb(${lr}, ${lg}, ${lb})`, pearl: '#e3e7ff', glow: accentEmberSprite,
+          accent: `rgb(${lr}, ${lg}, ${lb})`, pearl: '#e3e7ff', glow: accentEmberSprite, cursor: field,
         })
       }
 
-      if (live || settling) {
-        raf = requestAnimationFrame(frame)
-      } else {
-        beatState.kick = 0
-        beatState.energy = 0
-        raf = 0
-      }
+      if (cursor && wake && isCursorPreset(preset) && (field || wake.active)) wake.paint(ctx, cursor, dt)
+      raf = requestAnimationFrame(frame)
     }
 
     kickRafRef.current = scheduleFrame
@@ -771,8 +805,7 @@ export function ParticlesCanvas({
       ctx.setTransform(w / width, 0, 0, h / height, 0, 0)
       scheduleFrame()
     }
-    // A paused surface has no frame loop. Listen for resolution changes while
-    // mounted and re-arm the query against the new display, without polling.
+    // Word sparks sleep between bursts. Keep their resolution in sync too.
     const densityQuery = () => window.matchMedia('(resolution: ' + density + 'dppx)')
     let query = densityQuery()
     const refreshDensity = () => {
@@ -798,6 +831,12 @@ export function ParticlesCanvas({
         if (burstsRef?.current) burstsRef.current.length = 0
       }
       if (raf) cancelAnimationFrame(raf)
+      host?.removeEventListener('pointermove', moveScene)
+      host?.removeEventListener('pointerleave', leaveScene)
+      host?.removeEventListener('pointerdown', leaveScene, true)
+      host?.removeEventListener('pointercancel', leaveScene)
+      host?.removeEventListener('wheel', leaveScene, true)
+      if (host) window.removeEventListener('blur', leaveScene)
       query.removeEventListener('change', refreshDensity)
       window.removeEventListener('focus', refreshDensity)
       mo?.disconnect()
@@ -808,7 +847,7 @@ export function ParticlesCanvas({
         if (sprite) sprite.width = sprite.height = 0
       }
     }
-  }, [active, mode, burstsRef, wakeRef, visible, mistSurface])
+  }, [active, mode, burstsRef, wakeRef, visible, mistSurface, cursorEnabled])
 
   if (!active) return null
   return <canvas ref={canvasRef} className={className} aria-hidden="true"

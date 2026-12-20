@@ -24,7 +24,7 @@ export function Friends() {
 
   return (
     <>
-      <PageHeader title="Друзья" subtitle={q.data ? `${open.length} ${pluralRu(open.length, 'друг делится', 'друга делятся', 'друзей делятся')} музыкой` : undefined} />
+      <PageHeader navigation title="Друзья" />
       {q.isLoading && <div className={s.hint} role="status">Загружаем друзей…</div>}
       {q.isError && <EmptyState icon={<Users size={26} />} title="Друзья не загрузились" text={describeError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />}
       {q.data && friends.length === 0 && <EmptyState icon={<Users size={26} />} title="Друзей пока нет" />}
@@ -72,7 +72,7 @@ export function FriendPage({ id, title }: { id: number; title?: string }) {
       <div className={s.profile}>
         {friend?.photo ? <img className={s.profilePhoto} src={friend.photo} alt="" referrerPolicy="no-referrer" /> : <span className={s.profilePhoto} style={{ background: 'var(--fill-3)' }} />}
         <div>
-          <h1 style={{ font: 'var(--t-large)', letterSpacing: 'var(--track-large)', margin: 0 }}>{name}</h1>
+          <h1 style={{ font: 'var(--t-title2)', letterSpacing: 'var(--track-title)', margin: 0 }}>{name}</h1>
           {tracks.total > 0 && (
             <div className={s.meta}>
               {tracks.total} {pluralRu(tracks.total, 'трек', 'трека', 'треков')} · {formatLongDuration(totalSec)}

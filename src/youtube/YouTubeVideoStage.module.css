@@ -6,11 +6,16 @@
   --yt-c3: #06b6d4;
   --vid-ar: 1.7778;
   position: relative;
+  z-index: 1;
   width: 100%;
   max-width: min(880px, 100%);
   display: grid;
   place-items: center;
   isolation: isolate;
+}
+
+.videoStage[data-menu-open] {
+  z-index: 3;
 }
 
 .videoStage:not([data-fullscreen]) {
@@ -63,8 +68,8 @@
 .screen {
   position: relative;
   z-index: 1;
-  width: min(100cqw, calc(100cqh * 16 / 9));
-  aspect-ratio: 16 / 9;
+  width: min(100cqw, calc(100cqh * var(--vid-ar, 1.7778)));
+  aspect-ratio: var(--vid-ar, 1.7778);
   border-radius: 16px;
   box-shadow:
     0 32px 84px -18px rgba(0, 0, 0, 0.8),
@@ -72,7 +77,7 @@
 }
 
 .videoStage[data-theater='true'] .screen {
-  width: min(calc(100cqw - 96px), calc(100cqh * var(--vid-ar, 1.7778)));
+  width: min(calc(100cqw - 32px), calc(100cqh * var(--vid-ar, 1.7778)));
   height: auto;
   aspect-ratio: var(--vid-ar, 1.7778);
   border-radius: 14px;
@@ -120,13 +125,18 @@
 
 .video {
   opacity: 0;
-  /* Clips 1px subpixel border from Chromium DComp / NVIDIA RTX VSR hardware video overlays */
-  transform: scale(1.006);
+  object-fit: contain;
+  transform: none;
   transition: opacity 220ms ease;
 }
 
+.mediaViewport[data-zoom-fill] .video {
+  object-fit: cover;
+  transform: scale(1.006);
+}
+
 .screen[data-fullscreen] .mediaViewport:not([data-zoom-fill]) .video,
-.screen[data-fullscreen] .mediaViewport[data-audio-only]:not([data-zoom-fill]) .poster {
+.screen[data-fullscreen] .mediaViewport:not([data-zoom-fill]) .poster {
   object-fit: contain;
   transform: none;
 }
@@ -604,4 +614,213 @@
   font: 600 12.5px/16px var(--font);
   color: rgba(235, 235, 245, 0.76);
   font-variant-numeric: tabular-nums;
+}
+
+/* Native child WebView2 fallback mode: dock HTML HUD cleanly below the video HWND with exact uncropped framing */
+.screen[data-webview-fallback]:not([data-fullscreen]) {
+  display: flex;
+  flex-direction: column;
+  width: min(100cqw, calc((100cqh - 48px) * var(--vid-ar, 1.7778)));
+  height: auto;
+  max-height: 100cqh;
+  aspect-ratio: auto;
+  overflow: visible;
+  background: transparent;
+}
+
+.videoStage[data-theater='true'] .screen[data-webview-fallback]:not([data-fullscreen]) {
+  width: min(calc(100cqw - 32px), calc((100cqh - 48px) * var(--vid-ar, 1.7778)));
+  aspect-ratio: auto;
+}
+
+.screen[data-webview-fallback]:not([data-fullscreen]) .mediaViewport {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  aspect-ratio: var(--vid-ar, 1.7778);
+  flex: 0 0 auto;
+  border-radius: 14px 14px 0 0;
+}
+
+.screen[data-webview-fallback]:not([data-fullscreen]) .hudBottom {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  flex: 0 0 auto;
+  padding: 5px 10px;
+  gap: 10px;
+  justify-content: space-between;
+  border-radius: 0 0 14px 14px;
+  background: rgba(14, 14, 18, 0.58);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* Open Settings popover and tooltips DOWNWARD below the control strip so live video never hides or flickers */
+.screen[data-webview-fallback]:not([data-fullscreen]) .settingsPopover {
+  top: calc(100% + 8px);
+  bottom: auto;
+  max-height: min(260px, 42vh);
+}
+
+.screen[data-webview-fallback]:not([data-fullscreen]) .modeTip {
+  top: calc(100% + 8px);
+  bottom: auto;
+  transform: translateY(-3px);
+}
+
+.screen[data-webview-fallback]:not([data-fullscreen]) .modeIconBtn:hover .modeTip,
+.screen[data-webview-fallback]:not([data-fullscreen]) .modeIconBtn:focus-visible .modeTip {
+  transform: translateY(0);
+}
+
+/* Fallback anti-bot notice icon + cover-artwork-themed hover tooltip */
+.fallbackBadgeWrap {
+  position: relative;
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  margin-right: auto;
+  outline: none;
+}
+
+.fallbackBadge {
+  width: 34px;
+  height: 34px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--yt-c1) 20%, rgba(16, 16, 22, 0.72));
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid color-mix(in oklab, var(--yt-c1) 42%, rgba(255, 255, 255, 0.14));
+  color: color-mix(in oklab, var(--yt-c1) 48%, #ffffff);
+  box-shadow: 0 4px 16px -4px color-mix(in oklab, var(--yt-c1) 35%, transparent);
+  cursor: help;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, transform 110ms ease;
+}
+
+.fallbackBadgeWrap:hover .fallbackBadge,
+.fallbackBadgeWrap:focus-visible .fallbackBadge {
+  background: color-mix(in oklab, var(--yt-c1) 32%, rgba(20, 20, 28, 0.86));
+  border-color: color-mix(in oklab, var(--yt-c1) 62%, rgba(255, 255, 255, 0.24));
+  color: #ffffff;
+}
+
+.fallbackTip {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 9px);
+  z-index: 35;
+  width: 316px;
+  max-width: min(316px, 72vw);
+  padding: 11px 13px;
+  border-radius: 13px;
+  background:
+    radial-gradient(125% 95% at 0% 0%, color-mix(in oklab, var(--yt-c1) 24%, transparent), transparent 68%),
+    rgba(14, 14, 19, 0.96);
+  backdrop-filter: blur(22px) saturate(1.3);
+  -webkit-backdrop-filter: blur(22px) saturate(1.3);
+  border: 1px solid color-mix(in oklab, var(--yt-c1) 38%, rgba(255, 255, 255, 0.14));
+  box-shadow:
+    0 16px 38px rgba(0, 0, 0, 0.68),
+    0 0 24px -8px color-mix(in oklab, var(--yt-c1) 32%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  color: rgba(245, 245, 247, 0.88);
+  font: 400 12px/1.44 var(--font);
+  pointer-events: none;
+  opacity: 0;
+  transform: translateY(3px);
+  transition: opacity 150ms ease, transform 150ms ease;
+}
+
+.fallbackTip strong {
+  color: color-mix(in oklab, var(--yt-c1) 34%, #ffffff);
+  font: 600 12.5px/16px var(--font);
+}
+
+.fallbackBadgeWrap:hover .fallbackTip,
+.fallbackBadgeWrap:focus-visible .fallbackTip {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+.screen[data-webview-fallback]:not([data-fullscreen]) .fallbackTip {
+  top: calc(100% + 8px);
+  bottom: auto;
+  transform: translateY(-3px);
+}
+
+.screen[data-webview-fallback]:not([data-fullscreen]) .fallbackBadgeWrap:hover .fallbackTip,
+.screen[data-webview-fallback]:not([data-fullscreen]) .fallbackBadgeWrap:focus-visible .fallbackTip {
+  transform: translateY(0);
+}
+
+.screen[data-fullscreen][data-webview-fallback] .cinemaTop {
+  justify-content: space-between;
+  gap: 16px;
+  pointer-events: auto;
+}
+
+.screen[data-fullscreen][data-webview-fallback] .cinemaTop .fallbackBadgeWrap {
+  margin-right: 0;
+  flex: none;
+}
+
+.screen[data-fullscreen][data-webview-fallback] .cinemaTop .fallbackTip {
+  left: auto;
+  right: calc(100% + 10px);
+  top: 50%;
+  bottom: auto;
+  transform: translateY(-50%);
+}
+
+.screen[data-fullscreen][data-webview-fallback] {
+  display: flex;
+  flex-direction: column;
+}
+
+.screen[data-fullscreen][data-webview-fallback] .cinemaTop {
+  position: relative;
+  top: auto;
+  left: auto;
+  right: auto;
+  order: 0;
+  flex: 0 0 auto;
+  padding: 14px 28px 10px;
+  background: rgba(8, 8, 12, 0.94);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.screen[data-fullscreen][data-webview-fallback] .mediaViewport {
+  position: relative;
+  inset: auto;
+  order: 1;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  border-radius: 0;
+}
+
+.screen[data-fullscreen][data-webview-fallback] .cinemaBar {
+  position: relative;
+  left: auto;
+  right: auto;
+  bottom: auto;
+  order: 2;
+  flex: 0 0 auto;
+  padding: 14px 28px 20px;
+  background: rgba(8, 8, 12, 0.96);
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.screen[data-fullscreen][data-webview-fallback][data-idle] .cinemaTop,
+.screen[data-fullscreen][data-webview-fallback][data-idle] .cinemaBar {
+  display: none;
 }

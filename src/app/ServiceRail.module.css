@@ -10,6 +10,9 @@
   -webkit-backdrop-filter: var(--mat-blur-strong);
   box-shadow: 0.5px 0 0 var(--separator-soft);
 }
+:global(html[data-low-power]) .rail {
+  background: #0c0c11;
+}
 
 .drag {
   width: 100%;

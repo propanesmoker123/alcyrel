@@ -6,6 +6,8 @@ import { ErrorBoundary } from '../components/ErrorBoundary'
 import { ServiceSignIn } from '../components/ServiceSignIn'
 import { Wallpaper } from '../components/Wallpaper'
 import { useSettings } from '../lib/settings'
+import { clearPreload } from '../player/preload'
+import { releaseLowPowerWaveform } from '../player/waveform'
 import { ExtensionOnboardingModal } from '../onboarding/ExtensionOnboardingModal'
 import { Home } from '../pages/Home'
 import { CopyJournalLink, Login, VkLoginButtons } from '../pages/Login'
@@ -74,7 +76,7 @@ function Page({ route }: { route: Route }) {
     case 'search':
       return <SearchPage q={route.q ?? ''} />
     case 'all-search':
-      return <UnifiedSearch q={route.q ?? ''} />
+      return <UnifiedSearch q={route.q ?? ''} filter={route.filter} />
     case 'stats':
       return <Stats />
     case 'saved-queues':
@@ -299,6 +301,10 @@ export function App() {
   const lowPower = useSettings((s) => s.lowPower)
   useLayoutEffect(() => {
     document.documentElement.toggleAttribute('data-low-power', lowPower)
+    if (lowPower) {
+      clearPreload()
+      releaseLowPowerWaveform()
+    }
     return () => document.documentElement.removeAttribute('data-low-power')
   }, [lowPower])
   return (

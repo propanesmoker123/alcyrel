@@ -33,9 +33,75 @@ export interface EngineSource extends Pick<ScPlaybackSource, 'drm' | 'waveformUr
 
 export type EngineEvent = 'time' | 'state' | 'ended' | 'error' | 'loading' | 'buffered'
 
+export interface YtWebviewCaptionTrack {
+  languageCode: string
+  name: string
+}
+
+export interface YtWebviewMeta {
+  ready: boolean
+  frameReady: boolean
+  videoId: string
+  quality: string
+  qualities: string[]
+  captionTracks: YtWebviewCaptionTrack[]
+  videoWidth: number
+  videoHeight: number
+  isLive: boolean
+  adPlaying: boolean
+}
+
+interface RawYtWebviewState {
+  bridgeInstance?: string
+  configured?: boolean
+  ready?: boolean
+  frameReady?: boolean
+  videoId?: string
+  requestedVideoId?: string
+  playing?: boolean
+  paused?: boolean
+  buffering?: boolean
+  ended?: boolean
+  position?: number
+  duration?: number
+  buffered?: number
+  isLive?: boolean
+  quality?: string
+  qualities?: string[]
+  captionTracks?: YtWebviewCaptionTrack[]
+  videoWidth?: number
+  videoHeight?: number
+  adPlaying?: boolean
+  autoplayBlocked?: boolean
+  error?: string
+  errorStatus?: string
+  lastPointerAt?: number
+  userToggleSeq?: number
+  lastUserToggle?: string
+  userFullscreenSeq?: number
+  userEscapeSeq?: number
+  userMuteSeq?: number
+}
+
+function emptyYtWebviewMeta(videoId = ''): YtWebviewMeta {
+  return {
+    ready: false,
+    frameReady: false,
+    videoId,
+    quality: '',
+    qualities: [],
+    captionTracks: [],
+    videoWidth: 0,
+    videoHeight: 0,
+    isLive: false,
+    adPlaying: false,
+  }
+}
+
 type Listener = () => void
 type AudioLoad = { autoplay: boolean; ready: boolean; pendingSeek?: number | null }
 const SPOTIFY_START_TIMEOUT_MS = 25_000
+const YT_WEBVIEW_START_TIMEOUT_MS = 28_000
 const CORS_STREAM_RE = /^(?:http:\/\/ytstream\.localhost\/|ytstream:\/\/)/i
 
 /** Owns the single <audio> element and the hls.js instance for the current stream. */
@@ -131,6 +197,40 @@ class Engine {
   private spotifySeekTimer: ReturnType<typeof setTimeout> | null = null
   private spotifyLastSeekSentAt = 0
   private spotifyPolling: number | null = null
+  private ytWebviewVideoId: string | null = null
+  private ytWebviewPos = 0
+  private ytWebviewDur = 0
+  private ytWebviewBuffered = 0
+  private ytWebviewPlaying = false
+  private ytWebviewWaiting = false
+  private ytWebviewStarted = false
+  private ytWebviewConfirmedPlaying = false
+  private ytWebviewUserPaused = false
+  private ytWebviewPlayGen = 0
+  private ytWebviewPlayStartedAt = 0
+  private ytWebviewSeekTarget: number | null = null
+  private ytWebviewSeekAt = 0
+  private ytWebviewLastTickAt = 0
+  private ytWebviewPoll: ReturnType<typeof setInterval> | null = null
+  private ytWebviewTick: ReturnType<typeof setInterval> | null = null
+  private ytWebviewVolumeTimer: ReturnType<typeof setTimeout> | null = null
+  private ytWebviewLastVolumeSentAt = 0
+  private ytWebviewSeekTimer: ReturnType<typeof setTimeout> | null = null
+  private ytWebviewLastSeekSentAt = 0
+  private ytWebviewPolling: number | null = null
+  private ytWebviewAudioOnly = false
+  private ytWebviewQualityPref = 'auto'
+  private ytWebviewZoomFill = false
+  private ytWebviewFullscreen = false
+  private ytWebviewCaptionsOn = false
+  private ytWebviewCaptionLang = ''
+  private ytWebviewMeta: YtWebviewMeta = emptyYtWebviewMeta()
+  private ytWebviewBridgeInstance = ''
+  private ytWebviewLastPointerAt = 0
+  private ytWebviewLastToggleSeq = 0
+  private ytWebviewLastFullscreenSeq = 0
+  private ytWebviewLastEscapeSeq = 0
+  private ytWebviewLastMuteSeq = 0
   private currentEqMode: EqMode = 'ready'
   lastError = ''
   lastErrorKind: 'media' | 'blocked' | 'fatal' = 'media'
@@ -138,6 +238,12 @@ class Engine {
   onSource: ((src: EngineSource) => void) | null = null
   /** Called when Spotify started playing a different track than requested (e.g. Free shuffle/pick cap). */
   onSpotifyMismatch: ((info: { requestedId: string; actualId: string }) => void) | null = null
+  /** UI hooks for interactions captured inside the native YouTube WebView2 fallback player. */
+  onYtWebviewActivity: (() => void) | null = null
+  onYtWebviewFullscreenToggle: (() => void) | null = null
+  onYtWebviewEscape: (() => void) | null = null
+  onYtWebviewMuteToggle: (() => void) | null = null
+  onYtWebviewUserToggle: ((playing: boolean) => void) | null = null
 
   constructor() {
     this.audio = this.createAudio()
@@ -196,7 +302,7 @@ class Engine {
 
   private emit(ev: EngineEvent) {
     if (ev === 'time' && this.normalizeVolume && this.playing && !this.fadingOut &&
-        !this.isMuted && this.sleepGain === 1 && !this.spotifyTrackId && isAudioCapturedByEq(this.audio)) {
+        !this.isMuted && this.sleepGain === 1 && !this.spotifyTrackId && !this.ytWebviewVideoId && isAudioCapturedByEq(this.audio)) {
       measureVolume(this.outputGain)
     }
     this.listeners.get(ev)?.forEach((fn) => fn())
@@ -251,6 +357,21 @@ class Engine {
       }
       return
     }
+    if (this.ytWebviewVideoId) {
+      const dur = this.ytWebviewDur
+      if (dur <= 1) return
+      const settled =
+        this.ytWebviewBuffered >= dur - 1 ||
+        (this.ytWebviewPlaying &&
+          !this.ytWebviewWaiting &&
+          (this.ytWebviewBuffered >= Math.min(dur - 1, this.ytWebviewPos + 8) ||
+            (this.ytWebviewConfirmedPlaying && this.ytWebviewPos >= 2)))
+      if (force || settled) {
+        this.fullBufferEmitted = true
+        this.emit('buffered')
+      }
+      return
+    }
     const dur = this.duration
     if (dur <= 1) return
     if (force || this.buffered >= dur - 1) {
@@ -263,14 +384,14 @@ class Engine {
     const clamped = Math.min(1, Math.max(0.15, Number.isFinite(factor) ? factor : 1))
     if (Math.abs(clamped - this.preFadeFactor) < 1e-4) return
     this.preFadeFactor = clamped
-    if (!this.fadeTimer && !this.fadingOut && !this.spotifyTrackId) {
+    if (!this.fadeTimer && !this.fadingOut && !this.spotifyTrackId && !this.ytWebviewVideoId) {
       this.audio.volume = this.outputGain * this.preFadeFactor
     }
   }
 
   prepareCrossfade(seconds: number) {
     const clamped = Math.min(12, Math.max(0.5, seconds))
-    if (!this.spotifyTrackId && !this.audio.paused && (this.audio.currentTime || 0) > 0) {
+    if (!this.spotifyTrackId && !this.ytWebviewVideoId && !this.audio.paused && (this.audio.currentTime || 0) > 0) {
       this.pendingCrossfadeSec = clamped
     }
   }
@@ -369,7 +490,7 @@ class Engine {
     outgoing.audio.addEventListener('ended', finish, { once: true })
   }
 
-  private teardown(keepSpotify = false, crossfadeSec = 0) {
+  private teardown(keepSpotify = false, crossfadeSec = 0, keepYtWebview = false) {
     this.audioLoad = null
     if (this.spotifyPoll) {
       clearInterval(this.spotifyPoll)
@@ -387,6 +508,22 @@ class Engine {
       clearTimeout(this.spotifySeekTimer)
       this.spotifySeekTimer = null
     }
+    if (this.ytWebviewPoll) {
+      clearInterval(this.ytWebviewPoll)
+      this.ytWebviewPoll = null
+    }
+    if (this.ytWebviewTick) {
+      clearInterval(this.ytWebviewTick)
+      this.ytWebviewTick = null
+    }
+    if (this.ytWebviewVolumeTimer) {
+      clearTimeout(this.ytWebviewVolumeTimer)
+      this.ytWebviewVolumeTimer = null
+    }
+    if (this.ytWebviewSeekTimer) {
+      clearTimeout(this.ytWebviewSeekTimer)
+      this.ytWebviewSeekTimer = null
+    }
     if (this.audioSeekTimer) {
       clearTimeout(this.audioSeekTimer)
       this.audioSeekTimer = null
@@ -394,8 +531,13 @@ class Engine {
     if (this.spotifyTrackId && !keepSpotify && isTauri()) {
       void invoke('spotify_control', { action: 'pause', value: null }).catch(() => {})
     }
+    if (this.ytWebviewVideoId && !keepYtWebview && isTauri()) {
+      void invoke('yt_player_control', { action: 'stop', value: null }).catch(() => {})
+      void invoke('yt_player_bounds', { x: 0, y: 0, width: 0, height: 0, visible: false }).catch(() => {})
+    }
 
-    const canCrossfade = crossfadeSec > 0 && !keepSpotify && !this.spotifyTrackId && !this.audio.paused
+    const canCrossfade =
+      crossfadeSec > 0 && !keepSpotify && !keepYtWebview && !this.spotifyTrackId && !this.ytWebviewVideoId && !this.audio.paused
     if (canCrossfade) {
       const currentVol = this.audio.volume || this.outputGain
       this.stopCrossfade(false)
@@ -457,6 +599,22 @@ class Engine {
     this.spotifySeekAt = 0
     this.spotifyLastTickAt = 0
     this.spotifyPolling = null
+    this.ytWebviewVideoId = null
+    this.ytWebviewPos = 0
+    this.ytWebviewDur = 0
+    this.ytWebviewBuffered = 0
+    this.ytWebviewPlaying = false
+    this.ytWebviewWaiting = false
+    this.ytWebviewStarted = false
+    this.ytWebviewConfirmedPlaying = false
+    this.ytWebviewUserPaused = false
+    this.ytWebviewPlayGen += 1
+    this.ytWebviewPlayStartedAt = 0
+    this.ytWebviewSeekTarget = null
+    this.ytWebviewSeekAt = 0
+    this.ytWebviewLastTickAt = 0
+    this.ytWebviewPolling = null
+    this.ytWebviewMeta = emptyYtWebviewMeta()
     if (!canCrossfade) {
       const hls = this.hls
       this.hls = null
@@ -997,19 +1155,323 @@ class Engine {
     }
   }
 
+  get isYtWebview(): boolean {
+    return Boolean(this.ytWebviewVideoId)
+  }
+
+  get ytWebviewInfo(): YtWebviewMeta {
+    return this.ytWebviewMeta
+  }
+
+  setYtWebviewAudioOnly(on: boolean) {
+    this.ytWebviewAudioOnly = on
+    if (this.ytWebviewVideoId && isTauri()) {
+      void invoke('yt_player_control', { action: 'audioOnly', value: on }).catch(() => {})
+    }
+  }
+
+  setYtWebviewQuality(level: string) {
+    this.ytWebviewQualityPref = level || 'auto'
+    if (this.ytWebviewVideoId && isTauri()) {
+      void invoke('yt_player_control', { action: 'quality', value: this.ytWebviewQualityPref }).catch(() => {})
+    }
+  }
+
+  setYtWebviewZoomFill(on: boolean) {
+    this.ytWebviewZoomFill = on
+    if (this.ytWebviewVideoId && isTauri()) {
+      void invoke('yt_player_control', { action: 'zoomFill', value: on }).catch(() => {})
+    }
+  }
+
+  setYtWebviewFullscreen(on: boolean) {
+    this.ytWebviewFullscreen = on
+    if (this.ytWebviewVideoId && isTauri()) {
+      void invoke('yt_player_control', { action: 'fullscreen', value: on }).catch(() => {})
+    }
+  }
+
+  setYtWebviewCaptions(on: boolean, lang?: string | null) {
+    this.ytWebviewCaptionsOn = on
+    this.ytWebviewCaptionLang = lang ?? ''
+    if (this.ytWebviewVideoId && isTauri()) {
+      void invoke('yt_player_control', {
+        action: 'captions',
+        value: { on, lang: this.ytWebviewCaptionLang },
+      }).catch(() => {})
+    }
+  }
+
+  private async startYtWebview(videoId: string, startAt: number, forceSeek = false) {
+    if (!isTauri() || this.ytWebviewVideoId !== videoId) return
+    const gen = ++this.ytWebviewPlayGen
+    this.ytWebviewWaiting = true
+    this.ytWebviewConfirmedPlaying = false
+    this.ytWebviewUserPaused = false
+    this.ytWebviewPlayStartedAt = Date.now()
+    this.ytWebviewLastTickAt = Date.now()
+    const trackSeek = startAt > 0.5 || forceSeek
+    this.ytWebviewSeekTarget = trackSeek ? startAt : null
+    this.ytWebviewSeekAt = trackSeek ? Date.now() : 0
+    this.emit('loading')
+    try {
+      await invoke<boolean>('yt_player_play', {
+        videoId,
+        startAt,
+        volume: this.outputGain,
+        muted: this.isMuted,
+        rate: this.rate,
+        audioOnly: this.ytWebviewAudioOnly,
+        quality: this.ytWebviewQualityPref,
+        zoomFill: this.ytWebviewZoomFill,
+        fullscreen: this.ytWebviewFullscreen,
+        captionsOn: this.ytWebviewCaptionsOn,
+        captionLang: this.ytWebviewCaptionLang,
+        autoplay: true,
+      })
+      if (this.ytWebviewPlayGen !== gen || this.ytWebviewVideoId !== videoId) return
+      this.ytWebviewStarted = true
+    } catch (e) {
+      if (this.ytWebviewPlayGen !== gen || this.ytWebviewVideoId !== videoId) return
+      const msg = e instanceof Error ? e.message : String(e)
+      this.fail(msg || 'Не удалось запустить встроенный плеер YouTube', 'fatal')
+    }
+  }
+
+  private tickYtWebview() {
+    if (!this.ytWebviewVideoId || !this.ytWebviewPlaying || this.ytWebviewWaiting || this.ytWebviewUserPaused) return
+    const now = Date.now()
+    if (this.ytWebviewSeekTarget !== null && now - this.ytWebviewSeekAt < 350) return
+    const dt = this.ytWebviewLastTickAt > 0 ? Math.min(0.6, Math.max(0, (now - this.ytWebviewLastTickAt) / 1000)) : 0
+    this.ytWebviewLastTickAt = now
+    if (dt <= 0) return
+    this.ytWebviewPos += dt * this.rate
+    if (this.ytWebviewDur > 0 && this.ytWebviewPos > this.ytWebviewDur) {
+      this.ytWebviewPos = this.ytWebviewDur
+    }
+    this.emit('time')
+  }
+
+  private async pollYtWebview() {
+    const vid = this.ytWebviewVideoId
+    if (!vid || !isTauri()) return
+    const gen = this.ytWebviewPlayGen
+    if (this.ytWebviewPolling === gen) return
+    this.ytWebviewPolling = gen
+    try {
+      const raw = await invoke<RawYtWebviewState>('yt_player_state')
+      if (this.ytWebviewPlayGen !== gen || this.ytWebviewVideoId !== vid || !raw) return
+
+      if (typeof raw.bridgeInstance === 'string' && raw.bridgeInstance && raw.bridgeInstance !== this.ytWebviewBridgeInstance) {
+        this.ytWebviewBridgeInstance = raw.bridgeInstance
+        this.ytWebviewLastPointerAt = 0
+        this.ytWebviewLastToggleSeq = 0
+        this.ytWebviewLastFullscreenSeq = 0
+        this.ytWebviewLastEscapeSeq = 0
+        this.ytWebviewLastMuteSeq = 0
+      }
+
+      if (typeof raw.lastPointerAt === 'number' && raw.lastPointerAt > this.ytWebviewLastPointerAt) {
+        this.ytWebviewLastPointerAt = raw.lastPointerAt
+        this.onYtWebviewActivity?.()
+      }
+      if (typeof raw.userFullscreenSeq === 'number' && raw.userFullscreenSeq > this.ytWebviewLastFullscreenSeq) {
+        this.ytWebviewLastFullscreenSeq = raw.userFullscreenSeq
+        this.onYtWebviewFullscreenToggle?.()
+      }
+      if (typeof raw.userEscapeSeq === 'number' && raw.userEscapeSeq > this.ytWebviewLastEscapeSeq) {
+        this.ytWebviewLastEscapeSeq = raw.userEscapeSeq
+        this.onYtWebviewEscape?.()
+      }
+      if (typeof raw.userMuteSeq === 'number' && raw.userMuteSeq > this.ytWebviewLastMuteSeq) {
+        this.ytWebviewLastMuteSeq = raw.userMuteSeq
+        this.onYtWebviewMuteToggle?.()
+      }
+      if (typeof raw.userToggleSeq === 'number' && raw.userToggleSeq > this.ytWebviewLastToggleSeq) {
+        this.ytWebviewLastToggleSeq = raw.userToggleSeq
+        if (raw.lastUserToggle === 'pause') {
+          this.ytWebviewUserPaused = true
+          this.ytWebviewPlaying = false
+          this.ytWebviewWaiting = false
+          this.onYtWebviewUserToggle?.(false)
+          this.emit('state')
+          this.emit('loading')
+          return
+        }
+        if (raw.lastUserToggle === 'play') {
+          this.ytWebviewUserPaused = false
+          this.ytWebviewWaiting = !raw.playing
+          this.ytWebviewPlaying = Boolean(raw.playing)
+          this.onYtWebviewUserToggle?.(true)
+          this.emit('state')
+          this.emit('loading')
+        }
+      }
+
+      const prevMeta = this.ytWebviewMeta
+      const nextQualities = Array.isArray(raw.qualities) ? raw.qualities : prevMeta.qualities
+      const nextCaptions = Array.isArray(raw.captionTracks) ? raw.captionTracks : prevMeta.captionTracks
+      const rawVid = typeof raw.videoId === 'string' ? raw.videoId : ''
+      const rawReq = typeof raw.requestedVideoId === 'string' ? raw.requestedVideoId : ''
+      const matchesRequested = rawVid === vid && (!rawReq || rawReq === vid)
+      const nextMeta: YtWebviewMeta = {
+        ready: matchesRequested && Boolean(raw.ready),
+        frameReady: matchesRequested && Boolean(raw.frameReady),
+        videoId: rawVid || vid,
+        quality: typeof raw.quality === 'string' ? raw.quality : prevMeta.quality,
+        qualities: nextQualities,
+        captionTracks: nextCaptions,
+        videoWidth: matchesRequested && typeof raw.videoWidth === 'number' && raw.videoWidth > 0 ? raw.videoWidth : prevMeta.videoWidth,
+        videoHeight: matchesRequested && typeof raw.videoHeight === 'number' && raw.videoHeight > 0 ? raw.videoHeight : prevMeta.videoHeight,
+        isLive: Boolean(raw.isLive),
+        adPlaying: Boolean(raw.adPlaying),
+      }
+      const metaChanged =
+        nextMeta.ready !== prevMeta.ready ||
+        nextMeta.frameReady !== prevMeta.frameReady ||
+        nextMeta.videoId !== prevMeta.videoId ||
+        nextMeta.quality !== prevMeta.quality ||
+        nextMeta.videoWidth !== prevMeta.videoWidth ||
+        nextMeta.videoHeight !== prevMeta.videoHeight ||
+        nextMeta.isLive !== prevMeta.isLive ||
+        nextMeta.adPlaying !== prevMeta.adPlaying ||
+        nextMeta.qualities.length !== prevMeta.qualities.length ||
+        nextMeta.captionTracks.length !== prevMeta.captionTracks.length
+      if (metaChanged) this.ytWebviewMeta = nextMeta
+
+      const startAge = Date.now() - this.ytWebviewPlayStartedAt
+      if (!matchesRequested) {
+        if (!this.ytWebviewUserPaused && !this.ytWebviewConfirmedPlaying && startAge > YT_WEBVIEW_START_TIMEOUT_MS) {
+          this.ytWebviewWaiting = false
+          this.ytWebviewPlaying = false
+          this.fail('Встроенный плеер YouTube не успел загрузить видео', 'media')
+          return
+        }
+        const prevPlaying = this.ytWebviewPlaying
+        const prevWaiting = this.ytWebviewWaiting
+        this.ytWebviewPlaying = false
+        this.ytWebviewWaiting = !this.ytWebviewUserPaused
+        if (prevPlaying !== this.ytWebviewPlaying || metaChanged) this.emit('state')
+        if (prevWaiting !== this.ytWebviewWaiting) this.emit('loading')
+        return
+      }
+
+      if (raw.autoplayBlocked && !this.ytWebviewUserPaused) {
+        this.ytWebviewWaiting = false
+        this.ytWebviewPlaying = false
+        this.fail('Встроенный плеер YouTube заблокировал автовоспроизведение', 'blocked')
+        return
+      }
+      if (raw.error && !raw.playing && !this.ytWebviewUserPaused && startAge > 2500) {
+        this.ytWebviewWaiting = false
+        this.ytWebviewPlaying = false
+        if (raw.errorStatus === 'LOGIN_REQUIRED') {
+          this.fail('YouTube требует повторный вход — обновите сессию через «Alcyrel Мост»', 'fatal')
+        } else {
+          this.fail(raw.error, 'fatal')
+        }
+        return
+      }
+      if (!this.ytWebviewUserPaused && !this.ytWebviewConfirmedPlaying && startAge > YT_WEBVIEW_START_TIMEOUT_MS) {
+        this.ytWebviewWaiting = false
+        this.ytWebviewPlaying = false
+        this.fail('Встроенный плеер YouTube не успел загрузить видео', 'media')
+        return
+      }
+
+      const prevPlaying = this.ytWebviewPlaying
+      const prevWaiting = this.ytWebviewWaiting
+      const dur = Number(raw.duration)
+      if (Number.isFinite(dur) && dur > 0) this.ytWebviewDur = dur
+      const buf = Number(raw.buffered)
+      if (Number.isFinite(buf) && buf >= 0) {
+        this.ytWebviewBuffered = this.ytWebviewDur > 0 ? Math.min(this.ytWebviewDur, buf) : buf
+      }
+
+      const pos = Number(raw.position)
+      const now = Date.now()
+      if (Number.isFinite(pos) && pos >= 0 && raw.ready) {
+        const seekTarget = this.ytWebviewSeekTarget
+        const seekAge = now - this.ytWebviewSeekAt
+        if (seekTarget !== null && seekAge < 2200) {
+          if (seekAge >= 250 && Math.abs(pos - seekTarget) <= 2.5) {
+            this.ytWebviewSeekTarget = null
+            this.ytWebviewPos = pos
+            this.ytWebviewLastTickAt = now
+          }
+        } else {
+          this.ytWebviewSeekTarget = null
+          this.ytWebviewPos = pos
+          this.ytWebviewLastTickAt = now
+        }
+      }
+
+      if (
+        this.ytWebviewConfirmedPlaying &&
+        raw.ended &&
+        !raw.adPlaying &&
+        !this.ytWebviewUserPaused &&
+        this.ytWebviewSeekTarget === null
+      ) {
+        this.ytWebviewConfirmedPlaying = false
+        this.ytWebviewPlaying = false
+        this.ytWebviewWaiting = false
+        if (this.ytWebviewDur > 0) this.ytWebviewPos = this.ytWebviewDur
+        this.emit('time')
+        this.emit('state')
+        this.emit('loading')
+        this.emit('ended')
+        return
+      }
+
+      const seekGrace =
+        this.ytWebviewSeekTarget !== null &&
+        now - this.ytWebviewSeekAt < 1800 &&
+        this.ytWebviewConfirmedPlaying &&
+        !this.ytWebviewUserPaused
+      if (raw.playing && !raw.adPlaying && !this.ytWebviewUserPaused) {
+        this.ytWebviewConfirmedPlaying = true
+        this.ytWebviewStarted = true
+        this.ytWebviewPlaying = true
+        this.ytWebviewWaiting = false
+      } else if (seekGrace && !raw.adPlaying) {
+        this.ytWebviewPlaying = true
+        this.ytWebviewWaiting = now - this.ytWebviewSeekAt >= 650 && Boolean(raw.buffering)
+      } else if (!this.ytWebviewUserPaused && (raw.buffering || raw.adPlaying || !this.ytWebviewConfirmedPlaying)) {
+        this.ytWebviewPlaying = false
+        this.ytWebviewWaiting = true
+      } else {
+        this.ytWebviewPlaying = false
+        this.ytWebviewWaiting = false
+      }
+
+      this.emit('time')
+      if (prevPlaying !== this.ytWebviewPlaying || metaChanged) this.emit('state')
+      if (prevWaiting !== this.ytWebviewWaiting) this.emit('loading')
+      this.maybeEmitBuffered()
+    } catch {
+      // ignore transient eval timeouts while yt-player navigates
+    } finally {
+      if (this.ytWebviewPolling === gen) this.ytWebviewPolling = null
+    }
+  }
+
   private setEqMode(mode: EqMode, attached: boolean | null = null) {
     this.currentEqMode = mode
     useEqualizer.getState().setEqMode(mode, attached)
   }
 
-  /** Loads a stream URL (HLS through the Rust proxy, Spotify via hidden webview, anything else directly). */
+  /** Loads a stream URL (HLS through the Rust proxy, Spotify/YouTube WebView fallback, anything else directly). */
   load(url: string, startAt = 0, autoplay = true, options?: StreamOptions) {
     const isSpotify = url.startsWith('spotify:track:')
+    const isYtWebview = url.startsWith('yt-webview:')
     const prevSpotifyId = isSpotify ? this.spotifyTrackId : null
     const prevSpotifyPos = isSpotify ? this.spotifyPos : 0
-    const fadeSec = !isSpotify && autoplay ? this.pendingCrossfadeSec : 0
+    const prevYtId = isYtWebview ? this.ytWebviewVideoId : null
+    const prevYtPos = isYtWebview ? this.ytWebviewPos : 0
+    const fadeSec = !isSpotify && !isYtWebview && autoplay ? this.pendingCrossfadeSec : 0
     this.pendingCrossfadeSec = 0
-    this.teardown(isSpotify, fadeSec)
+    this.teardown(isSpotify && autoplay, fadeSec, isYtWebview && autoplay)
     if (this.normalizeVolume && !fadeSec) resetNormalization()
     this.recovered = false
     this.lastError = ''
@@ -1036,6 +1498,28 @@ class Engine {
         if (autoplay) void this.startSpotifyTrack(id, startAt)
         this.spotifyPoll = setInterval(() => void this.pollSpotify(), 900)
         this.spotifyTick = setInterval(() => this.tickSpotify(), 200)
+      }
+      return
+    }
+    if (isYtWebview) {
+      this.setEqMode('ready', false)
+      const vid = url.slice('yt-webview:'.length).trim()
+      this.ytWebviewVideoId = vid
+      this.ytWebviewPos = startAt
+      this.ytWebviewWaiting = autoplay
+      this.ytWebviewUserPaused = !autoplay
+      this.ytWebviewPlayStartedAt = Date.now()
+      this.ytWebviewLastTickAt = Date.now()
+      this.ytWebviewMeta = emptyYtWebviewMeta(vid)
+      this.onSource?.({ url, hls: null })
+      this.emit('state')
+      this.emit('loading')
+      this.emit('time')
+      if (isTauri()) {
+        const restartSameFromZero = prevYtId === vid && startAt === 0 && prevYtPos > 1.5
+        if (autoplay) void this.startYtWebview(vid, startAt, restartSameFromZero)
+        this.ytWebviewPoll = setInterval(() => void this.pollYtWebview(), 220)
+        this.ytWebviewTick = setInterval(() => this.tickYtWebview(), 180)
       }
       return
     }
@@ -1188,6 +1672,35 @@ class Engine {
       }
       return
     }
+    if (this.ytWebviewVideoId) {
+      if (!this.ytWebviewUserPaused && (this.ytWebviewWaiting || this.ytWebviewPlaying)) return
+      const vid = this.ytWebviewVideoId
+      const pendingSeek = this.ytWebviewSeekTarget
+      this.ytWebviewUserPaused = false
+      this.lastError = ''
+      this.lastErrorKind = 'media'
+      if (!this.ytWebviewStarted || !this.ytWebviewConfirmedPlaying) {
+        void this.startYtWebview(vid, pendingSeek ?? this.ytWebviewPos)
+      } else {
+        const gen = ++this.ytWebviewPlayGen
+        this.ytWebviewPlaying = true
+        this.ytWebviewWaiting = false
+        this.ytWebviewLastTickAt = Date.now()
+        this.emit('state')
+        this.emit('loading')
+        if (isTauri()) {
+          if (pendingSeek !== null) {
+            void invoke('yt_player_control', { action: 'seek', value: pendingSeek }).catch(() => {})
+          }
+          void invoke<boolean>('yt_player_control', { action: 'play', value: null })
+            .then((ok) => {
+              if (!ok && this.ytWebviewPlayGen === gen) void this.startYtWebview(vid, this.ytWebviewPos)
+            })
+            .catch(() => {})
+        }
+      }
+      return
+    }
     if (this.audioLoad) {
       this.audioLoad.autoplay = true
       this.playAudio(this.audioLoad)
@@ -1217,6 +1730,24 @@ class Engine {
       this.emit('state')
       this.emit('loading')
       if (isTauri()) void invoke('spotify_control', { action: 'pause', value: null }).catch(() => {})
+      return
+    }
+    if (this.ytWebviewVideoId) {
+      this.ytWebviewUserPaused = true
+      this.ytWebviewPlayGen += 1
+      if (this.ytWebviewSeekTimer) {
+        clearTimeout(this.ytWebviewSeekTimer)
+        this.ytWebviewSeekTimer = null
+      }
+      if (this.ytWebviewVolumeTimer) {
+        clearTimeout(this.ytWebviewVolumeTimer)
+        this.ytWebviewVolumeTimer = null
+      }
+      this.ytWebviewPlaying = false
+      this.ytWebviewWaiting = false
+      this.emit('state')
+      this.emit('loading')
+      if (isTauri()) void invoke('yt_player_control', { action: 'pause', value: null }).catch(() => {})
       return
     }
     if (this.audioLoad) this.audioLoad.autoplay = false
@@ -1254,6 +1785,30 @@ class Engine {
           sendSeek()
         } else if (!this.spotifySeekTimer) {
           this.spotifySeekTimer = setTimeout(sendSeek, Math.max(16, 45 - elapsed))
+        }
+      }
+      return
+    }
+    if (this.ytWebviewVideoId) {
+      this.ytWebviewPos = target
+      this.ytWebviewSeekTarget = target
+      this.ytWebviewSeekAt = Date.now()
+      this.ytWebviewLastTickAt = Date.now()
+      this.emit('time')
+      if (isTauri()) {
+        const sendSeek = () => {
+          this.ytWebviewSeekTimer = null
+          this.ytWebviewLastSeekSentAt = Date.now()
+          void invoke('yt_player_control', {
+            action: 'seek',
+            value: this.ytWebviewSeekTarget ?? target,
+          }).catch(() => {})
+        }
+        const elapsed = Date.now() - this.ytWebviewLastSeekSentAt
+        if (elapsed >= 50 && !this.ytWebviewSeekTimer) {
+          sendSeek()
+        } else if (!this.ytWebviewSeekTimer) {
+          this.ytWebviewSeekTimer = setTimeout(sendSeek, Math.max(16, 50 - elapsed))
         }
       }
       return
@@ -1303,6 +1858,20 @@ class Engine {
         this.spotifyVolumeTimer = setTimeout(sendVolume, Math.max(16, 50 - elapsed))
       }
     }
+    if (this.ytWebviewVideoId && isTauri()) {
+      void invoke('yt_player_control', { action: 'mute', value: this.isMuted }).catch(() => {})
+      const sendVolume = () => {
+        this.ytWebviewVolumeTimer = null
+        this.ytWebviewLastVolumeSentAt = Date.now()
+        void invoke('yt_player_control', { action: 'volume', value: this.outputGain }).catch(() => {})
+      }
+      const elapsed = Date.now() - this.ytWebviewLastVolumeSentAt
+      if (elapsed >= 50 && !this.ytWebviewVolumeTimer) {
+        sendVolume()
+      } else if (!this.ytWebviewVolumeTimer) {
+        this.ytWebviewVolumeTimer = setTimeout(sendVolume, Math.max(16, 50 - elapsed))
+      }
+    }
   }
 
   get playbackRate(): number {
@@ -1314,11 +1883,14 @@ class Engine {
     const rounded = Math.round(clamped * 100) / 100
     this.rate = rounded
     this.applyPlaybackRate(this.audio)
+    if (this.ytWebviewVideoId && isTauri()) {
+      void invoke('yt_player_control', { action: 'rate', value: rounded }).catch(() => {})
+    }
     this.emit('state')
   }
 
   get isRemoteClock(): boolean {
-    return Boolean(this.spotifyTrackId)
+    return Boolean(this.spotifyTrackId || this.ytWebviewVideoId)
   }
 
   get eqMode(): EqMode {
@@ -1370,6 +1942,7 @@ class Engine {
 
   get position() {
     if (this.spotifyTrackId) return this.spotifyPos
+    if (this.ytWebviewVideoId) return this.ytWebviewPos
     return this.effectiveAudioPosition()
   }
 
@@ -1387,17 +1960,31 @@ class Engine {
       }
       return Math.max(0, pos * 1000)
     }
+    if (this.ytWebviewVideoId) {
+      let pos = this.ytWebviewPos
+      const seekHold = this.ytWebviewSeekTarget !== null && Date.now() - this.ytWebviewSeekAt < 350
+      if (this.ytWebviewPlaying && !this.ytWebviewWaiting && !seekHold && this.ytWebviewLastTickAt > 0) {
+        const dt = (Date.now() - this.ytWebviewLastTickAt) / 1000
+        if (dt > 0 && dt < 1.2) {
+          pos += dt * this.rate
+          if (this.ytWebviewDur > 0 && pos > this.ytWebviewDur) pos = this.ytWebviewDur
+        }
+      }
+      return Math.max(0, pos * 1000)
+    }
     return Math.max(0, this.effectiveAudioPosition() * 1000)
   }
 
   get duration() {
     if (this.spotifyTrackId) return this.spotifyDur
+    if (this.ytWebviewVideoId) return this.ytWebviewDur
     const d = this.audio.duration
     return Number.isFinite(d) ? d : 0
   }
 
   get buffered() {
     if (this.spotifyTrackId) return this.spotifyBuffered
+    if (this.ytWebviewVideoId) return this.ytWebviewBuffered
     const b = this.audio.buffered
     const t = this.audio.currentTime
     for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.5 && b.end(i) >= t) return b.end(i)
@@ -1406,11 +1993,13 @@ class Engine {
 
   get playing() {
     if (this.spotifyTrackId) return this.spotifyPlaying
+    if (this.ytWebviewVideoId) return this.ytWebviewPlaying
     return this.audioLoad !== null && !this.audio.paused
   }
 
   get waiting() {
     if (this.spotifyTrackId) return this.spotifyWaiting
+    if (this.ytWebviewVideoId) return this.ytWebviewWaiting
     if (!this.audioLoad?.autoplay) return false
     if (!this.audioLoad.ready) return true
     if (this.audio.readyState < 3) {

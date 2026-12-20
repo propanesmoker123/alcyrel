@@ -1,13 +1,14 @@
-import { LibraryBig, Search, Shuffle } from 'lucide-react'
+import { LibraryBig, RotateCw, Shuffle } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { myTracksKey } from '../app/library'
-import { Button } from '../components/controls'
+import { ActionButton, Button } from '../components/controls'
+import { ExpandableSearch } from '../components/ExpandableSearch'
 import { EmptyState, TrackListSkeleton } from '../components/cards'
 import { IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
 import { TrackList } from '../components/TrackList'
 import { filterTracks, formatLongDuration, pluralRu } from '../lib/format'
-import { useAllPages } from '../lib/hooks'
+import { useAllPages, useRefetchOnFocus } from '../lib/hooks'
 import { usePlayer } from '../player/store'
 import * as vk from '../vk/api'
 import { describeError } from '../vk/errors'
@@ -15,7 +16,14 @@ import s from './pages.module.css'
 
 export function Library() {
   const me = vk.getMeId()
-  const q = useAllPages(myTracksKey(), (offset) => vk.getTracks(me, offset, 500))
+  const q = useAllPages(myTracksKey(), (offset) => vk.getTracks(me, offset, 500), {
+    staleTime: 15_000,
+    refetchOnMount: true,
+    refetchOnWindowFocus: true,
+  })
+  useRefetchOnFocus(() => {
+    if (!q.isFetching) void q.refetch()
+  }, me > 0)
   const [filter, setFilter] = useState('')
   const shown = useMemo(() => filterTracks(q.items, filter), [q.items, filter])
   const totalSec = useMemo(() => q.items.reduce((n, t) => n + t.duration, 0), [q.items])
@@ -23,30 +31,30 @@ export function Library() {
 
   return (
     <>
-      <PageHeader
+      <PageHeader navigation
         title="Моя музыка"
         subtitle={q.total ? `${q.total} ${pluralRu(q.total, 'трек', 'трека', 'треков')} · ${formatLongDuration(totalSec)}${q.hasNextPage ? ' · загружаем…' : ''}` : undefined}
+        actions={<>
+          <ExpandableSearch label="Найти в моей музыке" value={filter} onChange={setFilter} />
+          <ActionButton primary label="Слушать" disabled={!playable.length} onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: false })}>
+            <IconPlay size={16} />
+          </ActionButton>
+          <ActionButton label="Перемешать" disabled={!playable.length} onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: true })}>
+            <Shuffle size={17} aria-hidden />
+          </ActionButton>
+          <ActionButton label="Обновить список" disabled={q.isFetching} onClick={() => void q.refetch()}>
+            <RotateCw size={16} className={q.isFetching && !q.isLoading ? s.spin : undefined} aria-hidden />
+          </ActionButton>
+        </>}
       />
-      <div className={s.toolbar}>
-        <Button variant="primary" disabled={!playable.length} onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: false })}>
-          <IconPlay size={15} /> Слушать
-        </Button>
-        <Button variant="tinted" disabled={!playable.length} onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: true })}>
-          <Shuffle size={15} strokeWidth={2.2} /> Перемешать
-        </Button>
-        <label className={s.filter}>
-          <Search size={15} strokeWidth={2.2} />
-          <input aria-label="Найти в моей музыке" placeholder="Найти в моей музыке" value={filter} onChange={(e) => setFilter(e.target.value)} spellCheck={false} />
-        </label>
-      </div>
       {q.isLoading && <TrackListSkeleton rows={10} />}
       {q.isError && q.items.length === 0 && (
         <EmptyState icon={<LibraryBig size={26} />} title="Не удалось загрузить музыку" text={describeError(q.error)} />
       )}
       {!q.isLoading && !q.isError && q.items.length === 0 && (
-        <EmptyState icon={<LibraryBig size={26} />} title="Здесь пока пусто" text="Добавляйте треки кнопкой «+» — они появятся здесь и во всех ваших VK-клиентах." />
+        <EmptyState icon={<LibraryBig size={26} />} title="Треков пока нет" />
       )}
-      {q.items.length > 0 && shown.length === 0 && <EmptyState title="Совпадений нет" text={`В вашей музыке ничего не найдено по запросу «${filter}».`} action={<Button onClick={() => setFilter('')}>Очистить фильтр</Button>} />}
+      {q.items.length > 0 && shown.length === 0 && <EmptyState title="Совпадений нет" action={<Button onClick={() => setFilter('')}>Очистить фильтр</Button>} />}
       {shown.length > 0 && <TrackList tracks={shown} />}
       {q.isError && q.items.length > 0 && (
         <div className={s.hint}>

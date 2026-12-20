@@ -2,7 +2,7 @@ import { useInfiniteQuery } from '@tanstack/react-query'
 import { rememberedBlock } from '../app/strips'
 import { ListMusic, Shuffle } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
-import { Button } from '../components/controls'
+import { ActionButton } from '../components/controls'
 import { CardsSkeleton, EmptyState, PlaylistCard, PlaylistGrid, RecommendedCard, TrackListSkeleton } from '../components/cards'
 import { IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
@@ -99,17 +99,19 @@ export function SectionPage({ title, id, block, cards }: { title: string; id?: s
       />
       {(!cards || tracks.length > 0) && (
         <div className={s.toolbar}>
-          <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source: { kind: 'list', label: title } })}>
-            <IconPlay size={15} /> Слушать
-          </Button>
-          <Button variant="tinted" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true, source: { kind: 'list', label: title } })}>
-            <Shuffle size={15} strokeWidth={2.2} /> Перемешать
-          </Button>
+          <ActionButton primary label="Слушать" disabled={!playable}
+            onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false, source: { kind: 'list', label: title } })}>
+            <IconPlay size={16} aria-hidden />
+          </ActionButton>
+          <ActionButton label="Перемешать" disabled={!playable}
+            onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true, source: { kind: 'list', label: title } })}>
+            <Shuffle size={17} aria-hidden />
+          </ActionButton>
         </div>
       )}
       {loading && <TrackListSkeleton rows={10} />}
       {q.isError && tracks.length === 0 && <EmptyState icon={<ListMusic size={26} />} title={cards ? 'Не удалось загрузить плейлисты' : 'Не удалось загрузить треки'} text={describeError(q.error)} />}
-      {!loading && !q.isError && tracks.length === 0 && <EmptyState icon={<ListMusic size={26} />} title="Здесь пусто" text={cards ? 'VK не прислал плейлистов для этого раздела.' : 'VK не прислал треков для этого раздела.'} />}
+      {!loading && !q.isError && tracks.length === 0 && <EmptyState icon={<ListMusic size={26} />} title="Здесь пока пусто" />}
       {tracks.length > 0 && <TrackList tracks={tracks} />}
       {tracks.length < MAX_TRACKS && more}
     </>

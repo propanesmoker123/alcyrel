@@ -8,12 +8,11 @@ export function SearchHeader({ service, term }: { service: string; term: string 
   return <PageHeader title={term || 'Поиск'} subtitle={service} />
 }
 
-export function SearchPrompt({ text, short = false }: { text: string; short?: boolean }) {
+export function SearchPrompt({ short = false }: { short?: boolean }) {
   return (
     <EmptyState
       icon={<Search size={24} />}
       title={short ? 'Введите хотя бы два символа' : 'Что послушаем?'}
-      text={text}
       action={
         <button type="button" className={s.shortcut} onClick={() => document.getElementById('global-search')?.focus()}>
           Перейти к поиску <kbd>Ctrl + F</kbd>

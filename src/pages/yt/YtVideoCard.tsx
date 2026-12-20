@@ -28,7 +28,10 @@ export function playYouTubeTracks(tracks: Track[], index: number, label = 'YouTu
       label,
     },
   })
-  useUi.getState().openNowPlaying('queue')
+  const ui = useUi.getState()
+  ui.setVideoTheater(true)
+  ui.setTab('queue')
+  ui.openNowPlaying()
 }
 
 /** No broken-image glyph or blank slot when an old thumbnail expires. */

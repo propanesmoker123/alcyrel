@@ -37,7 +37,7 @@ function SearchBody({ q }: { q: string }) {
     return (
       <>
         <SearchHeader service="SoundCloud" term="" />
-        <SearchPrompt short={!!term} text="Найдите трек, артиста или плейлист в SoundCloud." />
+        <SearchPrompt short={!!term} />
       </>
     )
   }
@@ -47,7 +47,7 @@ function SearchBody({ q }: { q: string }) {
       {scope.buttons}
       {res.isLoading && <TrackListSkeleton />}
       {res.isError && <EmptyState title="Поиск не удался" text={describeScError(res.error)} action={<Button onClick={() => void res.refetch()}>Повторить</Button>} />}
-      {d && !d.tracks.length && !d.users.length && !d.playlists.length && <EmptyState icon={<SearchIcon size={24} />} title="Ничего не нашлось" text="Попробуйте другое написание или имя артиста." />}
+      {d && !d.tracks.length && !d.users.length && !d.playlists.length && <EmptyState icon={<SearchIcon size={24} />} title="Ничего не нашлось" />}
       {scope.includes('users') && d && d.users.length > 0 && (
         <Section title="Артисты">
           <Carousel card={120}>

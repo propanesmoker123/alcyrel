@@ -1,3 +1,4 @@
+.wave { position: relative; }
 .times, .editor, .chapters {
   display: flex;
   align-items: center;
@@ -5,8 +6,8 @@
 }
 .times {
   container: timebar / inline-size;
-  margin-top: 5px;
-  height: 15px;
+  margin-top: 2px;
+  min-height: 25px;
   justify-content: space-between;
   color: #ffffffc9;
   font: 520 12px/15px var(--font);

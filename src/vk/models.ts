@@ -17,6 +17,8 @@ export interface Track {
   spotifyId?: string
   /** Spotify: unique playlist item uid used when removing a track from a playlist. */
   spotifyUid?: string
+  /** Original duration for summing large Spotify libraries without per-song rounding. */
+  spotifyDurationMs?: number
   /** YouTube: the 11-character video id. */
   youtubeId?: string
   /** YouTube: channel browse id (`UC...`) and optional avatar/metadata for 16:9 cards. */

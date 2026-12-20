@@ -549,46 +549,8 @@
 .kbd:hover { background: #ffffff0b; }
 
 /* The index is local to Settings. Keep results above the pinned section bar. */
-.finder {
-  display: flex;
-  align-items: center;
-  position: relative;
-  z-index: 4;
-  width: min(34cqw, 312px);
-  min-width: min(232px, 100cqw);
-  height: 36px;
-  padding: 0 8px 0 12px;
-  gap: 8px;
-  border-radius: 11px;
-  background: rgba(43, 43, 56, .78);
-  box-shadow: var(--mat-edge);
-  color: #b4b5c6;
-}
-.finder:focus-within {
-  box-shadow: inset 0 0 0 1.5px var(--accent-text);
-  color: var(--accent-text);
-}
-.finder input {
-  flex: 1;
-  min-width: 0;
-  font: 475 13px/1.3 var(--font);
-  color: var(--label);
-  padding: 0;
-  border: none;
-  outline: none;
-  background: none;
-}
-.finder input::placeholder { color: #b5b5c6; }
-.clear {
-  display: grid;
-  place-items: center;
-  color: var(--label-2);
-  width: 23px;
-  height: 23px;
-  border-radius: 50%;
-  cursor: pointer;
-}
-.clear:hover { background: var(--fill-2); color: var(--label); }
+.finder { position: relative; z-index: 4; max-width: 100%; }
+.finder [data-expanded] { width: min(295px, 100cqw); }
 .suggestions {
   position: absolute;
   right: 0;
@@ -631,7 +593,6 @@
   .select { max-width: 100%; }
 }
 @container settings (max-width: 420px) {
-  .finder { width: 100cqw; }
   .suggestions { max-height: min(275px, 100vh - 300px); }
 }
 
@@ -654,7 +615,11 @@
 .versionCard .rowTitle { display: flex; align-items: center; gap: 8px; font: 635 23px/29px var(--font-display); letter-spacing: -.025em; }
 .version { color: #ddd8ff; font: 510 13px/20px var(--font); border-radius: 7px; padding: 1px 8px; background: #bba8ff1e; letter-spacing: 0; }
 .versionCard .rowSub { color: #c9c8e1; }
-.downloadProgress { display: block; margin-top: 9px; width: min(230px, 100%); height: 6px; accent-color: #bdb0ff; }
+.versionCard[data-release-theme] {
+  background: linear-gradient(104deg, color-mix(in oklab, var(--accent) 16%, #1a1b24), #191a23 78%);
+}
+.versionCard[data-release-theme] .version { color: var(--accent-text); background: var(--accent-soft); }
+.downloadProgress { display: block; margin-top: 9px; width: min(230px, 100%); height: 6px; accent-color: var(--action-bg); }
 .deviceBanner {
   display: flex;
   gap: 15px;

@@ -158,7 +158,6 @@ export function Home() {
         <EmptyState
           icon={<Sparkles size={26} />}
           title="Рекомендаций пока нет"
-          text="Загляните в обзор или найдите любимого исполнителя."
           action={<Button variant="tinted" onClick={() => useRouter.getState().push({ name: 'explore' })}>Открыть обзор</Button>}
         />
       )}

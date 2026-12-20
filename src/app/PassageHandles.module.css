@@ -1,0 +1,58 @@
+/* Offset the hit areas outwards. Even on a long track with only one
+ * pixel between endpoints both grips remain independently reachable. */
+.handle {
+  --edge: var(--passage, #bdcaff);
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  bottom: 0;
+  width: 20px;
+  transform: translateX(-100%);
+  border-radius: 6px;
+  color: var(--edge);
+  outline: none;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+.handle[data-edge='to'] { --edge: var(--mist, #98eed7); transform: none; }
+.handle::before, .handle::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  border-radius: 4px;
+  background: currentColor;
+  box-shadow: 0 0 0 1px #0f122669, 0 2px 6px #0004;
+}
+.handle::before { width: 2px; inset-block: 0; }
+.handle::after {
+  width: 10px;
+  height: 23px;
+  top: calc(50% - 11px);
+  background: linear-gradient(#1b2234, #1b2234) center / 2px 11px no-repeat, currentColor;
+}
+.handle[data-edge='to']::before, .handle[data-edge='to']::after { left: 0; right: auto; }
+.handle:is(:hover, :focus-visible, :active) { color: white; z-index: 3; }
+.handle:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.time {
+  position: absolute;
+  display: none;
+  bottom: calc(100% + 4px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--edge);
+  border-radius: 7px;
+  padding: 3px 6px;
+  white-space: nowrap;
+  font: 560 12px/16px var(--font);
+  font-variant-numeric: tabular-nums;
+  background: #141622;
+  box-shadow: inset 0 0 0 1px #ffffff18;
+  pointer-events: none;
+}
+.handle[data-near='left'] .time { left: 0; transform: none; }
+.handle[data-near='right'] .time { left: auto; right: 0; transform: none; }
+.handle:is(:hover, :active, :focus-visible) .time { display: block; }
+@media (forced-colors: active) {
+  .handle::before, .handle::after { background: Highlight; forced-color-adjust: none; }
+}

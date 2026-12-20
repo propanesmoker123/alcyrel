@@ -247,7 +247,10 @@ function youtubeTrackItems(track: Track, liked: boolean): MenuItem[] {
       icon: <Radio {...ic} />,
       onSelect: () => {
         void usePlayer.getState().playRadio(track)
-        useUi.getState().openNowPlaying('queue')
+        const ui = useUi.getState()
+        ui.setVideoTheater(true)
+        ui.setTab('queue')
+        ui.openNowPlaying()
       },
     },
     { separator: true },

@@ -116,3 +116,9 @@ a {
   white-space: nowrap;
   min-width: 0;
 }
+
+/* Low-power mode: disable GPU backdrop blur passes everywhere across the app. */
+html[data-low-power] * {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

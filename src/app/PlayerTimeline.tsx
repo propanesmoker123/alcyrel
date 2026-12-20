@@ -5,7 +5,8 @@ import { WaveformScrubber } from '../components/Waveform'
 import { formatTime } from '../lib/format'
 import { chapterAt, chapterMarkers, orderedChapters, parseSeekTime, type Chapter } from './timeline'
 import { PassagePicker } from './PassagePicker'
-import type { PassageSource } from './repeatPassage'
+import { PassageHandles } from './PassageHandles'
+import type { Passage, PassageSource } from './repeatPassage'
 import { usePassage } from './usePassage'
 import s from './PlayerTimeline.module.css'
 
@@ -53,7 +54,9 @@ export function PlayerTimeline({ trackKey, occurrence, compact, position, durati
     trackKey, occurrence, length, pausedAt: elapsed, source: locked ? undefined : passage,
     dragging: drag !== null, covered: Boolean(covered), seek: onSeek,
   })
-  const interval = loop.enabled && loop.active ? loop.active : null
+  const [previewRange, setPreviewRange] = useState<Passage | null>(null)
+  useLayoutEffect(() => { setPreviewRange(null) }, [loop.active, covered, trackKey, occurrence])
+  const interval = loop.enabled && loop.active ? previewRange ?? loop.active : null
   const cues = useMemo(() => orderedChapters(chapters, length), [chapters, length])
   const active = chapterAt(cues, shown)
   const markers = useCallback((width: number) => chapterMarkers(cues, length, width), [cues, length])
@@ -108,14 +111,23 @@ export function PlayerTimeline({ trackKey, occurrence, compact, position, durati
             onClick={() => jump(cues[active + 1].startSec)}><ChevronRight size={15} aria-hidden /></IconButton>
         </div>
       )}
-      <WaveformScrubber trackKey={trackKey} occurrence={occurrence} height={compact ? 36 : 66} label="Позиция трека"
-        value={length ? shown / length : 0} buffered={length ? buffered / length : 0}
-        disabled={locked} step={5 / Math.max(length, 1)}
-        valueText={value => length ? formatTime(value * length) + ' из ' + formatTime(length) : 'Длительность неизвестна'}
-        previewText={(value, precise) => preview(value * length, precise)} markers={markers}
-        segment={interval ? [interval.from / length, interval.to / length] : undefined}
-        onChange={setDrag} onCommit={value => jump(value * length)} onCancel={() => setDrag(null)}
-      />
+      <div className={s.wave}>
+        <WaveformScrubber trackKey={trackKey} occurrence={occurrence} height={compact ? 36 : 66} label="Позиция трека"
+          value={length ? shown / length : 0} buffered={length ? buffered / length : 0}
+          disabled={locked} step={5 / Math.max(length, 1)}
+          valueText={value => length ? formatTime(value * length) + ' из ' + formatTime(length) : 'Длительность неизвестна'}
+          previewText={(value, precise) => preview(value * length, precise)} markers={markers}
+          segment={interval ? [interval.from / length, interval.to / length] : undefined}
+          onChange={setDrag} onCommit={value => jump(value * length)} onCancel={() => setDrag(null)}
+        />
+        {interval && !covered && !loop.draft && drag === null && (
+          <PassageHandles duration={length} range={interval} onChange={(next, phase) => {
+            setPreviewRange(phase === 'preview' ? next : null)
+            // While dragging, redraw only. Seek once when the handle is released.
+            if (phase === 'commit') loop.apply(next)
+          }} />
+        )}
+      </div>
       <div className={s.times}>
         {editor ? (
           <div className={s.editor} role="group" aria-label="Перейти к моменту"

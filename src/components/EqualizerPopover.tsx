@@ -4,6 +4,7 @@ import { choiceIndex } from '../lib/choiceNavigation'
 import { useStill } from '../lib/useStill'
 import { cycleDialogFocus } from './useModalFocus'
 import { EQ_FFT_SIZE } from '../player/eqGraph'
+import { createSpectrum } from './eqSpectrum'
 import {
   useCallback,
   useEffect,
@@ -281,7 +282,7 @@ function BandSlider({
   )
 }
 
-function drawRoundedBar(
+function traceRoundedBar(
   ctx: CanvasRenderingContext2D,
   x: number,
   y: number,
@@ -290,7 +291,6 @@ function drawRoundedBar(
   r: number,
 ) {
   const rad = Math.min(r, w / 2, h / 2)
-  ctx.beginPath()
   ctx.moveTo(x, y + h)
   ctx.lineTo(x, y + rad)
   ctx.quadraticCurveTo(x, y, x + rad, y)
@@ -298,7 +298,133 @@ function drawRoundedBar(
   ctx.quadraticCurveTo(x + w, y, x + w, y + rad)
   ctx.lineTo(x + w, y + h)
   ctx.closePath()
+}
+
+function paintSpectrum(ctx: CanvasRenderingContext2D, spectrum: ReturnType<typeof createSpectrum>,
+  width: number, height: number, enabled: boolean, accent: string, gradient: CanvasGradient) {
+  const { bars, peaks } = spectrum
+  const slot = Math.max(80, width - STAGE_PAD_RIGHT - STAGE_PAD_LEFT) / bars.length
+  const barW = Math.max(2, slot - 2.6)
+  const left = STAGE_PAD_LEFT + (slot - barW) / 2
+  const maxH = height - 22
+
+  ctx.beginPath()
+  for (let i = 0; i < bars.length; i++) {
+    if (bars[i] <= 0.008) continue
+    const h = Math.max(2, bars[i] * maxH)
+    traceRoundedBar(ctx, left + i * slot, height - h, barW, h, 2.5)
+  }
+  ctx.fillStyle = gradient
+  ctx.globalAlpha = enabled ? 0.28 : 0.14
   ctx.fill()
+
+  ctx.fillStyle = enabled ? accent : 'rgba(255, 255, 255, 0.5)'
+  ctx.globalAlpha = enabled ? 0.52 : 0.22
+  for (let i = 0; i < peaks.length; i++) {
+    if (peaks[i] <= 0.03) continue
+    ctx.fillRect(left + i * slot, height - Math.max(3, peaks[i] * maxH) - 2.5, barW, 1.8)
+  }
+}
+
+function paintCurve(ctx: CanvasRenderingContext2D, disp: Float32Array, w: number, h: number,
+  enabled: boolean, accent: string, rate: number) {
+  ctx.clearRect(0, 0, w, h)
+  // Acoustic reference grid aligned 1:1 with the 10 band rails (+12, +6, 0, -6, -12)
+  const plotLeft = STAGE_PAD_LEFT
+  const plotRight = w - STAGE_PAD_RIGHT
+  const plotW = Math.max(80, plotRight - plotLeft)
+  const plotH = Math.max(24, h - STAGE_PAD_TOP - STAGE_PAD_BOTTOM)
+  const yForDb = (db: number) => {
+    const plotted = Math.min(12, Math.max(-12, db))
+    return STAGE_PAD_TOP + ((12 - plotted) / 24) * plotH
+  }
+  const zeroY = yForDb(0)
+
+  // Subtle dashed +6 / -6 gridlines and crisp 0 dB center line
+  for (const dbLine of [6, 0, -6]) {
+    const y = Math.round(yForDb(dbLine)) + 0.5
+    ctx.save()
+    ctx.beginPath()
+    if (dbLine !== 0) ctx.setLineDash([2, 4])
+    ctx.moveTo(plotLeft, y)
+    ctx.lineTo(plotRight, y)
+    ctx.strokeStyle = dbLine === 0 ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.065)'
+    ctx.lineWidth = 1
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  // Build smooth quadratic acoustic response path across the 10-band stage
+  const pts: { x: number; y: number }[] = []
+  for (let i = 0; i < CURVE_SAMPLES; i++) {
+    if (CURVE_HZ[i] > rate / 2) break
+    pts.push({
+      x: plotLeft + (i / (CURVE_SAMPLES - 1)) * plotW,
+      y: yForDb(disp[i] ?? 0),
+    })
+  }
+  if (pts.length < 2) return
+
+  const traceCurve = () => {
+    ctx.beginPath()
+    ctx.moveTo(pts[0]!.x, pts[0]!.y)
+    for (let i = 1; i < pts.length - 1; i++) {
+      const midX = (pts[i]!.x + pts[i + 1]!.x) / 2
+      const midY = (pts[i]!.y + pts[i + 1]!.y) / 2
+      ctx.quadraticCurveTo(pts[i]!.x, pts[i]!.y, midX, midY)
+    }
+    ctx.lineTo(pts[pts.length - 1]!.x, pts[pts.length - 1]!.y)
+  }
+
+  // Translucent vertical gradient ribbon between curve and 0 dB axis
+  if (enabled) {
+    traceCurve()
+    ctx.lineTo(pts[pts.length - 1].x, zeroY)
+    ctx.lineTo(plotLeft, zeroY)
+    ctx.closePath()
+    const fillGrad = ctx.createLinearGradient(0, STAGE_PAD_TOP, 0, h - STAGE_PAD_BOTTOM)
+    fillGrad.addColorStop(0, accent)
+    fillGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.03)')
+    fillGrad.addColorStop(1, accent)
+    ctx.save()
+    ctx.globalAlpha = 0.22
+    ctx.fillStyle = fillGrad
+    ctx.fill()
+    ctx.restore()
+  }
+
+  // Soft acoustic bloom behind the primary curve stroke
+  if (enabled) {
+    ctx.save()
+    traceCurve()
+    ctx.strokeStyle = accent
+    ctx.lineWidth = 6
+    ctx.globalAlpha = 0.2
+    ctx.lineCap = 'round'
+    ctx.lineJoin = 'round'
+    ctx.stroke()
+    ctx.restore()
+  }
+
+  // Primary crisp EQ response stroke
+  ctx.save()
+  traceCurve()
+  ctx.strokeStyle = enabled ? accent : 'rgba(255, 255, 255, 0.28)'
+  ctx.lineWidth = enabled ? 2.25 : 1.35
+  ctx.lineCap = 'round'
+  ctx.lineJoin = 'round'
+  ctx.stroke()
+  ctx.restore()
+
+  // Fine specular highlight along the top edge of the active curve
+  if (enabled) {
+    ctx.save()
+    traceCurve()
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)'
+    ctx.lineWidth = 0.85
+    ctx.stroke()
+    ctx.restore()
+  }
 }
 
 function EqCurveCanvas({
@@ -320,268 +446,94 @@ function EqCurveCanvas({
   const isPlaying = usePlayer((p) => p.isPlaying) && available
   const visible = useWindowVisibility((w) => w.visible)
   const reduced = useStill()
-
-  const fftBufRef = useRef<Uint8Array<ArrayBuffer> | null>(null)
-  const smoothBarsRef = useRef<Float32Array | null>(null)
-  const peakCapsRef = useRef<Float32Array | null>(null)
-  const peakVelRef = useRef<Float32Array | null>(null)
+  const spectrumRef = useRef<HTMLCanvasElement>(null)
+  const spectrum = useMemo(() => createSpectrum(BAR_HZ, rate, EQ_FFT_SIZE / 2), [rate])
   const displayCurveRef = useRef<Float32Array | null>(null)
+  const lastFrame = useRef(0)
+
   useEffect(() => {
-    if (!open || !visible) return
-    let raf = 0
-    let disposed = false
-    let lastTs = typeof performance !== 'undefined' ? performance.now() : 0
+    const canvas = canvasRef.current
+    const background = spectrumRef.current
+    if (!open || !visible || !canvas || !background) return
+    const curveCtx = canvas.getContext('2d')
+    const barCtx = background.getContext('2d')
+    if (!curveCtx || !barCtx) return
 
     const target = sampleResponseCurveDb(CURVE_HZ, { enabled, bands, bassBoost, clarity }, rate)
-
-    if (!displayCurveRef.current) {
-      displayCurveRef.current = new Float32Array(target)
-    } else if (reduced) {
-      displayCurveRef.current.set(target)
-    }
-    if (!smoothBarsRef.current) smoothBarsRef.current = new Float32Array(SPECTRUM_BARS)
-    if (!peakCapsRef.current) peakCapsRef.current = new Float32Array(SPECTRUM_BARS)
-    if (!peakVelRef.current) peakVelRef.current = new Float32Array(SPECTRUM_BARS)
+    const display = displayCurveRef.current ??= new Float32Array(target)
+    let raf = 0
+    let dirty = true
+    let width: number
+    let height: number
+    let accent: string
+    let gradient: CanvasGradient
 
     const paintFrame = (now: number) => {
-      if (disposed) return
-      if (!reduced && now > lastTs && now - lastTs < 30) { raf = requestAnimationFrame(paintFrame); return }
-      const dt = Math.min(0.05, Math.max(0.008, (now - lastTs) / 1000))
-      lastTs = now
-
-      const canvas = canvasRef.current
-      if (!canvas) return
-      const w = canvas.clientWidth
-      const h = canvas.clientHeight
-      if (w <= 0 || h <= 0) return
-
-
-      const dpr = Math.min(2, typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1)
-      const pw = Math.round(w * dpr)
-      const ph = Math.round(h * dpr)
-      if (canvas.width !== pw || canvas.height !== ph) {
-        canvas.width = pw
-        canvas.height = ph
-      }
-
-      const ctx = canvas.getContext('2d')
-      if (!ctx) return
-      ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-      ctx.clearRect(0, 0, w, h)
-
-      const accent =
-        (typeof getComputedStyle === 'function' ? getComputedStyle(canvas).color : '') || '#ff375f'
-
-      // Acoustic reference grid aligned 1:1 with the 10 band rails (+12, +6, 0, -6, -12)
-      const plotLeft = STAGE_PAD_LEFT
-      const plotRight = w - STAGE_PAD_RIGHT
-      const plotW = Math.max(80, plotRight - plotLeft)
-      const plotH = Math.max(24, h - STAGE_PAD_TOP - STAGE_PAD_BOTTOM)
-      const yForDb = (db: number) => {
-        const plotted = Math.min(12, Math.max(-12, db))
-        return STAGE_PAD_TOP + ((12 - plotted) / 24) * plotH
-      }
-      const zeroY = yForDb(0)
-
-      // Subtle dashed +6 / -6 gridlines and crisp 0 dB center line
-      for (const dbLine of [6, 0, -6]) {
-        const y = Math.round(yForDb(dbLine)) + 0.5
-        ctx.save()
-        ctx.beginPath()
-        if (dbLine !== 0) ctx.setLineDash([2, 4])
-        ctx.moveTo(plotLeft, y)
-        ctx.lineTo(plotRight, y)
-        ctx.strokeStyle = dbLine === 0 ? 'rgba(255, 255, 255, 0.16)' : 'rgba(255, 255, 255, 0.065)'
-        ctx.lineWidth = 1
-        ctx.stroke()
-        ctx.restore()
-      }
-
-      // Smooth the curve between presets without changing the slider scale.
-      const disp = displayCurveRef.current!
-      const tgt = target
-      const curveAlpha = reduced ? 1 : 1 - Math.exp(-16 * dt)
-      let curveSettled = true
-      for (let i = 0; i < CURVE_SAMPLES; i++) {
-        const diff = (tgt[i] ?? 0) - disp[i]
-        if (Math.abs(diff) > 0.025) {
-          disp[i] += diff * curveAlpha
-          curveSettled = false
-        } else {
-          disp[i] = tgt[i] ?? 0
-        }
-      }
-
-      // Log-frequency FFT spectrum with smoothed peak markers.
-      const smoothBars = smoothBarsRef.current!
-      const peakCaps = peakCapsRef.current!
-      const peakVel = peakVelRef.current!
-      let spectrumActive = false
-
-      if (!reduced) {
-        let gotBins = false
-        if (isPlaying) {
-          if (!fftBufRef.current) fftBufRef.current = new Uint8Array(new ArrayBuffer(EQ_FFT_SIZE / 2))
-          gotBins = readEqualizerSpectrum(fftBufRef.current)
-        }
-        const bins = fftBufRef.current
-        const barSlot = plotW / SPECTRUM_BARS
-        const barW = Math.max(2, barSlot - 2.6)
-        const riseRate = 1 - Math.exp(-26 * dt)
-        const fallRate = 1 - Math.exp(-9.5 * dt)
-        const maxBarH = h - 22
-
-        const barGrad = ctx.createLinearGradient(0, h - maxBarH, 0, h)
-        if (enabled) {
-          barGrad.addColorStop(0, accent)
-          barGrad.addColorStop(1, 'rgba(255, 255, 255, 0.02)')
-        } else {
-          barGrad.addColorStop(0, 'rgba(255, 255, 255, 0.45)')
-          barGrad.addColorStop(1, 'rgba(255, 255, 255, 0.02)')
-        }
-
-        for (let b = 0; b < SPECTRUM_BARS; b++) {
-          let targetMag = 0
-          if (gotBins && bins && BAR_HZ[b] < rate / 2) {
-            const binHz = rate / (2 * bins.length)
-            const i0 = Math.min(bins.length - 1, Math.max(1, Math.round(BAR_HZ[b] / binHz)))
-            const i1 = Math.min(bins.length - 1, Math.max(i0, Math.round(BAR_HZ[b + 1] / binHz) - 1))
-            let peakBin = 0
-            for (let k = i0; k <= i1; k++) {
-              const v = bins[k] ?? 0
-              if (v > peakBin) peakBin = v
-            }
-            const tilt = 0.82 + (b / SPECTRUM_BARS) * 0.28
-            targetMag = Math.min(1, Math.pow((peakBin / 255) * tilt, 1.18))
-          }
-
-          const cur = smoothBars[b]
-          const next = targetMag > cur ? cur + (targetMag - cur) * riseRate : cur + (targetMag - cur) * fallRate
-          smoothBars[b] = next < 0.004 ? 0 : next
-
-          if (smoothBars[b] >= peakCaps[b]) {
-            peakCaps[b] = smoothBars[b]
-            peakVel[b] = 0
+      const dt = Math.min(0.05, Math.max(0, (now - lastFrame.current) / 1000))
+      lastFrame.current = now
+      // Only the spectrum needs display-rate updates while a preset is stable.
+      if (dirty) {
+        const alpha = reduced ? 1 : 1 - Math.exp(-16 * dt)
+        dirty = false
+        for (let i = 0; i < CURVE_SAMPLES; i++) {
+          const diff = target[i] - display[i]
+          if (!reduced && Math.abs(diff) > 0.025) {
+            display[i] += diff * alpha
+            dirty = true
           } else {
-            peakVel[b] += 1.45 * dt
-            peakCaps[b] = Math.max(smoothBars[b], peakCaps[b] - peakVel[b] * dt)
-            if (peakCaps[b] < 0.006) peakCaps[b] = 0
-          }
-
-          if (smoothBars[b] > 0.004 || peakCaps[b] > 0.006) spectrumActive = true
-
-          const bx = plotLeft + b * barSlot + (barSlot - barW) / 2
-          if (smoothBars[b] > 0.008) {
-            const bh = Math.max(2, smoothBars[b] * maxBarH)
-            ctx.save()
-            ctx.fillStyle = barGrad
-            ctx.globalAlpha = enabled ? 0.28 : 0.14
-            drawRoundedBar(ctx, bx, h - bh, barW, bh, 2.5)
-            ctx.restore()
-          }
-
-          if (peakCaps[b] > 0.03) {
-            const capY = h - Math.max(3, peakCaps[b] * maxBarH) - 2.5
-            ctx.save()
-            ctx.fillStyle = enabled ? accent : 'rgba(255, 255, 255, 0.5)'
-            ctx.globalAlpha = enabled ? 0.52 : 0.22
-            ctx.fillRect(bx, capY, barW, 1.8)
-            ctx.restore()
+            display[i] = target[i]
           }
         }
+        paintCurve(curveCtx, display, width, height, enabled, accent, rate)
       }
 
-      // Build smooth quadratic acoustic response path across the 10-band stage
-      const pts: { x: number; y: number }[] = []
-      for (let i = 0; i < CURVE_SAMPLES; i++) {
-        if (CURVE_HZ[i] > rate / 2) break
-        pts.push({
-          x: plotLeft + (i / (CURVE_SAMPLES - 1)) * plotW,
-          y: yForDb(disp[i] ?? 0),
-        })
-      }
-      if (pts.length < 2) return
-
-      const traceCurve = () => {
-        ctx.beginPath()
-        ctx.moveTo(pts[0]!.x, pts[0]!.y)
-        for (let i = 1; i < pts.length - 1; i++) {
-          const midX = (pts[i]!.x + pts[i + 1]!.x) / 2
-          const midY = (pts[i]!.y + pts[i + 1]!.y) / 2
-          ctx.quadraticCurveTo(pts[i]!.x, pts[i]!.y, midX, midY)
-        }
-        ctx.lineTo(pts[pts.length - 1]!.x, pts[pts.length - 1]!.y)
-      }
-
-      // Translucent vertical gradient ribbon between curve and 0 dB axis
-      if (enabled) {
-        traceCurve()
-        ctx.lineTo(pts[pts.length - 1].x, zeroY)
-        ctx.lineTo(plotLeft, zeroY)
-        ctx.closePath()
-        const fillGrad = ctx.createLinearGradient(0, STAGE_PAD_TOP, 0, h - STAGE_PAD_BOTTOM)
-        fillGrad.addColorStop(0, accent)
-        fillGrad.addColorStop(0.5, 'rgba(255, 255, 255, 0.03)')
-        fillGrad.addColorStop(1, accent)
-        ctx.save()
-        ctx.globalAlpha = 0.22
-        ctx.fillStyle = fillGrad
-        ctx.fill()
-        ctx.restore()
-      }
-
-      // Soft acoustic bloom behind the primary curve stroke
-      if (enabled) {
-        ctx.save()
-        traceCurve()
-        ctx.strokeStyle = accent
-        ctx.lineWidth = 6
-        ctx.globalAlpha = 0.2
-        ctx.lineCap = 'round'
-        ctx.lineJoin = 'round'
-        ctx.stroke()
-        ctx.restore()
-      }
-
-      // Primary crisp EQ response stroke
-      ctx.save()
-      traceCurve()
-      ctx.strokeStyle = enabled ? accent : 'rgba(255, 255, 255, 0.28)'
-      ctx.lineWidth = enabled ? 2.25 : 1.35
-      ctx.lineCap = 'round'
-      ctx.lineJoin = 'round'
-      ctx.stroke()
-      ctx.restore()
-
-      // Fine specular highlight along the top edge of the active curve
-      if (enabled) {
-        ctx.save()
-        traceCurve()
-        ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)'
-        ctx.lineWidth = 0.85
-        ctx.stroke()
-        ctx.restore()
-      }
-
-      if (!reduced && (isPlaying || !curveSettled || spectrumActive)) {
-        raf = requestAnimationFrame(paintFrame)
-      }
+      barCtx.clearRect(0, 0, width, height)
+      if (reduced) return
+      const active = spectrum.advance(isPlaying && readEqualizerSpectrum(spectrum.bins), dt)
+      if (active) paintSpectrum(barCtx, spectrum, width, height, enabled, accent, gradient)
+      if (isPlaying || dirty || active) raf = requestAnimationFrame(paintFrame)
     }
 
-    paintFrame(lastTs)
-    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => {
+    const layout = () => {
       cancelAnimationFrame(raf)
+      width = canvas.clientWidth
+      height = canvas.clientHeight
+      if (width <= 0 || height <= 0) return
+      const dpr = Math.min(2, window.devicePixelRatio || 1)
+      for (const layer of [canvas, background]) {
+        const pw = Math.round(width * dpr)
+        const ph = Math.round(height * dpr)
+        if (layer.width !== pw || layer.height !== ph) {
+          layer.width = pw
+          layer.height = ph
+        }
+      }
+      curveCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      barCtx.setTransform(dpr, 0, 0, dpr, 0, 0)
+      accent = getComputedStyle(canvas).color || '#ff375f'
+      gradient = barCtx.createLinearGradient(0, 22, 0, height)
+      gradient.addColorStop(0, enabled ? accent : 'rgba(255, 255, 255, 0.45)')
+      gradient.addColorStop(1, 'rgba(255, 255, 255, 0.02)')
+      dirty = true
       paintFrame(performance.now())
-    })
-    if (canvasRef.current) observer?.observe(canvasRef.current)
+    }
+
+    layout()
+    const size = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(layout) : null
+    size?.observe(canvas)
+    const theme = typeof MutationObserver !== 'undefined' ? new MutationObserver(layout) : null
+    theme?.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
     return () => {
-      observer?.disconnect()
-      disposed = true
+      size?.disconnect()
+      theme?.disconnect()
       cancelAnimationFrame(raf)
     }
-  }, [open, visible, isPlaying, enabled, bands, bassBoost, clarity, rate, reduced])
+  }, [open, visible, isPlaying, enabled, bands, bassBoost, clarity, rate, reduced, spectrum])
 
-  return <canvas ref={canvasRef} className={s.canvas} aria-hidden="true" />
+  return <>
+    <canvas ref={spectrumRef} className={s.canvas} aria-hidden="true" />
+    <canvas ref={canvasRef} className={s.canvas} aria-hidden="true" />
+  </>
 }
 
 export function EqualizerPopover() {

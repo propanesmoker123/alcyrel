@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Mic2, Shuffle } from 'lucide-react'
 import { useMemo } from 'react'
-import { Button } from '../components/controls'
+import { ActionButton, Button } from '../components/controls'
 import { Carousel, EmptyState, PlaylistCard, Section, TrackListSkeleton } from '../components/cards'
 import { IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
@@ -34,12 +34,14 @@ export function Artist({ id, name }: { id?: string; name: string }) {
         title={name}
         actions={
           <>
-            <Button variant="primary" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false })}>
-              <IconPlay size={15} /> Слушать
-            </Button>
-            <Button variant="tinted" disabled={!playable} onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true })}>
-              <Shuffle size={15} strokeWidth={2.2} /> Перемешать
-            </Button>
+            <ActionButton primary label="Слушать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: false })}>
+              <IconPlay size={16} aria-hidden />
+            </ActionButton>
+            <ActionButton label="Перемешать" disabled={!playable}
+              onClick={() => usePlayer.getState().playList(tracks, 0, { shuffle: true })}>
+              <Shuffle size={17} aria-hidden />
+            </ActionButton>
           </>
         }
       />
@@ -56,7 +58,7 @@ export function Artist({ id, name }: { id?: string; name: string }) {
         {loading && <TrackListSkeleton />}
         {!loading && bySearch.isError && <EmptyState title="Треки не загрузились" text={describeError(bySearch.error)} action={<Button onClick={() => void bySearch.refetch()}>Повторить</Button>} />}
         {!loading && tracks.length === 0 && !bySearch.isError && (
-          <EmptyState icon={<Mic2 size={26} />} title="Треков не нашлось" text="VK не вернул треки этого исполнителя." />
+          <EmptyState icon={<Mic2 size={26} />} title="Треков не нашлось" />
         )}
         {tracks.length > 0 && <TrackList tracks={tracks} />}
       </Section>

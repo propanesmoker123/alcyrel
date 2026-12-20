@@ -38,12 +38,12 @@ function FollowingBody() {
   const people = useMemo(() => q.data?.pages.flatMap((p) => p.items) ?? [], [q.data])
   return (
     <>
-      <PageHeader title="Подписки" subtitle={people.length ? `${people.length}${q.hasNextPage ? '+' : ''} ${pluralRu(people.length, 'артист', 'артиста', 'артистов')}` : undefined} />
+      <PageHeader navigation title="Подписки" subtitle={people.length ? `${people.length}${q.hasNextPage ? '+' : ''} ${pluralRu(people.length, 'артист', 'артиста', 'артистов')}` : undefined} />
       {(!me || q.isLoading) && <CardsSkeleton />}
       {q.isError && people.length === 0 && (
         <EmptyState title="Подписки не загрузились" text={describeScError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />
       )}
-      {q.data && !people.length && !q.isError && <EmptyState icon={<Users size={26} />} title="Вы пока ни на кого не подписаны" text="Подписки, сделанные на SoundCloud, появятся здесь." />}
+      {q.data && !people.length && !q.isError && <EmptyState icon={<Users size={26} />} title="Вы пока ни на кого не подписаны" />}
       {people.length > 0 && (
         <div className={c.peopleGrid}>
           {people.map((u) => (

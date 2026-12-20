@@ -277,7 +277,7 @@ export async function playScFeature(feature: ScFeature) {
 let extendInFlight: { session: number; promise: Promise<void> } | null = null
 let pendingAdvance: { session: number; manual: boolean; autoplay: boolean } | null = null
 let currentFullyLoaded = false
-const STREAM_TIMEOUT_MS = { vk: 20_000, sc: 15_000, youtube: 20_000 }
+const STREAM_TIMEOUT_MS = { vk: 20_000, sc: 15_000, youtube: 28_000 }
 let streamWatch: ReturnType<typeof setTimeout> | undefined
 function stopStreamWatch() {
   clearTimeout(streamWatch)
@@ -475,11 +475,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (activeLoad !== intent) return
         journal('player', 'youtube: stream lookup failed')
         const msg = e instanceof Error ? e.message : String(e)
-        onFailure(
-          t,
-          /[а-яё]/i.test(msg) ? msg : 'Не удалось получить поток видео YouTube',
-          intent.autoplay,
-        )
+        const text = /[а-яё]/i.test(msg) ? msg : 'Не удалось получить поток видео YouTube'
+        const stopQueue = /проверку «что вы не бот»|требует вход или подтверждение аккаунта|войдите через «alcyrel мост»/i.test(text)
+        onFailure(t, text, intent.autoplay, stopQueue)
         return
       }
     } else if (service === 'sc') {
@@ -558,6 +556,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       playUrl &&
       !playUrl.toLowerCase().includes('.m3u8') &&
       !playUrl.startsWith('blob:') &&
+      !playUrl.startsWith('yt-webview:') &&
       !/^http:\/\/ytstream\.localhost\/|^ytstream:\/\//i.test(playUrl)
     ) {
       const candidate = playUrl
@@ -613,7 +612,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         serviceOf(t) === 'sc'
           ? 'SoundCloud не отдаёт звук — проверьте подключение к интернету'
           : serviceOf(t) === 'youtube'
-            ? 'YouTube не отдаёт поток видео — проверьте подключение к интернету'
+            ? reason ?? 'YouTube не отдаёт поток видео — проверьте подключение к интернету'
             : 'VK не отдаёт треки. Проверьте интернет и подписку',
         'error',
       )
@@ -736,6 +735,26 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
     }
   })
+  engine.onYtWebviewUserToggle = (playing) => {
+    const load = engineLoad()
+    if (!load) return
+    if (playing) {
+      if (!allow('resume')) {
+        engine.pause()
+        return
+      }
+      load.autoplay = true
+      const cur = get().current
+      if (engine.waiting && cur) watchStream(load, cur)
+      else stopStreamWatch()
+      set({ isPlaying: engine.playing, isLoading: engine.waiting })
+    } else {
+      if (!allow('pause')) return
+      load.autoplay = false
+      stopStreamWatch()
+      set({ isPlaying: false, isLoading: false })
+    }
+  }
   engine.on('state', () => {
     if (engineLoad()) set({ isPlaying: engine.playing })
   })
@@ -785,16 +804,21 @@ export const usePlayer = create<PlayerState>((set, get) => {
       toast('Воспроизведение не запустилось. Нажмите «Воспроизвести», чтобы повторить попытку.', 'error')
       return
     }
-    const spotifyReason =
+    const localizedReason =
       service === 'spotify' && engine.lastError
         ? /SIGNED_OUT/i.test(engine.lastError)
           ? 'Сессия Spotify закончилась — войдите в аккаунт снова'
           : /[а-яё]/i.test(engine.lastError)
             ? engine.lastError
             : undefined
-        : undefined
+        : service === 'youtube' && engine.lastError && /[а-яё]/i.test(engine.lastError)
+          ? engine.lastError
+          : undefined
     if (fatal) {
-      onFailure(t, spotifyReason, load.autoplay)
+      const stopQueue =
+        service === 'youtube' &&
+        Boolean(localizedReason && /требует повторный вход|alcyrel мост/i.test(localizedReason))
+      onFailure(t, localizedReason, load.autoplay, stopQueue)
       return
     }
     if (!load.retried) {
@@ -802,7 +826,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       void loadCurrent(load.autoplay, engine.position, true)
       return
     }
-    onFailure(t, spotifyReason, load.autoplay)
+    onFailure(t, localizedReason, load.autoplay)
   })
 
   return {

@@ -10,7 +10,7 @@ const seeds = Array.from({ length: 104 }, (_, i) => ({
 
 /** Streaks and their reflection share a landing point. The second layer is
  * slower water clinging to glass, with a highlight, meniscus and drying trail. */
-export function rain({ ctx, width: w, height: h, time: t, energy }: Scene) {
+export function rain({ ctx, width: w, height: h, time: t, energy, cursor }: Scene) {
   const count = Math.max(56, Math.min(seeds.length, Math.round(w * h / 10500)))
   const wash = ctx.createLinearGradient(0, 0, 0, h)
   wash.addColorStop(0, '#476da0')
@@ -34,15 +34,17 @@ export function rain({ ctx, width: w, height: h, time: t, energy }: Scene) {
     const depth = .28 + p.z * .72
     const a = (.095 + depth * .28) * (1 + .14 * energy)
     if (u < fall) {
-      const y = (u / fall) * (fall < 1 ? landing : h + 46) - (fall < 1 ? 0 : 21)
+      const y0 = (u / fall) * (fall < 1 ? landing : h + 46) - (fall < 1 ? 0 : 21)
       const slope = .075 + .075 * p.z + .025 * Math.sin(t * .5 + p.phase)
-      const px = x + slope * (landing - y)
+      const x0 = x + slope * (landing - y0)
+      const deflection = cursor?.deflect(i, x0, y0, depth)
+      const px = deflection?.x ?? x0, y = deflection?.y ?? y0
       const len = 6 + 26 * depth * depth
       ctx.lineWidth = .54 + depth * .84
       ctx.globalAlpha = a * .75
       ctx.beginPath()
-      ctx.moveTo(px + slope * len, y - len)
-      ctx.lineTo(px, y)
+      ctx.moveTo(px + slope * len - (px - x0) * .27, y - len)
+      ctx.quadraticCurveTo(px + slope * len * .63, y - len * .52, px, y)
       ctx.stroke()
       if (depth > .65) {
         ctx.globalAlpha = a * 1.38
@@ -52,23 +54,25 @@ export function rain({ ctx, width: w, height: h, time: t, energy }: Scene) {
       }
     } else {
       const life = (u - fall) / (1 - fall)
+      const drop = cursor?.deflect(i, x, landing, depth * .75)
+      const px = drop?.x ?? x, py = drop?.y ?? landing
       const r = 1.2 + (13 + 21 * depth) * (1 - (1 - life) ** 2)
       ctx.globalAlpha = (.38 - .11 * p.z) * (1 - life) ** 1.6
       ctx.lineWidth = 1.05
       ctx.beginPath()
-      ctx.ellipse(x, landing, r, 1 + r * .17, 0, 0, tau)
+      ctx.ellipse(px, py, r, 1 + r * .17, 0, 0, tau)
       if (life > .16) {
-        ctx.moveTo(x + r * .58, landing)
-        ctx.ellipse(x, landing, r * .58, .5 + r * .1, 0, 0, tau)
+        ctx.moveTo(px + r * .58, py)
+        ctx.ellipse(px, py, r * .58, .5 + r * .1, 0, 0, tau)
       }
       ctx.stroke()
       if (life < .34) {
         const lift = Math.sin(Math.PI * life / .34)
         ctx.beginPath()
-        ctx.moveTo(x - 3, landing - 2)
-        ctx.lineTo(x - 3 - lift * 2, landing - 2 - lift * 3)
-        ctx.moveTo(x + 3, landing - 2)
-        ctx.lineTo(x + 3 + lift * 3, landing - 2 - lift * 5)
+        ctx.moveTo(px - 3, py - 2)
+        ctx.lineTo(px - 3 - lift * 2, py - 2 - lift * 3)
+        ctx.moveTo(px + 3, py - 2)
+        ctx.lineTo(px + 3 + lift * 3, py - 2 - lift * 5)
         ctx.stroke()
       }
     }
@@ -78,8 +82,10 @@ export function rain({ ctx, width: w, height: h, time: t, energy }: Scene) {
   for (let i = 0; i < near; i++) {
     const p = seeds[i * 4 + 3]!
     const progress = frac(p.y + t * (.014 + .019 * p.z))
-    const y = (-.08 + 1.16 * progress) * h
-    const x = p.x * w + Math.sin(progress * 36 + p.phase) * 2.2
+    const y0 = (-.08 + 1.16 * progress) * h
+    const x0 = p.x * w + Math.sin(progress * 36 + p.phase) * 2.2
+    const drop = cursor?.deflect(i + seeds.length, x0, y0, .91)
+    const x = drop?.x ?? x0, y = drop?.y ?? y0
     const r = 1.36 + 2.72 * p.z
     const slip = .5 + .5 * Math.sin(t * .54 + p.phase)
     const ry = r * (1.18 + .38 * slip)

@@ -2,6 +2,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, test, vi } from 'vitest'
 
+vi.mock('../lib/useStill', () => ({ useStill: () => false }))
+
 vi.mock('../lib/windowVisibility', () => ({
   useWindowVisibility: (selector: (s: { visible: boolean }) => unknown) => selector({ visible: true }),
 }))
@@ -19,6 +21,16 @@ vi.mock('../spotify/runtime', () => ({
 import { NowPlayingBackdrop, PresetLayer } from './Wallpaper'
 
 describe('Wallpaper PresetLayer preview vs off-screen pausing', () => {
+  test('the visible player backdrop drifts while both playback sources are paused', () => {
+    const visible = renderToStaticMarkup(createElement(NowPlayingBackdrop))
+    expect(visible).toContain('data-player="true"')
+    expect(visible).not.toContain('data-resting')
+    expect(visible).not.toContain('data-paused')
+    const hidden = renderToStaticMarkup(createElement(NowPlayingBackdrop, { active: false }))
+    expect(hidden).toContain('data-resting="true"')
+    expect(hidden).toContain('data-paused="true"')
+  })
+
   test('player backdrop uses a single motion-safe surface, independent from other wallpapers', () => {
     const html = renderToStaticMarkup(createElement(NowPlayingBackdrop, { animated: false }))
     expect(html).toContain('data-static="true"')

@@ -1,7 +1,7 @@
 import type { CSSProperties } from 'react'
 import { Artwork } from '../components/Artwork'
 import { IconBackward, IconForward, IconPause, IconPlay } from '../components/Icons'
-import { IconButton, Spinner } from '../components/controls'
+import { IconButton, PlaybackLoader } from '../components/controls'
 import { formatTime } from '../lib/format'
 import { usePlayer } from '../player/store'
 import type { Track } from '../vk/models'
@@ -56,8 +56,8 @@ export function DrawerTransport({
       {!loading && <Elapsed length={track.duration} />}
       <div className={s.buttons}>
         <IconButton plain size={34} label="Предыдущий" disabled={locked} onClick={previous}><IconBackward size={21} /></IconButton>
-        <IconButton plain size={38} label={playing || loading ? 'Пауза' : 'Играть'} className={s.primary} onClick={toggle}>
-          {loading ? <Spinner size={18} /> : <span className={s.symbol} key={playing ? 'pause' : 'play'}>
+        <IconButton plain size={38} label={playing || loading ? 'Пауза' : 'Играть'} className={s.primary} aria-busy={loading || undefined} onClick={toggle}>
+          {loading ? <PlaybackLoader size={18} /> : <span className={s.symbol} key={playing ? 'pause' : 'play'}>
             {playing ? <IconPause size={23} /> : <IconPlay size={23} />}
           </span>}
         </IconButton>

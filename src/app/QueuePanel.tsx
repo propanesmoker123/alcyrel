@@ -27,7 +27,8 @@ import { useQueueNavigation } from './useQueueNavigation'
 import s from './QueuePanel.module.css'
 
 const dimensions = { '--queue-row': ROW + 'px', '--queue-group': GROUP + 'px', '--queue-header': HEADER + 'px' } as CSSProperties
-const queueScroll = new WeakMap<number[], QueueBookmark>()
+const fullScroll = new WeakMap<number[], QueueBookmark>()
+const miniScroll = new WeakMap<number[], QueueBookmark>()
 const nextIcon = <ListEnd size={16} aria-hidden />
 const removeIcon = <X size={15} strokeWidth={2.2} />
 
@@ -105,7 +106,8 @@ function QueueProgress({ active }: { active: boolean }) {
   return <span aria-hidden className={s.rail}><i style={{ transform: 'scaleX(' + fraction + ')' }} /></span>
 }
 
-export function QueuePanel({ choice }: { choice?: Exclude<ReturnType<typeof queueEffectFor>, 'off'> }) {
+export function QueuePanel({ choice, compact = false }: { choice?: Exclude<ReturnType<typeof queueEffectFor>, 'off'>; compact?: boolean }) {
+  const queueScroll = compact ? miniScroll : fullScroll
   const queue = usePlayer((p) => p.queue)
   const remoteName = usePlayer((p) => p.remoteName)
   const mix = usePlayer((p) => p.source?.kind === 'mix')
@@ -138,12 +140,12 @@ export function QueuePanel({ choice }: { choice?: Exclude<ReturnType<typeof queu
   const [viewport, setViewport] = useState(() =>
     initialQueueViewport(playPos, window.innerHeight, order && queueScroll.get(order)),
   )
-  const previous = useRef<{ key: string; pos: number; order: number[]; shuffle: boolean } | null>(null)
+  const previous = useRef<{ key: string; pos: number; order: number[]; shuffle: boolean; compact: boolean } | null>(null)
   const shuffle = queue?.shuffle ?? false
   const locate = (smooth: boolean) => {
     const box = list.current?.parentElement
     if (!box) return
-    const top = currentAnchor(playPos)
+    const top = currentAnchor(playPos, compact)
     const nearby = Math.abs(box.scrollTop - top) < box.clientHeight * 1.5
     box.scrollTo({ top, behavior: smooth && nearby && !still ? 'smooth' : 'instant' })
   }
@@ -157,7 +159,7 @@ export function QueuePanel({ choice }: { choice?: Exclude<ReturnType<typeof queu
       return
     }
     if (!open) return
-    const prior = previous.current
+    const prior = previous.current?.compact === compact ? previous.current : null
     const saved = queueScroll.get(order)
     if (!prior && saved?.pos === playPos) box.scrollTo({ top: saved.top, behavior: 'instant' })
     else if (!prior || prior.key !== key || prior.shuffle !== shuffle || (prior.order === order && prior.pos !== playPos)) {
@@ -165,7 +167,7 @@ export function QueuePanel({ choice }: { choice?: Exclude<ReturnType<typeof queu
       const editing = prior?.order === order && !!list.current?.querySelector(':focus-visible')
       if (!editing) locate(Boolean(prior && prior.order === order))
     }
-    previous.current = { order, pos: playPos, key, shuffle }
+    previous.current = { order, pos: playPos, key, shuffle, compact }
     const remember = () => {
       const height = box.clientHeight
       if (!height) return
@@ -183,7 +185,7 @@ export function QueuePanel({ choice }: { choice?: Exclude<ReturnType<typeof queu
       observer.disconnect()
       box.removeEventListener('scroll', remember)
     }
-  }, [order, playPos, count, key, shuffle, open, remoteName])
+  }, [order, playPos, count, key, shuffle, open, remoteName, compact, queueScroll])
 
   useLayoutEffect(() => {
     const node = list.current

@@ -190,6 +190,7 @@ export function normalizeSpotifyTrack(raw: unknown, liked = false, fallbackCover
     service: 'spotify',
     spotifyId: id,
     ...(spotifyUid ? { spotifyUid } : {}),
+    ...(liked ? { spotifyDurationMs: Number.isFinite(durationMs) && durationMs > 0 ? durationMs : 0 } : {}),
     permalink: `https://open.spotify.com/track/${id}`,
     id: numeric,
     ownerId: 0,

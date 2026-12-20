@@ -1,11 +1,13 @@
 import { ChartNoAxesColumn, Headphones, History, MoonStar, MoreHorizontal, Share2, Sun, Sunrise, Sunset, Trash2 } from 'lucide-react'
-import { useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useMemo, useRef, useState, type CSSProperties } from 'react'
 import { showMenu } from '../app/menu'
 import { useRouter } from '../app/router'
 import { SERVICES } from '../app/service'
 import { useSheet } from '../app/sheetStore'
 import { EmptyState } from '../components/cards'
-import { Button, IconButton } from '../components/controls'
+import { ActionButton, Button } from '../components/controls'
+import { Hint } from '../components/Hint'
+import { useChartCursor } from './useChartCursor'
 import { PageHeader } from '../components/PageHeader'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { usePlaybackMesh } from '../components/Wallpaper'
@@ -32,16 +34,6 @@ function askClear() {
 const playCount = (n: number) => n + ' ' + pluralRu(n, 'прослушивание', 'прослушивания', 'прослушиваний')
 const hourLabel = (h: number) => String(h).padStart(2, '0') + ':00'
 
-function chartKey(e: KeyboardEvent<HTMLElement>) {
-  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
-  const buttons = Array.from(e.currentTarget.querySelectorAll('button'))
-  const next = choiceIndex(e.key, buttons.indexOf(e.target as HTMLButtonElement), buttons.length)
-  if (next === null) return
-  e.preventDefault()
-  e.stopPropagation()
-  buttons[next].focus()
-}
-
 const parts = [
   { label: 'Ночь', tint: '#b1a1ff', icon: MoonStar },
   { label: 'Утро', tint: '#8bceee', icon: Sunrise },
@@ -52,35 +44,29 @@ const parts = [
 const hourRange = (h: number) => hourLabel(h) + ' – ' + hourLabel((h + 1) % 24)
 
 function Hours({ report: r }: { report: Report }) {
-  const [hover, setHover] = useState<number | null>(null)
-  const [focus, setFocus] = useState<number | null>(null)
+  const chart = useChartCursor(r.bestHour ?? 0)
   if (r.bestHour === null) return null
   const shown = (n: number) => !n && r.partialClock ? 'Нет данных' : duration(n)
-  const cursor = focus ?? r.bestHour
-  const selected = hover ?? cursor
+  const selected = chart.active
   const peak = r.hours[r.bestHour]
   return (
     <section className={s.panel + ' ' + s.hours} aria-label="Ритм дня">
       <div className={s.head}>
         <h2>Когда слушаю</h2>
-        <div className={s.readout}>
-          {hover === null && focus === null && !r.partialClock && 'Пик активности · '}
-          {hourRange(selected)} <b>{shown(r.hours[selected])}</b>
-        </div>
       </div>
-      {r.partialClock && <p className={s.context}>Разбивка по часам есть только для части периода: {duration(r.timedSeconds)} из {duration(r.seconds)}.</p>}
-      <div className={s.clock} role="group" aria-label="Время по часам" onKeyDown={chartKey}
-        onMouseLeave={() => setHover(null)}
-        onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) setFocus(null) }}>
+      {chart.anchor && <Hint anchor={chart.anchor}>
+        <small>{hourRange(selected)}</small>
+        <strong>{shown(r.hours[selected])}</strong>
+      </Hint>}
+      <div className={s.clock} role="group" aria-label="Время по часам" {...chart.group}>
         {parts.map(({ icon: Icon, label, tint }, part) => (
           <div key={label} className={s.part} style={{ '--tint': tint } as CSSProperties}>
             <div className={s.partTitle}><Icon size={16} aria-hidden />{label}<strong>{shown(r.parts[part])}</strong></div>
             <div className={s.hourBars}>
               {r.hours.slice(6 * part, 6 * (part + 1)).map((n, i) => {
                 const h = part * 6 + i
-                return <button key={h} type="button" tabIndex={cursor === h ? 0 : -1} aria-pressed={selected === h}
-                  aria-label={hourRange(h) + ', ' + shown(n)} onClick={() => setFocus(h)} onMouseEnter={() => setHover(h)}
-                  onFocus={() => { setFocus(h); setHover(null) }}>
+                return <button key={h} type="button" {...chart.bar(h)} aria-pressed={selected === h}
+                  aria-label={hourRange(h) + ', ' + shown(n)}>
                   <i style={{ height: n ? Math.max(8, n / peak * 100) + '%' : 3 }} data-empty={!n || undefined} />
                 </button>
               })}
@@ -195,21 +181,21 @@ export function Stats() {
       if (view.tint.mark) view.tint.pin(null)
       else reset()
     }}>
-      <PageHeader title="Статистика" actions={<>
+      <PageHeader navigation title="Статистика" actions={<>
         <PeriodPicker view={view} />
-        {hasData && <Button variant="tinted" title={'Поделиться · ' + report.range} aria-label="Поделиться"
+        {hasData && <ActionButton label={'Поделиться · ' + report.range}
           onClick={() => useSheet.getState().open({
             kind: 'share-stats', palette,
             report: { ...report, songs: report.songs.slice(0, 1), artists: report.artists.slice(0, 1) },
           })}>
-          <Share2 size={16} aria-hidden /><span className={s.shareLabel}>Поделиться</span>
-        </Button>}
+          <Share2 size={17} aria-hidden />
+        </ActionButton>}
         {days.length > 0 && (
-          <IconButton label="Действия со статистикой" aria-haspopup="menu" onClick={(event) => showMenu(event, [
+          <ActionButton label="Действия со статистикой" aria-haspopup="menu" onClick={(event) => showMenu(event, [
             { label: 'Очистить статистику', icon: <Trash2 size={16} />, danger: true, onSelect: askClear },
           ])}>
             <MoreHorizontal size={19} />
-          </IconButton>
+          </ActionButton>
         )}
       </>} />
       {hasData ? <div className={s.dashboard}>
@@ -220,8 +206,6 @@ export function Stats() {
         <Ranking view={view} />
       </div> : <div className={s.empty}>
         <EmptyState icon={<ChartNoAxesColumn size={26} />} title={earlier ? 'В этом периоде пока тихо' : 'Ваша музыка в цифрах'}
-          text={earlier ? 'Можно вернуться к последним прослушиваниям.' :
-            'Включите трек. Время, площадки и любимые песни учитываются только на этом устройстве.'}
           action={earlier && <Button variant="tinted" onClick={() => view.go(earlier)}>
             <History size={16} aria-hidden />{dateRange(earlier)}
           </Button>}

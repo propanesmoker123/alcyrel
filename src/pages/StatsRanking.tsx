@@ -188,9 +188,6 @@ export function StatsRanking({ view, history, onSearch }: Props) {
           {expanded ? 'Только топ' : 'Весь рейтинг'}<ChevronDown size={15} aria-hidden />
         </button>}
       </div>}
-      {!!r.namedPlays && r.namedPlays !== r.plays && <p className={s.context}>
-        Рейтинг учитывает только сохранённые названия{r.namedPlays < r.plays ? ': ' + plays(r.namedPlays) + ' из ' + n(r.plays) : ''}.
-      </p>}
       {expanded && rows.length > 0 && <div className={s.rankTools} role="search" aria-label="Поиск в рейтинге">
         <div className={s.rankField}>
           <Search size={16} aria-hidden />
@@ -241,8 +238,7 @@ export function StatsRanking({ view, history, onSearch }: Props) {
             )
           })}
         </div>
-      ) : <p className={s.waiting}><Music2 size={18} aria-hidden />{artists ?
-        'За этот период не сохранились имена исполнителей.' : 'Для рейтинга нужны прослушивания с сохранённым названием трека.'}</p>}
+      ) : <p className={s.waiting}><Music2 size={18} aria-hidden />За этот период рейтинга нет</p>}
     </section>
   )
 }

@@ -1,6 +1,60 @@
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 import { DEFAULT_HOTKEYS } from './hotkeys'
-import { DEFAULT_SETTINGS, KARAOKE_STYLES, PARTICLE_STYLES, mergeSettings } from './settings'
+import {
+  DEFAULT_SETTINGS, KARAOKE_STYLES, PARTICLE_SCENES, PARTICLE_STYLES,
+  initSettings, mergeSettings, selectedParticleStyle, useSettings,
+} from './settings'
+
+describe('remembering karaoke and background choices', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    useSettings.setState(useSettings.getInitialState(), true)
+  })
+
+  test('only manual overrides survive unrelated edits, and Auto clears each one independently', async () => {
+    vi.useFakeTimers()
+    let json: string | null = null
+    vi.stubGlobal('localStorage', {
+      getItem: () => json,
+      setItem: (_key: string, value: string) => { json = value },
+    })
+    const reload = async () => {
+      await vi.runAllTimersAsync()
+      useSettings.setState(useSettings.getInitialState(), true)
+      await initSettings()
+      return useSettings.getState().lyrics
+    }
+    const savedLyrics = () => JSON.parse(json!).lyrics
+    const { update, updateIsland, updateLyrics, setParticleStyle } = useSettings.getState()
+    const automatic = { karaokeStyle: 'auto', particleStyle: 'auto' }
+    expect(await reload()).toMatchObject(automatic)
+    expect(json).toBeNull()
+    update({ crossfade: 5 })
+    expect(await reload()).toMatchObject(automatic)
+    expect(savedLyrics()).not.toHaveProperty('karaokeStyle')
+    expect(savedLyrics()).not.toHaveProperty('particleStyle')
+
+    updateLyrics({ karaokeStyle: 'silk' })
+    updateLyrics({ karaokeStyle: 'bloom' })
+    expect(await reload()).toMatchObject({ karaokeStyle: 'bloom', particleStyle: 'auto' })
+    expect(savedLyrics()).not.toHaveProperty('particleStyle')
+    setParticleStyle('rain')
+    setParticleStyle('stars')
+    updateIsland({ enabled: false })
+    expect(await reload()).toMatchObject({ karaokeStyle: 'bloom', particleStyle: 'stars' })
+
+    updateLyrics({ karaokeStyle: 'auto' })
+    updateLyrics({ textSize: 'large' })
+    expect(await reload()).toMatchObject({ karaokeStyle: 'auto', particleStyle: 'stars' })
+    expect(savedLyrics()).not.toHaveProperty('karaokeStyle')
+    setParticleStyle('off')
+    expect(selectedParticleStyle(await reload())).toBe('off')
+    setParticleStyle('auto')
+    expect(await reload()).toMatchObject({ ...automatic, textSize: 'large' })
+    expect(savedLyrics()).not.toHaveProperty('particleStyle')
+  })
+})
 
 describe('mergeSettings', () => {
   test('keeps queue effects independent from lyrics, with a default for older settings', () => {
@@ -111,7 +165,7 @@ describe('mergeSettings', () => {
       particles: true,
       particleStyle: 'auto',
       particleLevel: 'normal',
-      karaokeStyle: 'silk',
+      karaokeStyle: 'auto',
       semantic: true,
       textSize: 'normal',
       centered: false,
@@ -136,17 +190,18 @@ describe('mergeSettings', () => {
       particleStyle: 'rain',
     })
     expect(mergeSettings({ lyrics: { particleStyle: 'confetti' } }).lyrics).toMatchObject({
-      particleStyle: 'auto',
+      particleStyle: 'off',
     })
   })
 
-  test('offers exactly nine styles and upgrades old choices without turning effects back on', () => {
-    expect(KARAOKE_STYLES).toEqual(['prism', 'bounce', 'orbit', 'spectrum', 'silk', 'neon', 'comet', 'liquid', 'bloom'])
-    for (const [old, next] of Object.entries({ auto: 'silk', wave: 'bounce', swing: 'bounce', echo: 'neon', marker: 'liquid' })) {
+  test('restores automatic karaoke alongside all nine manual styles without turning effects back on', () => {
+    expect(KARAOKE_STYLES).toEqual(['auto', 'prism', 'bounce', 'orbit', 'spectrum', 'silk', 'neon', 'comet', 'liquid', 'bloom'])
+    for (const [old, next] of Object.entries({ auto: 'auto', silk: 'silk', wave: 'bounce', swing: 'bounce', echo: 'neon', marker: 'liquid' })) {
       const settings = mergeSettings({ lyrics: { karaokeStyle: old, effects: false, wordSync: false, particles: false } })
       expect(settings.lyrics).toMatchObject({ karaokeStyle: next, semantic: true, effects: false, wordSync: false, particles: false })
       expect(mergeSettings(settings)).toEqual(settings)
     }
+    expect(mergeSettings({ lyrics: { particleStyle: 'petals' } }).lyrics.karaokeStyle).toBe('auto')
     expect(mergeSettings({ lyrics: { semantic: false, karaokeStyle: 'orbit' } }).lyrics).toMatchObject({ semantic: false, karaokeStyle: 'orbit' })
   })
 
@@ -159,6 +214,51 @@ describe('mergeSettings', () => {
       const lyrics = { particleStyle, particleLevel: 'soft', particles: false }
       expect(mergeSettings({ lyrics }).lyrics).toMatchObject(lyrics)
     }
+  })
+
+  test('defaults both styles to Auto in new profiles and older settings without choices', () => {
+    for (const saved of [null, {}, { lyrics: { notifications: true } }]) {
+      const loaded = mergeSettings(saved)
+      expect(loaded.lyrics).toMatchObject({ karaokeStyle: 'auto', particleStyle: 'auto', particles: true })
+      expect(selectedParticleStyle(loaded.lyrics)).toBe('auto')
+    }
+  })
+
+  test('keeps all thirteen backgrounds plus Auto and Off selectable and maps invalid values to Off', () => {
+    expect(PARTICLE_SCENES).toHaveLength(13)
+    expect(PARTICLE_STYLES).toEqual(['auto', ...PARTICLE_SCENES, 'off'])
+    const lyrics = {
+      ambientBg: false, particles: true, particleLevel: 'bright',
+      wordSync: false, semantic: true, karaokeStyle: 'neon', textSize: 'large', centered: true,
+    }
+    const retired = ['unknown', '', null]
+    for (const particleStyle of retired) {
+      const migrated = mergeSettings({
+        lyrics: { ...lyrics, particleStyle }, queueEffect: 'vinyl', wallpaperBlur: 12, lowPower: true,
+      })
+      expect(migrated.lyrics).toMatchObject({ ...lyrics, particleStyle: 'off' })
+      expect(selectedParticleStyle(migrated.lyrics)).toBe('off')
+      expect(migrated).toMatchObject({ queueEffect: 'vinyl', wallpaperBlur: 12, lowPower: true })
+      expect(mergeSettings(migrated)).toEqual(migrated)
+    }
+  })
+
+  test('preserves permitted choices and respects the old explicit particles-off switch', () => {
+    for (const particleStyle of ['auto', ...PARTICLE_SCENES]) {
+      const on = mergeSettings({ lyrics: { particleStyle, particles: true } }).lyrics
+      expect(selectedParticleStyle(on)).toBe(particleStyle)
+      const off = mergeSettings({ lyrics: { particleStyle, particles: false } }).lyrics
+      expect(off).toMatchObject({ particleStyle, particles: false })
+      expect(selectedParticleStyle(off)).toBe('off')
+    }
+    for (const particles of [false, true]) {
+      const savedOff = mergeSettings({ lyrics: { particleStyle: 'off', particles } }).lyrics
+      expect(savedOff).toMatchObject({ particleStyle: 'off', particles })
+      expect(selectedParticleStyle(savedOff)).toBe('off')
+    }
+    const legacyOff = mergeSettings({ lyrics: { particles: false } }).lyrics
+    expect(legacyOff).toMatchObject({ particleStyle: 'auto', particles: false })
+    expect(selectedParticleStyle(legacyOff)).toBe('off')
   })
 
   test('does not enable effects on migration or retain unknown display options', () => {

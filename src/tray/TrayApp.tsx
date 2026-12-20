@@ -4,7 +4,7 @@ import { useEffect, useState, type WheelEvent } from 'react'
 import appIcon from '../assets/app-icon.png'
 import { Artwork } from '../components/Artwork'
 import { animateHeart } from '../components/likeFeedback'
-import { Spinner } from '../components/controls'
+import { PlaybackLoader } from '../components/controls'
 import { IconBackward, IconForward, IconPause, IconPlay, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
 import { EV, type PlayerCommand, type PlayerSnapshot } from '../lib/events'
@@ -158,11 +158,12 @@ export function TrayApp() {
               <button
                 type="button"
                 className={s.playBtn}
+                aria-busy={st?.isLoading || undefined}
                 aria-label={st?.isPlaying || st?.isLoading ? 'Пауза' : 'Воспроизвести'}
                 title={st?.isPlaying || st?.isLoading ? 'Пауза' : 'Играть'}
                 onClick={() => send({ type: 'toggle' })}
               >
-                {st?.isLoading ? <Spinner size={16} /> : st?.isPlaying ? <IconPause size={19} /> : <IconPlay size={19} />}
+                {st?.isLoading ? <PlaybackLoader size={16} /> : st?.isPlaying ? <IconPause size={19} /> : <IconPlay size={19} />}
               </button>
               <button
                 type="button"

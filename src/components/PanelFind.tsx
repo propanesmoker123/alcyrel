@@ -1,9 +1,11 @@
 import { ChevronDown, ChevronUp, CornerDownLeft, Search, X } from 'lucide-react'
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import { firstAtOrAfter, runFind, type FindPlan } from '../lib/panelFind'
 import s from './PanelFind.module.css'
 
-export function usePanelFind(enabled: boolean) {
+export const OPEN_PANEL_FIND = 'alcyrel:open-panel-find'
+
+export function usePanelFind(enabled: boolean, region?: RefObject<HTMLElement | null>) {
   const [query, setQuery] = useState<string | null>(null)
   const trigger = useRef<HTMLButtonElement>(null)
   const field = useRef<HTMLInputElement>(null)
@@ -28,15 +30,16 @@ export function usePanelFind(enabled: boolean) {
       return
     }
     if (open) field.current?.focus({ preventScroll: true })
-    else if (restoreFocus.current) trigger.current?.focus({ preventScroll: true })
+    else if (restoreFocus.current) (trigger.current ?? region?.current)?.focus({ preventScroll: true })
     restoreFocus.current = false
-  }, [open, enabled])
+  }, [open, enabled, region])
 
   // Keep the main catalogue shortcut unchanged outside this player, and
   // let nested dialogs, menus and other text fields handle their own keys.
   useEffect(() => {
     if (!enabled) return
-    const player = (trigger.current ?? field.current)?.closest<HTMLElement>('[role="dialog"]')
+    const host = region?.current
+    const player = (trigger.current ?? field.current ?? host)?.closest<HTMLElement>('[role="dialog"]')
     if (!player) return
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.altKey || player.inert) return
@@ -63,9 +66,13 @@ export function usePanelFind(enabled: boolean) {
         close()
       }
     }
+    host?.addEventListener(OPEN_PANEL_FIND, show)
     document.addEventListener('keydown', onKey)
-    return () => document.removeEventListener('keydown', onKey)
-  }, [enabled, open, show, close])
+    return () => {
+      host?.removeEventListener(OPEN_PANEL_FIND, show)
+      document.removeEventListener('keydown', onKey)
+    }
+  }, [enabled, open, show, close, region])
 
   return { trigger, field, open, query: open ? query : '', setQuery, show, close }
 }

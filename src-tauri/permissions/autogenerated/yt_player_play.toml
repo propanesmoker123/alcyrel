@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-yt-player-play"
+description = "Enables the yt_player_play command without any pre-configured scope."
+commands.allow = ["yt_player_play"]
+
+[[permission]]
+identifier = "deny-yt-player-play"
+description = "Denies the yt_player_play command without any pre-configured scope."
+commands.deny = ["yt_player_play"]

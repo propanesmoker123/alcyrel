@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
-  followPassage, passageLimit, passagePoint, passageTime, passageWindow, validPassage, type PassageClock,
+  followPassage, movePassageEdge, passageLimit, passagePoint, passageTime, passageWindow, validPassage, type PassageClock,
 } from './repeatPassage'
 
 describe('practice range', () => {
@@ -16,6 +16,29 @@ describe('practice range', () => {
     expect(passageLimit(NaN)).toBe(0)
     expect(passageLimit(31.2349)).toBe(30.734)
   })
+  it('drags either end without crossing, reordering or losing the other endpoint', () => {
+    const range = { from: 6.123, to: 8.654 }
+    expect(movePassageEdge(range, 'from', 12, 10)).toEqual({ from: 7.154, to: 8.654 })
+    expect(movePassageEdge(range, 'to', 1, 10)).toEqual({ from: 6.123, to: 7.623 })
+    expect(movePassageEdge(range, 'to', 20, 10.037)).toEqual({ ...range, to: 9.537 })
+    expect(movePassageEdge(range, 'from', -4, 10)).toEqual({ ...range, from: 0 })
+    expect(movePassageEdge(range, 'to', NaN, 10)).toBe(range)
+    expect(movePassageEdge(range, 'to', 5, 6)).toBe(range)
+  })
+
+  it('keeps dragged boundaries round-trippable for very short and multi-hour tracks', () => {
+    for (const duration of [2, 2.035, 180.553, 6555.011]) {
+      let range = passageWindow(0, duration)!
+      for (const edge of ['to', 'from', 'to', 'from'] as const) {
+        for (const ratio of [-1, 0, .023, .723, 1, 2]) {
+          range = movePassageEdge(range, edge, ratio * duration, duration)
+          expect(validPassage(range, duration)).toBe(true)
+          expect(passagePoint(passageTime(range[edge]), duration)).toBeCloseTo(range[edge], 5)
+        }
+      }
+    }
+  })
+
   it('uses the same absolute clock as seeking, without a moving relative origin', () => {
     for (const n of [0, 0.1, 2.003, 5.075, 19.99, 60, 65.533, 9310.152, 3600.6]) {
       expect(passagePoint(passageTime(n), 36000)).toBeCloseTo(n, 5)

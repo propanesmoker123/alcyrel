@@ -5,6 +5,7 @@ import type { ScPage } from './api'
 /** Query keys of SoundCloud data. All start with `sc-`: signing out removes them, VK's stay. */
 export const scKeys = {
   selections: () => ['sc-selections'],
+  forYou: (me: number, roll: number) => ['sc-for-you', me, roll],
   playlist: (k: string) => ['sc-playlist', k],
   stream: () => ['sc-stream'],
   feed: (me: number) => ['sc-feed', me],
@@ -35,12 +36,18 @@ export function nextCursor<T>(pages: ScPage<T>[], max: number): string | undefin
 }
 
 /** Loads a cursor-paged SoundCloud list in the background (up to `max` items), merged. */
-export function useAllCursorPages<T>(key: QueryKey, fetchPage: (cursor?: string) => Promise<ScPage<T>>, opts: { max?: number; enabled?: boolean } = {}) {
+export function useAllCursorPages<T>(
+  key: QueryKey,
+  fetchPage: (cursor?: string) => Promise<ScPage<T>>,
+  opts: { max?: number; enabled?: boolean; staleTime?: number; refetchOnMount?: boolean | 'always' } = {},
+) {
   const max = opts.max ?? 2000
   const enabled = opts.enabled ?? true
   const q = useInfiniteQuery({
     queryKey: key,
     enabled,
+    staleTime: opts.staleTime,
+    refetchOnMount: opts.refetchOnMount,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) => fetchPage(pageParam),
     getNextPageParam: (_last, pages) => nextCursor(pages, max),

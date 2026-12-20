@@ -1,5 +1,6 @@
 import Hls, { type BufferAppendingData } from 'hls.js'
 import { journal } from '../lib/journal'
+import { useSettings } from '../lib/settings'
 import { invoke, isTauri } from '../lib/tauri'
 import {
   accumulateBeatPcm,
@@ -22,7 +23,7 @@ import { fetchSpotifyWaveform, structuralPeaks } from '../spotify/api'
  */
 export { useWaveform }
 
-const YT_LOCAL_STREAM_RE = /^(?:http:\/\/ytstream\.localhost\/|ytstream:\/\/|http:\/\/127\.0\.0\.1:\d+\/yt(?:-stream|\/stream)\/)/i
+const YT_LOCAL_STREAM_RE = /^(?:yt-webview:|http:\/\/ytstream\.localhost\/|ytstream:\/\/|http:\/\/127\.0\.0\.1:\d+\/yt(?:-stream|\/stream)\/)/i
 
 /**
  * A whole file's bytes. In the app it comes through the app (as HLS fragments do): the page may
@@ -360,6 +361,7 @@ export function getActiveAudioCapture(trackKey: string): {
 
 /** Warms cached Spotify peaks for the next track without overwriting what is currently shown. */
 export async function warmSpotifyWaveform(trackKey: string, spotifyId: string, duration: number): Promise<void> {
+  if (useSettings.getState().lowPower) return
   if (!spotifyId || !/^[A-Za-z0-9]{22}$/.test(spotifyId) || cache.get(trackKey)) return
   try {
     const res = await fetchSpotifyWaveform(spotifyId, duration)
@@ -374,6 +376,7 @@ export async function warmSpotifyWaveform(trackKey: string, spotifyId: string, d
 
 /** Warms cached SoundCloud provider peaks for a DRM track in the background. */
 export async function warmProviderWaveform(trackKey: string, waveformUrl: string): Promise<void> {
+  if (useSettings.getState().lowPower) return
   if (!waveformUrl || cache.get(trackKey)) return
   try {
     const data = await readWhole(waveformUrl)
@@ -393,6 +396,20 @@ export function clearWaveformCapture() {
   activeSourceMeta = null
 }
 
+/** Releases active segment buffers and OfflineAudioContext instances when switching to low-power mode. */
+export function releaseLowPowerWaveform() {
+  if (current) {
+    const key = current.key
+    current.kill()
+    current = null
+    if (!useWaveform.getState().peaks && useWaveform.getState().key === key) {
+      useWaveform.setState({ key, peaks: structuralPeaks(key), beats: null, vocal: null })
+    }
+  }
+  decoderCtx8k = null
+  decoderCtx44k = null
+}
+
 /** Called right before a track starts loading. */
 export function beginWaveform(key: string, duration: number) {
   current?.kill()
@@ -410,7 +427,7 @@ export function ensureSpotifyWaveform(trackKey: string, seedOrId: string, durati
   }
   const initial = structuralPeaks(seedOrId)
   useWaveform.setState({ key: trackKey, peaks: initial, beats: null, vocal: null })
-  if (!/^[A-Za-z0-9]{22}$/.test(seedOrId)) {
+  if (useSettings.getState().lowPower || !/^[A-Za-z0-9]{22}$/.test(seedOrId)) {
     remember(trackKey, initial, null, null)
     return
   }
@@ -447,12 +464,20 @@ export function captureSource(src: EngineSource) {
     hls: src.hls,
     drm: Boolean(src.drm),
   }
+  if (useSettings.getState().lowPower) {
+    const peaks = cache.get(cap.key)?.peaks ?? structuralPeaks(cap.key)
+    useWaveform.setState({ key: cap.key, peaks, beats: null, vocal: null })
+    remember(cap.key, peaks, null, null)
+    return
+  }
   if (src.url.startsWith('spotify:track:')) {
     const spotifyId = src.url.slice('spotify:track:'.length).trim()
     ensureSpotifyWaveform(cap.key, spotifyId, cap.duration)
     return
   }
-  if (YT_LOCAL_STREAM_RE.test(src.url) || (src.rawUrl && YT_LOCAL_STREAM_RE.test(src.rawUrl))) {
+  const isYtUrl = YT_LOCAL_STREAM_RE.test(src.url)
+  const isYtRaw = Boolean(src.rawUrl && YT_LOCAL_STREAM_RE.test(src.rawUrl))
+  if ((isYtUrl && !src.rawUrl) || isYtRaw) {
     const peaks = structuralPeaks(cap.key)
     useWaveform.setState({ key: cap.key, peaks, beats: null, vocal: null })
     remember(cap.key, peaks, null, null)

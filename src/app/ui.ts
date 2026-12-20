@@ -24,11 +24,7 @@ function persistTab(tab: NowPlayingTab): void {
 }
 
 function loadInitialVideoTheater(): boolean {
-  try {
-    return typeof localStorage !== 'undefined' && localStorage.getItem(VIDEO_THEATER_STORAGE_KEY) === '1'
-  } catch {
-    return false
-  }
+  return true
 }
 
 function persistVideoTheater(enabled: boolean): void {
@@ -85,6 +81,7 @@ interface UiState {
   tab: NowPlayingTab
   sideOpen: boolean
   fullscreen: boolean
+  fullscreenPending: boolean
   videoTheater: boolean
   setTab(tab: NowPlayingTab): void
   setSideOpen(open: boolean): void
@@ -104,6 +101,7 @@ export const useUi = create<UiState>((set, get) => ({
   tab: loadInitialTab(),
   sideOpen: false,
   fullscreen: false,
+  fullscreenPending: false,
   videoTheater: loadInitialVideoTheater(),
   videoSideExpanded: loadInitialSideExpanded(),
   toggleVideoSideExpanded: () => {
@@ -132,12 +130,25 @@ export const useUi = create<UiState>((set, get) => ({
     }
   },
   async setFullscreen(next) {
-    const active = await changeFullscreen(next)
-    if (active !== undefined) set({ fullscreen: active })
+    const prev = get().fullscreen
+    set({ fullscreen: next, fullscreenPending: true })
+    try {
+      const active = await changeFullscreen(next)
+      set({ fullscreen: active ?? prev, fullscreenPending: false })
+    } catch {
+      set({ fullscreen: prev, fullscreenPending: false })
+    }
   },
   async toggleFullscreen() {
-    const active = await changeFullscreen(null)
-    if (active !== undefined) set({ fullscreen: active })
+    const prev = get().fullscreen
+    const target = !prev
+    set({ fullscreen: target, fullscreenPending: true })
+    try {
+      const active = await changeFullscreen(target)
+      set({ fullscreen: active ?? prev, fullscreenPending: false })
+    } catch {
+      set({ fullscreen: prev, fullscreenPending: false })
+    }
   },
   setVideoTheater: (videoTheater) => {
     persistVideoTheater(videoTheater)

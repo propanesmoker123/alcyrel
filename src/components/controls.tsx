@@ -1,4 +1,5 @@
-import type { ButtonHTMLAttributes, CSSProperties, ReactNode } from 'react'
+import { useState, type ButtonHTMLAttributes, type CSSProperties, type ReactNode } from 'react'
+import { Hint } from './Hint'
 import { motion } from 'motion/react'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import s from './controls.module.css'
@@ -29,6 +30,23 @@ export function IconButton({
       {children}
     </button>
   )
+}
+
+/** Compact actions for list headers. The name is available before the tooltip opens. */
+export function ActionButton({ label, primary, children, className, title, ...props }:
+  Btn & { label: string; primary?: boolean; children: ReactNode }) {
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
+  return <>
+    <button type="button" className={[s.action, className].filter(Boolean).join(' ')}
+      data-primary={primary || undefined} aria-label={label}
+      onMouseEnter={e => setAnchor(e.currentTarget)} onMouseLeave={() => setAnchor(null)}
+      onFocus={e => { if (e.currentTarget.matches(':focus-visible')) setAnchor(e.currentTarget) }}
+      onBlur={() => setAnchor(null)} onPointerDown={() => setAnchor(null)}
+      onKeyDown={e => { if (e.key === 'Escape') setAnchor(null) }} {...props}>
+      {children}
+    </button>
+    {anchor && !props.disabled && <Hint anchor={anchor}>{title ?? label}</Hint>}
+  </>
 }
 
 export function Button({
@@ -88,6 +106,17 @@ export function Spinner({ size = 20, style }: { size?: number; style?: CSSProper
       {Array.from({ length: 8 }, (_, i) => (
         <i key={i} style={{ transform: `rotate(${i * 45}deg)`, animationDelay: `${-0.9 + i * 0.1125}s` }} />
       ))}
+    </span>
+  )
+}
+
+/** A travelling pulse for pending playback. The playing equalizer grows from its baseline instead. */
+export function PlaybackLoader({ size = 19 }: { size?: number }) {
+  const visible = useWindowVisibility((x) => x.visible)
+  return (
+    <span className={s.playbackLoader} style={{ width: size, height: size }} data-running={visible || undefined}
+      role="progressbar" aria-label="Загрузка трека">
+      <i /><i /><i /><i /><i />
     </span>
   )
 }

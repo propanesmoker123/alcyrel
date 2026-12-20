@@ -1,5 +1,6 @@
 import { motion, useReducedMotion } from 'motion/react'
 import { useSession } from '../app/session'
+import { useUi } from '../app/ui'
 import { WindowControls } from '../app/Titlebar'
 import { Button, Spinner } from '../components/controls'
 import { ServiceSignIn } from '../components/ServiceSignIn'
@@ -12,6 +13,7 @@ import { dismissUpdateBanner } from '../lib/notifications'
 import { X } from 'lucide-react'
 import s from './Login.module.css'
 import { useSheet } from '../app/sheetStore'
+import { useReleaseTheme } from '../app/useReleaseTheme'
 
 /** Lets someone stuck on login send what happened to whoever helps them. */
 export function CopyJournalLink() {
@@ -47,9 +49,11 @@ export function CopyJournalLink() {
 /** People stuck on this screen still need to get the update that fixes their login. */
 function UpdateNotice() {
   const { phase, version, progress, install, dismissed } = useUpdates()
-  if (phase !== 'downloading' && (phase !== 'available' || dismissed)) return null
+  const visible = phase === 'downloading' || (phase === 'available' && !dismissed)
+  const theme = useReleaseTheme(visible)
+  if (!visible) return null
   return (
-    <div className={s.update}>
+    <div className={s.update} {...theme}>
       <button type="button" disabled={phase === 'downloading'} onClick={() => void install()}>
         {phase === 'downloading' ? (
           <><Spinner size={14} /> Загружаем обновление… {Math.round(progress * 100)}%</>
@@ -93,6 +97,7 @@ export function VkLoginButtons({ compact = false }: { compact?: boolean }) {
 }
 
 export function Login({ embedded = false }: { embedded?: boolean }) {
+  const fullscreen = useUi(u => u.fullscreen)
   const loggingIn = useSession((x) => x.loggingIn)
   const busy = useSession((x) => x.busy)
   const error = useSession((x) => x.error)
@@ -104,7 +109,7 @@ export function Login({ embedded = false }: { embedded?: boolean }) {
       {!embedded && (
         <>
           <Wallpaper config={{ kind: 'preset', preset: 'dusk' }} look={{ blur: 0, dim: 0.45 }} />
-          <div className={s.chrome} data-tauri-drag-region>
+          <div className={s.chrome} data-tauri-drag-region={fullscreen ? undefined : true}>
             <WindowControls />
           </div>
           <UpdateNotice />

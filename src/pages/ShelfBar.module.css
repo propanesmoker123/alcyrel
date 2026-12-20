@@ -1,80 +1,28 @@
 .root { container: shelf / inline-size; min-width: 0; margin: 0 0 15px; }
-.bar, .field, .sort, .clear { display: flex; align-items: center; }
-.bar { gap: 9px; flex-wrap: wrap; }
-.field, .sort {
-  min-height: 38px;
+.bar, .sort { display: flex; align-items: center; gap: 9px; }
+.bar { flex-wrap: wrap; }
+.bar [data-expanded] { flex: 1 1 230px; max-width: 390px; }
+.sort {
+  height: 36px;
   min-width: 0;
-  color: #b7c3d6;
-  background: #0c0e1747;
-  border: 1px solid #ffffff17;
+  padding: 0 11px;
   border-radius: 12px;
+  color: var(--label-2);
+  background: var(--fill-4);
+  box-shadow: inset 0 0 0 1px #ffffff12;
+  font: 510 13px/18px var(--font);
+  letter-spacing: var(--track-body);
+  transition: background-color var(--dur-1);
 }
-.field {
-  flex: 1 1 210px;
-  padding: 0 6px 0 12px;
-  gap: 9px;
-}
-.field input {
-  min-width: 0;
-  flex: 1;
-  background: none;
-  border: 0;
-  padding: 0;
-  outline: 0;
-  height: 36px;
-  color: var(--label);
-  font: 470 14px/19px var(--font);
-}
-.field input::placeholder { color: #a7afc1; }
-.field > svg, .sort svg { flex: 0 0 auto; }
-.result { font: 495 12.5px/16px var(--font); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.result:empty { display: none; }
-.clear { width: 25px; height: 25px; border-radius: 50%; justify-content: center; color: var(--label); cursor: pointer; }
-.clear:hover { background: #ffffff10; }
-.sort { position: relative; }
-.sort svg { position: absolute; left: 12px; pointer-events: none; }
-.sort select {
-  color-scheme: dark;
-  width: 100%;
-  min-width: 0;
-  cursor: pointer;
-  height: 36px;
-  border: 0;
-  border-radius: inherit;
-  outline: 0;
-  padding: 0 12px 0 35px;
-  color: #e7eaf3;
-  font: 525 13px/18px var(--font);
-  background: transparent;
-}
-.sort option { color: #f4f4f8; background: #22232c; }
-.sort[data-sorted] {
-  background: color-mix(in oklab, var(--accent-soft) 42%, #ffffff04);
-  color: var(--accent-text);
-}
-.field:hover, .sort:hover { border-color: #ffffff29; }
-.field:focus-within, .sort:focus-within {
-  outline: 2px solid color-mix(in oklab, var(--accent-text) 45%, #e0eaff);
-  outline-offset: 0;
-}
+.sort svg:last-child { color: var(--label-3); }
+.sort[data-sorted] { background: var(--accent-soft); color: var(--accent-text); }
+.sort:hover { background: var(--fill-3); color: white; }
+.sort:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .progress { min-height: 36px; border-radius: 11px; background: #ffffff07; }
-@container shelf (max-width: 470px) {
-  .field { flex-basis: 100%; }
-  .sort { flex: 1; }
-}
-@container shelf (max-width: 355px) {
-  .field { gap: 6px; padding-left: 9px; }
-  .result { font-size: 12px; }
-}
 @media (prefers-reduced-motion: no-preference) {
-  :global(html:not([data-low-power])) :is(.field,.sort,.clear) { transition: background-color .18s ease, border-color .18s ease; }
   :global(html:not([data-low-power])) .progress {
     background: linear-gradient(105deg, #ffffff04 30%, #ffffff0f, #ffffff04 70%) 100% 0 / 220% 100%;
     animation: looking 1.3s ease-in-out 2;
   }
   @keyframes looking { to { background-position: -100% 0; } }
-}
-@media (forced-colors: active) {
-  .sort select { color-scheme: normal; }
-  .field:focus-within, .sort:focus-within { outline-color: Highlight; }
 }

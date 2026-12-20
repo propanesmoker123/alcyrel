@@ -113,11 +113,37 @@
   :root { --rail-w: 60px; --sidebar-w: 230px; }
 }
 
+/* Recompute the inherited action colors locally, outside the catalog and fixed app palettes. */
+@property --release-tint {
+  syntax: '<color>';
+  inherits: false;
+  initial-value: #95a9d8;
+}
+[data-release-theme] {
+  --accent: var(--release-tint, #95a9d8);
+  --accent-base: oklch(from var(--accent) clamp(.58, l, .82) min(c, .18) h);
+  --accent-text: color-mix(in oklab, var(--accent-base) 51%, white);
+  --accent-soft: color-mix(in oklab, var(--accent-base) 16%, transparent);
+  --action-bg: color-mix(in oklab, var(--accent-base) 64%, white);
+  --action-ink: #101018;
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not([data-low-power]) [data-release-theme] {
+    transition: --release-tint 380ms var(--ease-out);
+  }
+}
+
 :root[data-low-power] {
   --dur-1: 0ms;
   --dur-2: 0ms;
   --dur-3: 0ms;
   --dur-palette: 0ms;
+  --mat-blur: none;
+  --mat-blur-strong: none;
+  --mat-thin: #18181f;
+  --mat-regular: #18181f;
+  --mat-thick: #15151b;
+  --mat-chrome: #131319;
 }
 @media (prefers-reduced-motion: reduce) {
   :root {

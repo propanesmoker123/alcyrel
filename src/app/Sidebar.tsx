@@ -1,9 +1,9 @@
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUpRight, ChartNoAxesColumn, Globe } from 'lucide-react'
-import { Bell, MessageSquareText, Clock3, Compass, Disc3, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users, X } from 'lucide-react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { ChartNoAxesColumn } from 'lucide-react'
+import { Bell, Clock3, Compass, Disc3, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users, X } from 'lucide-react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Artwork } from '../components/Artwork'
-import { IconButton } from '../components/controls'
+import { ActionButton, IconButton } from '../components/controls'
 import { ServiceLogo } from '../components/ServiceLogo'
 import * as sc from '../sc/api'
 import { useScSession } from '../sc/session'
@@ -22,19 +22,36 @@ import { routeSection, useRouter, type Route } from './router'
 import { accountFor, serviceInfo, useService } from './service'
 import { useSession } from './session'
 import { useSheet } from './sheetStore'
+import { useReleaseTheme } from './useReleaseTheme'
+import { useUi } from './ui'
 import { myPlaylistsKey, playlistMenuItems } from './trackActions'
 import { showMenu } from './menu'
 import { useUpdates } from '../lib/updates'
 import { dismissUpdateBanner, unreadNotificationCount, useNotifications } from '../lib/notifications'
+import { filterSearchHistory, useSearchHistory } from '../lib/searchHistory'
 import { Spinner } from '../components/controls'
+import { myTracksKey } from './library'
+import { queryClient } from './queryClient'
+import { scKeys } from '../sc/queries'
 
 const ic = { size: 18, strokeWidth: 2 } as const
 
 function NavItem({ route, icon, label, compact }: { route: Route; icon: ReactNode; label: string; compact?: boolean }) {
   const active = useRouter((r) => r.route.name === route.name)
   const push = useRouter.getState().push
+  const onClick = () => {
+    if (active) {
+      if (route.name === 'library') void queryClient.invalidateQueries({ queryKey: myTracksKey() })
+      else if (route.name === 'sc-likes') {
+        const me = sc.getScMeId()
+        if (me > 0) void queryClient.invalidateQueries({ queryKey: scKeys.likes(me) })
+      }
+      return
+    }
+    push(route)
+  }
   return (
-    <button type="button" className={s.item} aria-current={active ? 'page' : undefined} onClick={() => push(route)}
+    <button type="button" className={s.item} aria-current={active ? 'page' : undefined} onClick={onClick}
       aria-label={compact ? label : undefined} title={compact ? label : undefined}>
       <span className={s.itemIcon}>{icon}</span>
       {!compact && <span className={`${s.itemLabel} truncate`}>{label}</span>}
@@ -61,54 +78,146 @@ function SearchField() {
     route.name === 'all-search' || route.name === 'search' || route.name === 'sc-search' || route.name === 'spotify-search' || route.name === 'yt-search'
       ? (route.q ?? '')
       : ''
-  const [value, setValue] = useState(rawRouteQ.startsWith('genre:') ? '' : rawRouteQ)
+  const value = rawRouteQ.startsWith('genre:') ? '' : rawRouteQ
   const ref = useRef<HTMLInputElement>(null)
+  const listId = useId()
+  const [focused, setFocused] = useState(false)
+  const [dismissed, setDismissed] = useState(false)
+  const [highlight, setHighlight] = useState(-1)
+  const historyEntries = useSearchHistory((h) => h.entries)
+  const recordHistory = useSearchHistory((h) => h.record)
+  const removeHistory = useSearchHistory((h) => h.remove)
+  const clearHistory = useSearchHistory((h) => h.clear)
+  const suggestions = useMemo(() => filterSearchHistory(historyEntries, value), [historyEntries, value])
+  const historyOpen = focused && !dismissed && suggestions.length > 0
 
   useEffect(() => {
-    if (!here || rawRouteQ.startsWith('genre:')) setValue('')
-    else if (document.activeElement !== ref.current) setValue(rawRouteQ)
-  }, [here, rawRouteQ])
+    setHighlight((prev) => (prev >= suggestions.length ? -1 : prev))
+  }, [suggestions.length])
+
+  useEffect(() => {
+    const trimmed = value.trim()
+    if (!here || trimmed.length < 2) return
+    const timer = setTimeout(() => {
+      recordHistory(trimmed)
+    }, 1200)
+    return () => clearTimeout(timer)
+  }, [here, value, recordHistory])
+
+  const all = route.name === 'all-search' && !route.filter
+  const searchService = route.name === 'all-search' ? route.filter : mine ? undefined : service
+  const scopeName = searchService && serviceInfo(searchService).name
 
   const update = (q: string) => {
-    setValue(q)
-    if (here) replace({ name: page, q })
+    if (route.name === 'all-search') replace({ ...route, q })
+    else if (here) replace({ name: page, q })
     else push({ name: page, q })
   }
 
+  const applyHistory = (entry: string) => {
+    recordHistory(entry)
+    update(entry)
+    setDismissed(true)
+    setHighlight(-1)
+    requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }))
+  }
+
+  const searchEverywhere = () => {
+    const q = ref.current?.value ?? value
+    if (q.trim().length >= 2) recordHistory(q)
+    const next = { name: 'all-search', q } as const
+    if (route.name === 'all-search') {
+      if (route.filter || route.q !== next.q) replace(next)
+    } else push(next)
+    setDismissed(true)
+    setHighlight(-1)
+    requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }))
+  }
+
   return (
-    <div className={s.searchArea} data-unified={mine || undefined}>
+    <div
+      className={s.searchArea}
+      data-unified={mine || undefined}
+      onBlur={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget)) {
+          setFocused(false)
+          setDismissed(false)
+          setHighlight(-1)
+        }
+      }}
+    >
       <div className={s.search}>
-        <Search size={15} strokeWidth={2.2} />
+        <Search size={15} strokeWidth={2.2} aria-hidden />
         <input
           ref={ref}
           id="global-search"
-          aria-label={mine ? 'Поиск на всех площадках' : `Поиск: ${serviceInfo(service).name}`}
+          name="alcyrel-global-search"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          aria-label={scopeName ? `Поиск: ${scopeName}` : 'Поиск на всех площадках'}
           aria-keyshortcuts="Control+f"
+          aria-autocomplete="list"
+          aria-expanded={historyOpen}
+          aria-controls={historyOpen ? listId : undefined}
+          aria-activedescendant={historyOpen && highlight >= 0 ? `${listId}-${highlight}` : undefined}
           className={s.searchInput}
-          placeholder={
-            mine
-              ? 'Трек или исполнитель'
-              : service === 'youtube'
-                ? 'Поиск в YouTube'
-                : service === 'spotify'
-                  ? 'Поиск в Spotify'
-                  : service === 'sc'
-                    ? 'Поиск в SoundCloud'
-                    : 'Поиск в VK'
-          }
+          placeholder={scopeName ? `Поиск в ${searchService === 'vk' ? 'VK' : scopeName}` : 'На всех площадках'}
           value={value}
           spellCheck={false}
-          onFocus={() => !here && push({ name: page, q: value })}
-          onChange={(e) => update(e.target.value)}
+          onFocus={() => {
+            setFocused(true)
+            setDismissed(false)
+            setHighlight(-1)
+            if (!here) push({ name: page, q: value })
+          }}
+          onChange={(e) => {
+            setDismissed(false)
+            setHighlight(-1)
+            update(e.target.value)
+          }}
           onKeyDown={(e) => {
-            if (mine && here && !e.nativeEvent.isComposing && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+            if (e.nativeEvent.isComposing) return
+            if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'Enter') {
+              e.preventDefault()
+              searchEverywhere()
+              return
+            }
+            if (historyOpen) {
+              if (e.key === 'ArrowDown') {
+                e.preventDefault()
+                setHighlight((prev) => (prev + 1) % suggestions.length)
+                return
+              }
+              if (e.key === 'ArrowUp') {
+                e.preventDefault()
+                setHighlight((prev) => (prev <= 0 ? suggestions.length - 1 : prev - 1))
+                return
+              }
+              if (e.key === 'Enter' && highlight >= 0 && suggestions[highlight]) {
+                e.preventDefault()
+                applyHistory(suggestions[highlight]!)
+                return
+              }
+              if (e.key === 'Escape') {
+                e.preventDefault()
+                e.stopPropagation()
+                setDismissed(true)
+                setHighlight(-1)
+                return
+              }
+            }
+            if (e.key === 'Enter' && value.trim().length >= 2) {
+              recordHistory(value)
+              setDismissed(true)
+            }
+            if (mine && here && (e.key === 'ArrowDown' || e.key === 'Enter')) {
               const target = (e.key === 'Enter' ? document.querySelector<HTMLElement>('#unified-search [role="row"][tabindex]:not([data-disabled])') : null)
                 ?? document.querySelector<HTMLElement>('#unified-search [data-search-entry]')
               if (target) { e.preventDefault(); target.focus() }
             }
             if (e.key === 'Escape') {
-              if (here && (value || rawRouteQ)) replace({ name: page, q: '' })
-              setValue('')
+              if (here && rawRouteQ) update('')
               ref.current?.blur()
             }
           }}
@@ -120,22 +229,76 @@ function SearchField() {
             aria-label="Очистить поиск"
             onClick={() => {
               update('')
+              setDismissed(false)
+              setHighlight(-1)
               ref.current?.focus()
             }}
           >
             <X size={14} />
           </button>
         )}
+        <ActionButton className={s.scope} aria-current={all ? 'page' : undefined}
+          label="Искать на всех площадках" title={all ? 'Поиск на всех площадках' : 'Искать на всех площадках'}
+          aria-keyshortcuts="Alt+Enter" onClick={searchEverywhere}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <rect x="2.55" y="3.1" width="8" height="8" rx="2.65" />
+            <rect x="2.55" y="13.55" width="8" height="8" rx="2.65" />
+            <rect x="13" y="13.55" width="8" height="8" rx="2.65" />
+            <g className={s.scopeTile}>
+              <rect x="13.65" y="2.45" width="7.85" height="7.85" rx="2.35" transform="rotate(27 17.575 6.375)" />
+            </g>
+          </svg>
+        </ActionButton>
+
+        {historyOpen && (
+          <div className={s.historyMenu} onMouseDown={(e) => e.preventDefault()}>
+            <div className={s.historyHead}>
+              <span>Недавние</span>
+              <button
+                type="button"
+                className={s.historyClear}
+                onClick={() => {
+                  clearHistory()
+                  setHighlight(-1)
+                  ref.current?.focus({ preventScroll: true })
+                }}
+              >
+                Очистить
+              </button>
+            </div>
+            <div id={listId} role="listbox" aria-label="История поиска" className={s.historyList}>
+              {suggestions.map((entry, idx) => (
+                <div
+                  key={entry}
+                  id={`${listId}-${idx}`}
+                  role="option"
+                  aria-selected={idx === highlight}
+                  className={s.historyRow}
+                  data-active={idx === highlight || undefined}
+                  onMouseEnter={() => setHighlight(idx)}
+                  onClick={() => applyHistory(entry)}
+                >
+                  <Clock3 size={13} strokeWidth={2} className={s.historyIcon} aria-hidden="true" />
+                  <span className={`${s.historyText} truncate`}>{entry}</span>
+                  <button
+                    type="button"
+                    className={s.historyRemove}
+                    tabIndex={-1}
+                    aria-label={`Удалить «${entry}» из истории`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      removeHistory(entry)
+                      ref.current?.focus({ preventScroll: true })
+                    }}
+                  >
+                    <X size={13} strokeWidth={2.2} aria-hidden="true" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
-      <button type="button" className={s.allSearch} aria-current={mine && here ? 'page' : undefined} aria-label="Искать на всех площадках" title="Искать на всех площадках"
-        onClick={() => {
-          if (!mine || !here) push({ name: 'all-search', q: value })
-          requestAnimationFrame(() => ref.current?.focus())
-        }}>
-        <Globe size={17} strokeWidth={1.75} aria-hidden />
-        <span>Все площадки</span>
-        <ArrowUpRight size={15} aria-hidden />
-      </button>
     </div>
   )
 }
@@ -275,7 +438,12 @@ function MineNav() {
       </div>
       <div className={s.group}>
         <div className={s.groupHead}>Мои альбомы</div>
-        {albums.length === 0 && <div className={s.hint}>Альбомов пока нет</div>}
+        {albums.length === 0 && (
+          <button type="button" className={s.createAlbum} aria-haspopup="dialog"
+            onClick={() => useSheet.getState().open({ kind: 'album-create' })}>
+            <Plus size={15} aria-hidden /> Создать альбом
+          </button>
+        )}
         {albums.map((e) => (
           <button
             key={e.id}
@@ -295,9 +463,11 @@ function MineNav() {
 
 function UpdateCard() {
   const { phase, version, notes, progress, install, dismissed } = useUpdates()
-  if (phase !== 'downloading' && (phase !== 'available' || dismissed)) return null
+  const visible = phase === 'downloading' || (phase === 'available' && !dismissed)
+  const theme = useReleaseTheme(visible)
+  if (!visible) return null
   return (
-    <div className={s.update}>
+    <div className={s.update} {...theme}>
       <div className={s.updateText}>
         <div className={s.updateTitle} title={'Alcyrel ' + version}>Alcyrel {version}</div>
         {phase === 'downloading' ? (
@@ -341,7 +511,7 @@ export function Sidebar() {
   const onSettings = useRouter((r) => r.route.name === 'settings')
   const service = useService((x) => x.current)
   const mine = useRouter((r) => routeSection(r.route) === 'mine')
-  const feedbackOpen = useSheet((x) => x.sheet?.kind === 'feedback')
+  const fullscreen = useUi(u => u.fullscreen)
   const notificationsOpen = useSheet((x) => x.sheet?.kind === 'notifications')
   const unreadCount = useNotifications((n) => unreadNotificationCount(n.items, n.seenIds))
   // the account of the service picked on the rail
@@ -361,7 +531,7 @@ export function Sidebar() {
   const footerSub = mine ? 'Моё' : signedIn ? svcName : signedOut ? 'Войти' : 'Проверка…'
   return (
     <nav className={s.sidebar} aria-label="Разделы">
-      <div className={s.brand} data-tauri-drag-region>
+      <div className={s.brand} data-tauri-drag-region={fullscreen ? undefined : true}>
         {mine ? <img src={appIcon} alt="" /> : <ServiceLogo id={service} size={22} tone="dark" />}
         {mine ? 'Alcyrel' : svcName}
       </div>
@@ -400,12 +570,12 @@ export function Sidebar() {
             <div className={`${s.userSub} truncate`} data-action={(!mine && signedOut) || undefined}>{footerSub}</div>
           </span>
         </button>
-        <IconButton size={29} active={onSettings} label="Настройки" onClick={() => push({ name: 'settings' })}>
-          <Settings size={17} strokeWidth={2} />
-        </IconButton>
         <div className={s.footerActions}>
+          <IconButton size={30} active={onSettings} label="Настройки" onClick={() => push({ name: 'settings' })}>
+            <Settings size={17} strokeWidth={2} />
+          </IconButton>
           <IconButton
-            size={29}
+            size={30}
             aria-haspopup="dialog"
             aria-expanded={notificationsOpen}
             active={notificationsOpen}
@@ -418,16 +588,6 @@ export function Sidebar() {
               <Bell size={17} strokeWidth={2} />
               {unreadCount > 0 && <span className={s.bellBadge}>{unreadCount > 9 ? '9+' : unreadCount}</span>}
             </span>
-          </IconButton>
-          <IconButton
-            size={29}
-            aria-haspopup="dialog"
-            aria-expanded={feedbackOpen}
-            active={feedbackOpen}
-            label="Написать разработчику · Обратная связь"
-            onClick={() => useSheet.getState().open({ kind: 'feedback', defaultKind: 'bug' })}
-          >
-            <MessageSquareText size={17} strokeWidth={2} aria-hidden="true" />
           </IconButton>
         </div>
       </div>

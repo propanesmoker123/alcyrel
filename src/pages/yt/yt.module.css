@@ -440,7 +440,7 @@
 .heroTitle {
   overflow-wrap: anywhere;
   margin: 0;
-  font: 700 22px/26px var(--font);
+  font: var(--t-title2);
   letter-spacing: -0.022em;
   color: #fff;
 }
@@ -508,7 +508,7 @@
 .channelHeroTitle {
   overflow-wrap: anywhere;
   margin: 0;
-  font: 700 28px/33px var(--font);
+  font: var(--t-title1);
   letter-spacing: -0.025em;
   color: #ffffff;
 }

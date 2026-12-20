@@ -18,7 +18,9 @@ export function rowTop(index: number, pos: number) {
   return queueOffset(index + 1, pos) - ROW
 }
 
-export function currentAnchor(pos: number) {
+export function currentAnchor(pos: number, compact = false) {
+  // A mini panel has room for the current song and its successor, not a played row.
+  if (compact) return queueOffset(pos, pos)
   return pos <= 1 ? 0 : rowTop(pos - 1, pos)
 }
 

@@ -1,5 +1,5 @@
 /**
- * Alcyrel Мост v1.2.0 — защищённый помощник входа и автосинка YouTube для настольного плеера Alcyrel.
+ * Alcyrel Мост v1.2.1 — защищённый помощник входа и автосинка YouTube для настольного плеера Alcyrel.
  *
  * Архитектура безопасности:
  * 1. Только Chrome Native Messaging (`com.nocturne.player`) — никаких локальных HTTP-серверов,
@@ -10,7 +10,7 @@
  * 4. При выходе из YouTube в Alcyrel фоновая синхронизация немедленно отключается.
  */
 
-const EXT_VERSION = '1.2.0'
+const EXT_VERSION = '1.2.1'
 const NATIVE_HOST_NAME = 'com.nocturne.player'
 const SYNC_STORAGE_KEY = 'alcyrel_native_sync_v2'
 const LEGACY_SYNC_STORAGE_KEY = 'alcyrel_sync_v1'

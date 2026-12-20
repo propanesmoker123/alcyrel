@@ -1,9 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { Toast } from '../app/toast'
 
 const h = vi.hoisted(() => ({
   storeData: new Map<string, unknown>(),
   invokeImpl: vi.fn(),
-  toastCalls: [] as Array<{ text: string; icon?: string; action?: unknown }>,
+  toastCalls: [] as Array<Pick<Toast, 'text' | 'icon' | 'action'>>,
   sheetOpenCalls: [] as unknown[],
   sheetKind: null as string | null,
 }))
@@ -21,7 +22,7 @@ vi.mock('./persist', () => ({
 }))
 
 vi.mock('../app/toast', () => ({
-  toast: (text: string, icon?: string, action?: unknown) => {
+  toast: (text: string, icon: Toast['icon'], action?: Toast['action']) => {
     h.toastCalls.push({ text, icon, action })
   },
 }))
@@ -42,6 +43,7 @@ import {
   buildFeedItems,
   compareSemver,
   seedInitialSeenIds,
+  unreadByTab,
   unreadNotificationCount,
   useNotifications,
 } from './notifications'
@@ -99,7 +101,7 @@ describe('notifications store and feed helpers', () => {
     expect(unreadNotificationCount(items, seen)).toBe(4) // r1, a1, 0.3.8, 0.3.7
   })
 
-  it('transitions bell unread -> read on openSheet while keeping highlightedIds, then flags new replies unread again', async () => {
+  it('keeps both counters independent until the corresponding tab has been seen', async () => {
     const now = Date.now()
     h.invokeImpl.mockResolvedValueOnce({
       currentVersion: '0.3.7',
@@ -122,9 +124,19 @@ describe('notifications store and feed helpers', () => {
     beforeOpen.openSheet()
     const afterOpen = useNotifications.getState()
     expect(h.sheetOpenCalls).toEqual([{ kind: 'notifications' }])
-    // Bell turns read right away while open modal still highlights which items were unread
-    expect(unreadNotificationCount(afterOpen.items, afterOpen.seenIds)).toBe(0)
-    expect(afterOpen.highlightedIds).toEqual(['reply:rep_1', 'rel:0.3.7'])
+    expect(unreadByTab(afterOpen.items, afterOpen.seenIds)).toEqual({ replies: 1, updates: 1 })
+    await afterOpen.markTabRead('replies')
+    const afterReplies = useNotifications.getState()
+    expect(unreadByTab(afterReplies.items, afterReplies.seenIds)).toEqual({ replies: 0, updates: 1 })
+    expect(afterReplies.highlightedIds).toEqual(['reply:rep_1'])
+    await afterReplies.markTabRead('updates')
+    const afterUpdates = useNotifications.getState()
+    expect(unreadNotificationCount(afterUpdates.items, afterUpdates.seenIds)).toBe(0)
+    expect(afterUpdates.highlightedIds).toEqual(['rel:0.3.7'])
+    await afterUpdates.markTabRead('updates')
+    expect(useNotifications.getState().highlightedIds).toEqual(['rel:0.3.7'])
+    await afterUpdates.markTabRead('replies')
+    expect(useNotifications.getState().highlightedIds).toEqual([])
 
     // User closes sheet and later a second reply arrives
     h.sheetKind = null
@@ -146,7 +158,33 @@ describe('notifications store and feed helpers', () => {
     await useNotifications.getState().refresh(true)
     const nextState = useNotifications.getState()
     expect(unreadNotificationCount(nextState.items, nextState.seenIds)).toBe(1)
-    expect(h.toastCalls.some((t) => t.text.includes('Ответ от разработчика'))).toBe(true)
+    const replyToast = h.toastCalls.find((t) => t.text.includes('Ответ от разработчика'))
+    expect(replyToast?.action?.label).toBe('Открыть')
+    replyToast?.action?.run()
+    expect(h.sheetOpenCalls.at(-1)).toEqual({ kind: 'notifications', initialTab: 'replies' })
+  })
+
+  it('a refresh on the replies tab leaves new announcements and releases unread after reopening', async () => {
+    const payload = {
+      currentVersion: '1.0.0', sentReports: [], releasesOk: true, inboxOk: true,
+      replies: [{ id: 'answered', reportId: '1', message: 'Да', createdAt: 1 }],
+      announcements: [{ id: 'news', title: 'Новости', message: 'Текст', createdAt: 2 }],
+      releases: [{ version: '1.1.0', notes: '', publishedAt: '', url: '' }],
+    }
+    h.sheetKind = 'notifications'
+    h.invokeImpl.mockResolvedValue(payload)
+    const state = useNotifications.getState()
+    await state.refresh(true)
+    await state.markTabRead('replies')
+    await state.refresh(true)
+    expect(useNotifications.getState().seenIds).toEqual(['reply:answered'])
+    useNotifications.setState({ hydrated: false, seenIds: [] })
+    await state.hydrate()
+    const reopened = useNotifications.getState()
+    expect(unreadByTab(reopened.items, reopened.seenIds)).toEqual({ replies: 0, updates: 2 })
+    await state.markTabRead('updates')
+    await state.markTabRead('updates')
+    expect(useNotifications.getState().seenIds).toEqual(['reply:answered', 'ann:news', 'rel:1.1.0'])
   })
 
   it('orders replies, available updates, and other items with a transitive comparator invariant to input order', () => {

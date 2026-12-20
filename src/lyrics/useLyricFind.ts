@@ -21,7 +21,7 @@ function firstInView(box: HTMLElement, list: HTMLElement) {
 export function useLyricFind(
   enabled: boolean, lines: LyricsLine[], playingLine: number, manual: boolean, list: PanelRef, scroll: PanelRef,
 ) {
-  const finder = usePanelFind(enabled && lines.length > 0)
+  const finder = usePanelFind(enabled && lines.length > 0, scroll)
   const { open, query, close } = finder
   const [origin, setOrigin] = useState(0)
   const saved = useRef<{ top: number; manual: boolean; rows: LyricsLine[] } | null>(null)

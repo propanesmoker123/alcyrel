@@ -41,14 +41,15 @@ export const PARTICLE_SCENES = [
   'rain', 'stars', 'aurora', 'orbits', 'snow', 'constellations', 'bokeh',
   'embers', 'mist', 'petals', 'fireflies', 'tide', 'meteors',
 ] as const
-export const PARTICLE_STYLES = ['auto', ...PARTICLE_SCENES] as const
+export const PARTICLE_STYLES = ['auto', ...PARTICLE_SCENES, 'off'] as const
 export type ParticleStyle = (typeof PARTICLE_STYLES)[number]
 
 export const KARAOKE_STYLES = [
-  'prism', 'bounce', 'orbit', 'spectrum', 'silk', 'neon', 'comet', 'liquid', 'bloom',
+  'auto', 'prism', 'bounce', 'orbit', 'spectrum', 'silk', 'neon', 'comet', 'liquid', 'bloom',
 ] as const
 export type KaraokeStyle = (typeof KARAOKE_STYLES)[number]
 export const KARAOKE_META: Record<KaraokeStyle, { label: string; desc: string }> = {
+  auto: { label: 'Авто', desc: 'Случайный стиль для каждого трека' },
   silk: { label: 'Шёлк', desc: 'Мягкий свет скользит по буквам без движения строки' },
   neon: { label: 'Неон', desc: 'Мягкий ореол вокруг звучащего слова' },
   prism: { label: 'Призма', desc: 'Цветной спектр раскладывается вдоль строки' },
@@ -106,6 +107,7 @@ export const PARTICLE_STYLE_META: Record<ParticleStyle, { label: string; short: 
   tide: { label: 'Звуковой прилив', short: 'Прилив', desc: 'Световые волны на нижнем краю плеера' },
   constellations: { label: 'Созвездия', short: 'Созвездия', desc: 'Плавающие созвездия соединены тонкими нитями' },
   meteors: { label: 'Метеорный поток', short: 'Метеоры', desc: 'Длинные угасающие хвосты на ночном небе' },
+  off: { label: 'Выкл.', short: 'Выкл.', desc: 'Фоновые частицы выключены' },
 }
 
 export interface LyricsSettings {
@@ -162,7 +164,7 @@ export const DEFAULT_SETTINGS: Settings = {
     particles: true,
     particleStyle: 'auto',
     particleLevel: 'normal',
-    karaokeStyle: 'silk',
+    karaokeStyle: 'auto',
     textSize: 'normal',
     centered: false,
   },
@@ -200,7 +202,7 @@ function wallpaper(v: unknown): WallpaperConfig {
   }
 }
 
-// Old Auto is now the neutral wipe plus an independent word-meaning layer.
+// Preserve Auto and explicit looks alike, mapping only retired style names.
 function readKaraokeStyle(value: unknown): KaraokeStyle {
   switch (value) {
     case 'wave': case 'swing': return 'bounce'
@@ -253,7 +255,7 @@ export function mergeSettings(saved: unknown): Settings {
       semantic: bool(lyr.semantic, d.lyrics.semantic),
       notifications: bool(lyr.notifications, d.lyrics.notifications),
       particles: bool(lyr.particles, d.lyrics.particles),
-      particleStyle: oneOf(lyr.particleStyle, PARTICLE_STYLES, d.lyrics.particleStyle),
+      particleStyle: readParticleStyle(lyr.particleStyle),
       particleLevel: oneOf(lyr.particleLevel, PARTICLE_LEVELS, d.lyrics.particleLevel),
       karaokeStyle: readKaraokeStyle(lyr.karaokeStyle),
       textSize: oneOf(lyr.textSize, LYRIC_SIZES, d.lyrics.textSize),
@@ -277,11 +279,22 @@ export function mergeSettings(saved: unknown): Settings {
   }
 }
 
+function readParticleStyle(value: unknown): ParticleStyle {
+  // Only an absent setting opts into the default. Keep saved Off (including
+  // settings already migrated to it) and fail closed on invalid saved values.
+  return value === undefined ? DEFAULT_SETTINGS.lyrics.particleStyle : oneOf(value, PARTICLE_STYLES, 'off')
+}
+
+export function selectedParticleStyle(lyrics: Pick<LyricsSettings, 'particles' | 'particleStyle'>): ParticleStyle {
+  return lyrics.particles ? readParticleStyle(lyrics.particleStyle) : 'off'
+}
+
 interface SettingsState extends Settings {
   loaded: boolean
   update(patch: Partial<Settings>): void
   updateIsland(patch: Partial<IslandSettings>): void
   updateLyrics(patch: Partial<LyricsSettings>): void
+  setParticleStyle(style: ParticleStyle): void
 }
 
 const saver = debouncedSaver('settings', 400)
@@ -306,20 +319,34 @@ const pick = (s: SettingsState): Settings => ({
   serviceTrim: s.serviceTrim,
 })
 
+function saveSettings(state: SettingsState) {
+  // Missing style keys mean Auto. Returning to Auto removes just that override.
+  const lyrics: Partial<LyricsSettings> = { ...state.lyrics }
+  if (lyrics.karaokeStyle === 'auto') delete lyrics.karaokeStyle
+  if (lyrics.particleStyle === 'auto') delete lyrics.particleStyle
+  saver.save({ ...pick(state), lyrics })
+}
+
 export const useSettings = create<SettingsState>((set, get) => ({
   ...DEFAULT_SETTINGS,
   loaded: false,
   update(patch) {
     set(patch)
-    saver.save(pick(get()))
+    saveSettings(get())
   },
   updateIsland(patch) {
     set({ island: { ...get().island, ...patch } })
-    saver.save(pick(get()))
+    saveSettings(get())
   },
   updateLyrics(patch) {
     set({ lyrics: { ...get().lyrics, ...patch } })
-    saver.save(pick(get()))
+    saveSettings(get())
+  },
+  setParticleStyle(style) {
+    const particleStyle = readParticleStyle(style)
+    // Keep word-level sparks in karaoke untouched when switching the
+    // background off. Choosing a scene still enables particles as before.
+    get().updateLyrics(particleStyle === 'off' ? { particleStyle } : { particleStyle, particles: true })
   },
 }))
 

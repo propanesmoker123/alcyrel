@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { useStill } from '../lib/useStill'
-import { ChevronRight, Disc3, Headphones, Plus } from 'lucide-react'
+import { ChevronRight, Disc3, Headphones, Plus, RotateCw } from 'lucide-react'
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import { showMenu } from '../app/menu'
 import { useRouter } from '../app/router'
@@ -20,7 +20,7 @@ import { describeError } from '../vk/errors'
 import type { Playlist, RecommendedPlaylist, Track } from '../vk/models'
 import { toast } from '../app/toast'
 import { Artwork } from './Artwork'
-import { EqualizerBars, IconButton, Spinner } from './controls'
+import { EqualizerBars, IconButton, PlaybackLoader } from './controls'
 import { EdgeArrows, useHorizontalScroll } from './HScroll'
 import { IconForward, IconMore, IconPause, IconPlay } from './Icons'
 import s from './cards.module.css'
@@ -213,7 +213,7 @@ export function PlaylistCard({ playlist: p, note }: { playlist: Playlist; note?:
               }
             }}
           >
-            {busy ? <Spinner size={16} /> : <IconPlay size={17} />}
+            {busy ? <PlaybackLoader size={16} /> : <IconPlay size={17} />}
           </button>
           <button
             type="button"
@@ -317,7 +317,7 @@ export function RecommendedCard({ item }: { item: RecommendedPlaylist }) {
               }
             }}
           >
-            {busy ? <Spinner size={15} /> : <IconPlay size={15} />}
+            {busy ? <PlaybackLoader size={15} /> : <IconPlay size={15} />}
           </button>
         </div>
         <div className={s.recMain}>
@@ -473,10 +473,16 @@ export function MixHero({
   title,
   covers = [],
   feature,
+  onRefresh,
+  refreshing = false,
+  refreshLabel = 'Обновить подборку',
 }: {
   title: string
   covers?: string[]
   feature?: ScFeature & { playlist?: Playlist; subtitle?: string }
+  onRefresh?: () => void
+  refreshing?: boolean
+  refreshLabel?: string
 }) {
   const source = usePlayer((p) => p.source)
   const isPlaying = usePlayer((p) => p.isPlaying)
@@ -544,8 +550,8 @@ export function MixHero({
       {mixContours}
       <div className={s.mixBody}>
         <h2 className={s.mixTitle}>{title.replace(/^Слушать\s+/i, '')}</h2>
-        {(live || open) && <div className={s.mixContext}>
-          {buffering ? <Spinner size={15} /> : running ? <EqualizerBars playing={!freeze} height={15} color="currentColor" /> : null}
+        {(live || open || subtitle) && <div className={s.mixContext}>
+          {buffering ? <PlaybackLoader size={15} /> : running ? <EqualizerBars playing={!freeze} height={15} color="currentColor" /> : null}
           {open && !live ? (
             <button type="button" className={s.mixLink} title={feature?.label} onClick={open}>
               <span className="truncate">{subtitle}</span><ChevronRight size={14} />
@@ -574,13 +580,26 @@ export function MixHero({
               }
             }}
           >
-            {busy ? <Spinner size={18} /> : running ? <IconPause size={18} /> : <IconPlay size={18} />}
+            {busy ? <PlaybackLoader size={18} /> : running ? <IconPause size={18} /> : <IconPlay size={18} />}
             {busy ? 'Загрузка…' : running ? 'Пауза' : live ? 'Продолжить' : 'Слушать'}
           </button>
           {live && (
             <button type="button" className={s.mixNext} aria-label="Дальше" disabled={atEnd}
               title={atEnd ? 'Конец подборки' : 'Дальше'} onClick={() => usePlayer.getState().next(true)}>
               <IconForward size={16} /><span>Дальше</span>
+            </button>
+          )}
+          {onRefresh && (
+            <button
+              type="button"
+              className={s.mixNext}
+              aria-label={refreshLabel}
+              title={refreshLabel}
+              disabled={refreshing}
+              onClick={onRefresh}
+            >
+              <RotateCw size={16} className={refreshing ? s.mixSpin : undefined} aria-hidden="true" />
+              <span>Обновить</span>
             </button>
           )}
           {playlist && (

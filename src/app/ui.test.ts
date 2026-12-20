@@ -107,6 +107,15 @@ describe('useUi nowPlaying tab memory', () => {
     }
   })
 
+  test('does not expose Tauri drag regions in F11 fullscreen on any main-window header', () => {
+    for (const file of ['Titlebar', 'Sidebar', 'ServiceRail', 'NowPlaying', '../pages/Login']) {
+      const source = readFileSync(resolve(import.meta.dirname, file + '.tsx'), 'utf8')
+      const regions = source.match(/data-tauri-drag-region[^>\n]*/g) ?? []
+      expect(regions.length, file).toBeGreaterThan(0)
+      for (const region of regions) expect(region, file).toMatch(/^data-tauri-drag-region=\{fullscreen \? undefined : true\}/)
+    }
+  })
+
   test('keeps the top NowPlaying drag bar interactive in YouTube theater mode', () => {
     const css = readFileSync(resolve(import.meta.dirname, 'NowPlaying.module.css'), 'utf8')
     const tsx = readFileSync(resolve(import.meta.dirname, 'NowPlaying.tsx'), 'utf8')

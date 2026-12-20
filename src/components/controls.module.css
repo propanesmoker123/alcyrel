@@ -8,6 +8,7 @@
   color: var(--label);
   transition:
     background-color var(--dur-1) var(--ease-out),
+    box-shadow var(--dur-2) var(--ease-out),
     transform var(--dur-2) var(--ease-out),
     color var(--dur-1) var(--ease-out),
     opacity var(--dur-1) var(--ease-out);
@@ -33,6 +34,32 @@
   opacity: 0.3;
   pointer-events: none;
 }
+
+.action {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 12px;
+  background: var(--fill-4);
+  box-shadow: inset 0 0 0 1px #ffffff12;
+  color: #e3e5f1;
+  transition: background-color var(--dur-1), color var(--dur-1), box-shadow var(--dur-2);
+}
+.action[data-primary], .action[aria-pressed='true'] {
+  background: color-mix(in oklab, var(--accent-text) 17%, #ffffff04);
+  color: var(--accent-text);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-text) 24%, transparent);
+}
+.action:enabled:hover, .action:focus-visible { background: var(--fill-2); color: white; }
+.action[data-primary]:enabled:is(:hover, :focus-visible) {
+  background: color-mix(in oklab, var(--accent-text) 28%, #ffffff0b);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-text) 42%, transparent);
+}
+.action:active:enabled { box-shadow: inset 0 0 0 2px var(--accent-text); }
+.action:disabled { opacity: .43; cursor: default; }
+.action:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 
 /* Pill button */
 .button {
@@ -187,6 +214,38 @@
   100% {
     opacity: 0.15;
   }
+}
+
+.playbackLoader {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+}
+.playbackLoader i {
+  width: 13%;
+  height: 88%;
+  border-radius: var(--r-pill);
+  background: currentColor;
+}
+.playbackLoader i:is(:nth-child(2), :nth-child(4)) { height: 72%; }
+.playbackLoader i:is(:first-child, :last-child) { height: 48%; }
+@media (prefers-reduced-motion: no-preference) {
+  :global(html:not([data-low-power])) .playbackLoader[data-running] i {
+    animation: load-pulse 1.05s ease-in-out var(--phase) infinite;
+  }
+  .playbackLoader i:nth-child(1) { --phase: -.55s; }
+  .playbackLoader i:nth-child(2) { --phase: -.44s; }
+  .playbackLoader i:nth-child(3) { --phase: -.33s; }
+  .playbackLoader i:nth-child(4) { --phase: -.22s; }
+  .playbackLoader i:nth-child(5) { --phase: -.11s; }
+}
+@keyframes load-pulse {
+  0%, 74%, 100% { transform: scaleY(.34); opacity: .46; }
+  32% { transform: scaleY(1); opacity: 1; }
+}
+@media (forced-colors: active) {
+  .playbackLoader i { forced-color-adjust: none; background: ButtonText; }
 }
 
 /* Equalizer bars */

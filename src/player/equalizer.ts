@@ -3,6 +3,7 @@ import { journal } from '../lib/journal'
 import { debouncedSaver, loadJSON } from '../lib/persist'
 
 import { createEqGraph, setParamSmooth } from './eqGraph'
+import { channelPulsePower } from './playbackPulse'
 
 export { DEFAULT_EQ_RATE, computeAutoGainDb, eqLevels, EQ_FREQUENCIES, sampleResponseCurveDb } from './eqResponse'
 export const EQ_BAND_LABELS = ['32', '64', '125', '250', '500', '1К', '2К', '4К', '8К', '16К'] as const
@@ -341,6 +342,19 @@ export function normalizationGain(rms: number, previous: number) {
 
 const meterBuffer = new Float32Array(4096)
 let correction = 1
+
+/** Reuse the two pre-EQ meters even when the EQ is bypassed or its panel is closed.
+ * A live reading of zero is silence. Only unavailable audio should use track data. */
+export function readPlaybackLevel(): number | null {
+  const { eqMode, attached } = useEqualizer.getState()
+  if (eqMode !== 'ready' || !attached || !graph || graph.ctx.state !== 'running') return null
+  let power = 0
+  for (const meter of graph.meters) {
+    meter.getFloatTimeDomainData(meterBuffer)
+    power += channelPulsePower(meterBuffer, graph.ctx.sampleRate)
+  }
+  return Math.sqrt(power / graph.meters.length)
+}
 
 export function resetNormalization() {
   correction = 1
