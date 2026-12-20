@@ -390,12 +390,12 @@ describe('bounded Spotify ad experiment', () => {
     const user = normalizeSpotifyUser({
       id: '31qcjfw7czm5a3bntyj4upt3cace',
       uri: 'spotify:user:31qcjfw7czm5a3bntyj4upt3cace',
-      display_name: 'NjRatxrd',
+      display_name: 'Listener',
       images: [{ url: 'https://i.scdn.co/image/ab6775700000ee851234567890abcdef12345678', width: 300 }],
     })
     expect(user).toEqual({
       id: '31qcjfw7czm5a3bntyj4upt3cace',
-      name: 'NjRatxrd',
+      name: 'Listener',
       avatar: 'https://i.scdn.co/image/ab6775700000ee851234567890abcdef12345678',
       followers: undefined,
       genres: undefined,
@@ -434,11 +434,11 @@ describe('bounded Spotify ad experiment', () => {
 
     const feed = organizeHomeFeed([
       { id: '0', typename: 'HomeGenericSectionData', title: 'Fijne zondag!', playlists: [p1, p2], tracks: [], artists: [] },
-      { id: '1', typename: 'HomeGenericSectionData', title: 'Только для тебя, NjRatxrd', playlists: [dm, p3], tracks: [], artists: [] },
+      { id: '1', typename: 'HomeGenericSectionData', title: 'Только для тебя, Listener', playlists: [dm, p3], tracks: [], artists: [] },
       { id: '2', typename: 'HomeFeedBaselineSectionData', title: 'Похоже на: Джизус', playlists: [p4], tracks: [], artists: [], kindLabels: { [p4.spotifyId!]: 'Плейлист' } },
     ])
     expect(feed.sections.map((s) => `${s.personalized ? 'P' : 'S'}|${s.subtitle ?? ''}|${s.title}`)).toEqual([
-      'P|Только для тебя|NjRatxrd',
+      'P|Только для тебя|Listener',
       'S||Fijne zondag!',
     ])
     expect(feed.spotlights).toHaveLength(1)
