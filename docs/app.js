@@ -4,6 +4,7 @@
   const root = document.documentElement
   const reduced = matchMedia('(prefers-reduced-motion: reduce)')
   const lite = $('#lite')
+  const compact = matchMedia('(max-width: 760px)')
   const motion = () => !reduced.matches && !root.classList.contains('lite')
 
   const menu = $('.menu')
@@ -30,7 +31,10 @@
   function drawRibbons(canvas) {
     const width = canvas.clientWidth
     const height = canvas.clientHeight
-    if (!width || !height) return
+    if (!width || !height) {
+      canvas.width = canvas.height = 0
+      return
+    }
     const ratio = Math.min(devicePixelRatio, 2, 3000 / width)
     canvas.width = width * ratio
     canvas.height = height * ratio
@@ -45,9 +49,10 @@
     gradient.addColorStop(.25, '#ff7854')
     gradient.addColorStop(.37, 'transparent')
     gradient.addColorStop(.60, 'transparent')
-    gradient.addColorStop(.77, '#fb644b')
-    gradient.addColorStop(.9, '#ff946f')
-    gradient.addColorStop(1, '#ff9caf')
+    const heroLight = canvas.closest('.hero')
+    gradient.addColorStop(.77, heroLight ? '#638cfb' : '#fb644b')
+    gradient.addColorStop(.9, heroLight ? '#85b3ff' : '#ff946f')
+    gradient.addColorStop(1, heroLight ? '#a9dbff' : '#ff9caf')
     ctx.strokeStyle = gradient
 
     function thread(t, back) {
@@ -89,7 +94,7 @@
         const y = Math.random() * 680 + 35
         const r = Math.random() * 1.15
         ctx.globalAlpha = Math.random() * .65 * Math.min(1, Math.abs(x - 720) / 400) * Math.sin((y - 35) / 680 * Math.PI)
-        ctx.fillStyle = '#ffc998'
+        ctx.fillStyle = heroLight && x > 720 ? '#cee6ff' : '#ffc998'
         ctx.beginPath()
         ctx.arc(x, y, r, 0, Math.PI * 2)
         ctx.fill()
@@ -117,7 +122,7 @@
   function movePlayer() {
     frame = 0
     const depth = Math.max(0, 1 - scrollY / Math.min(440, innerHeight * .5))
-    const x = Math.min(6, 5 - pointerY * 5) * depth
+    const x = Math.min(6, 3.5 - pointerY * 4) * depth
     const y = pointerX * 5 * depth
     tilt += (x - tilt) * .115
     turn += (y - turn) * .115
@@ -125,10 +130,10 @@
       tilt = x
       turn = y
     } else requestMove()
-    player.style.transform = 'rotateX(' + tilt + 'deg) rotateY(' + turn + 'deg)'
+    player.style.transform = tilt || turn ? 'rotateX(' + tilt + 'deg) rotateY(' + turn + 'deg)' : 'none'
   }
   function requestMove() {
-    if (!frame && motion() && !hero.classList.contains('offscreen')) frame = requestAnimationFrame(movePlayer)
+    if (!frame && !compact.matches && motion() && !hero.classList.contains('offscreen')) frame = requestAnimationFrame(movePlayer)
   }
   function resetPointer() {
     pointerX = pointerY = 0
@@ -162,6 +167,7 @@
     updateMotion()
   })
   reduced.addEventListener('change', updateMotion)
+  compact.addEventListener('change', updateMotion)
 
   const tabs = $$('[role=tab]')
   const views = tabs.map(tab => document.getElementById(tab.getAttribute('aria-controls')))
@@ -208,7 +214,12 @@
   const dialog = $('dialog')
   const viewport = $('dialog .viewport')
   $$('.frame').forEach(button => button.addEventListener('click', () => {
-    viewport.replaceChildren(button.querySelector('img').cloneNode())
+    const source = button.querySelector('img')
+    const width = source.naturalWidth || Number(source.getAttribute('width'))
+    const height = source.naturalHeight || Number(source.getAttribute('height'))
+    dialog.style.setProperty('--original-width', width + 'px')
+    dialog.style.setProperty('--ratio', width / height)
+    viewport.replaceChildren(source.cloneNode())
     dialog.showModal()
   }))
   function setZoom(x = .5, y = .5) {
@@ -279,27 +290,37 @@
     if (!island.contains(event.relatedTarget)) collapse()
   })
 
+  // Cover rectangles (left, top, side) in the original PNGs.
+  const lyrics = $('.hero-window img')
+  const vk = $('#view-vk img')
   const tracks = [
-    ['ПИСЬМО', 'tewiq', 'lyrics', '315%', '29.8% 23.2%'],
-    ['лиминальность', 'умрувмае, whoisnewell', 'home', '3500%', '61% 32.4%'],
-    ['Lost', 'RONEN', 'home', '3500%', '61% 38.3%']
+    ['Hennessy & Sailor Moon', 'Yung Lean feat. Bladee', lyrics, 510, 182, 520],
+    ['лиминальность', 'умрувмае, whoisnewell', vk, 1692, 89, 134],
+    ['письмо', 'tewiq', vk, 334, 393, 46]
   ]
   let track = 0
   const wave = $('.wave')
   function showTrack(index) {
     track = (index + tracks.length) % tracks.length
-    const [title, artist, screen, size, position] = tracks[track]
+    const [title, artist, image, left, top, side] = tracks[track]
+    const width = Number(image.getAttribute('width'))
+    const height = Number(image.getAttribute('height'))
+    const x = 100 * left / (width - side)
+    const y = 100 * top / (height - side)
     $('.track strong').textContent = title
     $('.track span').textContent = artist
     $('#track-status').textContent = title + ' — ' + artist
-    $('.cover').style.background = 'url("screenshots/' + screen + '.png") ' + position + ' / ' + size + ' auto no-repeat'
+    $('.cover').style.background = `url("${image.src}") ${x}% ${y}% / ${100 * width / side}% auto no-repeat`
     const bars = Array.from({length: 68}, (_, i) => {
       const h = Math.round(2 + Math.random() * 9)
       return 'M' + (i * 4 + 1) + ' ' + (11 - h) + 'v' + (2 * h)
     }).join('')
     const shape = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 272 22" preserveAspectRatio="none"><path stroke="white" stroke-width="2" d="' + bars + '"/></svg>'
     wave.style.setProperty('--shape', 'url("data:image/svg+xml,' + encodeURIComponent(shape) + '")')
-    wave.getAnimations({ subtree: true }).forEach(animation => { animation.currentTime = 0 })
+    // The waveform and the compact outline share a single progress cycle.
+    for (const animation of island.getAnimations({ subtree: true })) {
+      if (animation.animationName === 'progress' || animation.animationName === 'trace') animation.currentTime = 18000
+    }
   }
   showTrack(0)
   $('.play').addEventListener('click', event => {
