@@ -61,7 +61,7 @@ img { display: block; width: 100%; height: auto }
 .section { margin-top: clamp(100px, 11vw, 165px) }
 
 /* Navigation */
-.bar, .actions, .brand, .github, .small-download, nav, .primary, .menu, .circle {
+.bar, .actions, .brand, .github, .telegram, .small-download, nav, .primary, .menu, .circle {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -84,9 +84,12 @@ nav, .actions { gap: 30px; font-size: 16px; font-weight: 500; letter-spacing: 0 
 nav { color: #bfbfc7 }
 .bar nav { position: absolute; left: 50%; transform: translateX(-50%) }
 nav a, .github { padding-block: 11px; transition: opacity .2s }
-.actions { gap: 25px }
-.github { gap: 8px; color: #e8e7ea }
-.github .icon { font-size: 16px }
+.actions { gap: 14px }
+.github, .telegram { color: #e8e7ea }
+.github { gap: 8px }
+.telegram { width: 40px; height: 40px; border-radius: 10px; transition: color .18s }
+.telegram .icon { width: 22px; height: 22px }
+.telegram:focus-visible { color: #68c9ff; outline-offset: 0 }
 .small-download, .circle {
   border: 1px solid rgb(255 255 255 / 18%);
   background: rgb(255 255 255 / 6%);
@@ -164,8 +167,6 @@ h1 span {
   color: #ccc2c0;
 }
 .meta b { margin-inline: 4px; font-weight: 400 }
-.project-news a { display: inline-block; padding: 8px 4px; font-size: 15px }
-@media (hover: hover) { .project-news a:hover { color: white; text-decoration-color: currentColor } }
 .scene {
   position: relative;
   margin-top: 41px;
@@ -663,6 +664,7 @@ footer p { color: var(--muted); font-size: 15px }
 footer .icon:not(.brand .icon) { width: 14px; height: 14px }
 @media (hover: hover) {
   nav a:hover, .github:hover, .tabs button:hover, p a:hover { color: white; text-decoration-color: currentColor }
+  .telegram:hover { color: #68c9ff }
   .small-download:hover, .circle:hover { background: #ffffff20; transform: translateY(-2px) }
   .primary:hover { transform: translateY(-2px) scale(1.02) }
   .primary:hover::after { opacity: 1 }
@@ -670,6 +672,11 @@ footer .icon:not(.brand .icon) { width: 14px; height: 14px }
 }
 button:not(.frame, .island-toggle):active, .primary:active { transform: scale(.97) }
 
+@media (max-width: 1130px) {
+  .github span { display: none }
+  .github { width: 40px }
+  .actions { gap: 10px }
+}
 @media (max-width: 1030px) {
   .bar nav { gap: 18px; left: 46%; font-size: 15px }
   .tabs button { font-size: 15px; padding-inline: 10px; gap: 7px }
@@ -687,9 +694,6 @@ button:not(.frame, .island-toggle):active, .primary:active { transform: scale(.9
   .view::before { inset: -20% -30% 0 }
   .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-radius: 24px; margin: 28px auto 36px }
   .description { width: min(100%, 560px); margin-inline: auto }
-  .github span { display: none }
-  .github { width: 40px }
-  .actions { gap: 10px }
   .hero-window { width: 89vw }
   .island-stage { padding: 36px 4%; gap: 20px }
   .island-copy h3 { font-size: 28px }
@@ -698,7 +702,7 @@ button:not(.frame, .island-toggle):active, .primary:active { transform: scale(.9
   .faq { grid-template-columns: 1fr; gap: 32px }
   footer nav { gap: 16px }
 }
-@media (max-width: 760px) {
+@media (max-width: 860px) {
   .bar { height: 68px }
   .brand { font-size: 21px; gap: 6px }
   .brand .icon { width: 26px; height: 26px }
@@ -723,6 +727,8 @@ button:not(.frame, .island-toggle):active, .primary:active { transform: scale(.9
   }
   .bar:has(.menu[aria-expanded="true"]) nav { display: flex }
   .small-download { height: 40px; padding: 0 14px; gap: 7px; font-size: 14px }
+}
+@media (max-width: 760px) {
   .hero-copy { padding-top: 46px }
   h1 { font-size: clamp(46px, 13.9vw, 68px); line-height: 1.07 }
   h1 span { display: block }
@@ -784,8 +790,12 @@ button:not(.frame, .island-toggle):active, .primary:active { transform: scale(.9
   .final .ribbons { opacity: .25 }
   .final h2 { font-size: 9vw }
 }
+@media (max-width: 400px) {
+  .small-download { width: 40px; padding: 0 }
+  .small-download span { display: none }
+  .small-download .icon { width: 19px; height: 19px }
+}
 @media (max-width: 375px) {
-  .github { display: none }
   h1 { font-size: 13.5vw }
   .island-stage { padding-inline: 16px }
   #lite { font-size: 15px }
