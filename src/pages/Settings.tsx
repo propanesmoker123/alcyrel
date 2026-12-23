@@ -8,6 +8,7 @@ import {
   CircleHelp,
   Copy,
   FolderOpen,
+  Globe,
   ImagePlus,
   Info,
   Keyboard,
@@ -32,7 +33,7 @@ import { useScroller } from '../app/scroller'
 import { useSession } from '../app/session'
 import { useSheet } from '../app/sheetStore'
 import { useReleaseTheme } from '../app/useReleaseTheme'
-import { renameDevice, unlinkAll, unlinkHere, useDevices } from '../connect/devices'
+import { cancelPendingLink, renameDevice, unlinkAll, unlinkHere, useDevices } from '../connect/devices'
 import { onlineDevices } from '../connect/logic'
 import { toast } from '../app/toast'
 import { Button, IconButton, Spinner, Switch } from '../components/controls'
@@ -41,6 +42,8 @@ import { PageHeader } from '../components/PageHeader'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { Slider } from '../components/Slider'
 import { PRESETS, usePlaybackMesh } from '../components/Wallpaper'
+import { scrollWithin } from '../lib/scrollWithin'
+import { useArtworkSrc } from '../lib/artworkProxy'
 import { useStill } from '../lib/useStill'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { useNotifications } from '../lib/notifications'
@@ -63,6 +66,11 @@ import {
 import { isTauri } from '../lib/tauri'
 import { deleteWallpaper, listWallpapers, pickWallpaper, wallpaperKind, wallpaperUrl } from '../lib/wallpaper'
 import { useUpdates } from '../lib/updates'
+import { clearCatalogSnapshotsOnly, readCacheUsageBytes } from '../lib/warmCache'
+import { clearAllLyricsCache } from '../lyrics/cache'
+import { queryClient } from '../app/queryClient'
+import { isDrmAvailable } from '../sc/normalize'
+import { useSpotifyBrowserAccount } from '../spotify/SpotifyBrowserAccount'
 import { usePlayer } from '../player/store'
 import { parseSleepMinutes, useSleepTimer } from '../player/sleepTimer'
 import { formatTime } from '../lib/format'
@@ -78,6 +86,7 @@ import { bridgeWaitingText, useExtensionBridge } from '../onboarding/store'
 import { useYtSession } from '../youtube/session'
 import type { ServiceId } from '../vk/models'
 import { SettingFinder } from './SettingFinder'
+import { NetworkSettings } from './NetworkSettings'
 import { TAB_LABELS, type SettingsTab, type SettingTarget } from './settingsIndex'
 import s from './Settings.module.css'
 
@@ -91,6 +100,7 @@ const TABS: { id: SettingsTab; icon: ReactNode }[] = [
   { id: 'player', icon: <SlidersHorizontal size={15} strokeWidth={2} /> },
   { id: 'hotkeys', icon: <Keyboard size={15} strokeWidth={2} /> },
   { id: 'devices', icon: <MonitorSmartphone size={15} strokeWidth={2} /> },
+  { id: 'network', icon: <Globe size={15} strokeWidth={2} /> },
   { id: 'about', icon: <Info size={15} strokeWidth={2} /> },
 ]
 
@@ -146,7 +156,7 @@ function SleepTimerRow() {
           <Button onClick={cancel}>Отменить</Button>
         </div>
       ) : (
-        <form className={s.timer} title={remote ? 'Доступен на устройстве воспроизведения' : 'За 10 секунд до паузы музыка плавно затихнет'}
+        <form className={s.timer} data-tip={remote ? 'Доступен на устройстве воспроизведения' : 'За 10 секунд до паузы музыка плавно затихнет'}
           onSubmit={(event) => {
             event.preventDefault()
             if (valid && !remote) start(value)
@@ -172,7 +182,7 @@ function SleepTimerRow() {
   )
 }
 
-function AccountRow({ service, connected, avatar, status, statusRole, children }: {
+function AccountRow({ service, connected, avatar: original, status, statusRole, children }: {
   service: ServiceId
   connected?: boolean
   avatar?: string | null
@@ -181,6 +191,7 @@ function AccountRow({ service, connected, avatar, status, statusRole, children }
   children: ReactNode
 }) {
   const name = serviceInfo(service).name
+  const avatar = useArtworkSrc(original)
   const [brokenAvatar, setBrokenAvatar] = useState<string>()
   const showAvatar = avatar && avatar !== brokenAvatar
   return (
@@ -417,7 +428,7 @@ function SavedWallpaper({ src, active, onPick, onDelete }: { src: string; active
           <img className={s.thumb} src={url} alt="" draggable={false} />
         )}
       </WallpaperSwatch>
-      <button type="button" className={s.savedDelete} aria-label="Удалить эти обои" title="Удалить" onClick={onDelete}>
+      <button type="button" className={s.savedDelete} aria-label="Удалить эти обои" data-tip="Удалить" onClick={onDelete}>
         <X size={12} strokeWidth={2.8} />
       </button>
     </div>
@@ -452,11 +463,11 @@ function ColorDots({ value, onChange, auto }: { value: string; onChange(v: strin
       event.stopPropagation()
       choices[next]?.focus()
     }}>
-      <button type="button" className={s.accentDot} aria-pressed={value === auto.value} aria-label={auto.label} title={auto.label} style={{ background: auto.background }} onClick={() => onChange(auto.value)} />
+      <button type="button" className={s.accentDot} aria-pressed={value === auto.value} aria-label={auto.label} data-tip={auto.label} style={{ background: auto.background }} onClick={() => onChange(auto.value)} />
       {ACCENTS.map((c, i) => (
-        <button key={c} type="button" className={s.accentDot} aria-pressed={color === c} aria-label={COLOR_NAMES[i]} title={`${COLOR_NAMES[i]} · ${c}`} style={{ background: c }} onClick={() => onChange(c)} />
+        <button key={c} type="button" className={s.accentDot} aria-pressed={color === c} aria-label={COLOR_NAMES[i]} data-tip={`${COLOR_NAMES[i]} · ${c}`} style={{ background: c }} onClick={() => onChange(c)} />
       ))}
-      <label className={`${s.accentDot} ${s.customDot}`} data-active={custom || undefined} title="Свой цвет" style={custom ? { background: value } : undefined}>
+      <label className={`${s.accentDot} ${s.customDot}`} data-active={custom || undefined} data-tip="Свой цвет" style={custom ? { background: value } : undefined}>
         {!custom && <Plus size={14} strokeWidth={2.4} />}
         <input type="color" className={s.colorInput} aria-label="Свой цвет" value={custom ? value : '#ff375f'} onChange={(e) => onChange(e.target.value)} />
       </label>
@@ -529,6 +540,10 @@ function AboutRow() {
         <Button variant="primary" onClick={() => void install()}>
           <ArrowDownToLine size={15} /> Обновить
         </Button>
+      ) : phase === 'error' && Boolean(version) ? (
+        <Button variant="primary" disabled={!isTauri()} onClick={() => void install()}>
+          Повторить
+        </Button>
       ) : (
         <Button disabled={phase === 'checking' || phase === 'downloading' || !isTauri()} onClick={() => void check(true)}>
           {phase === 'checking' ? <><Spinner size={15} /> Проверка…</>
@@ -554,7 +569,7 @@ export function SettingsPage() {
     const row = Array.from(rows).find(el => el.dataset.setting === pending.title)
     if (row) {
       row.focus({ preventScroll: true })
-      row.scrollIntoView({ block: 'center', behavior: 'instant' })
+      scrollWithin(row, 'center', false)
     }
     setPending(null)
   }, [pending, tab])
@@ -779,12 +794,13 @@ export function SettingsPage() {
                   <div className={s.sliderBox}>
                     <Slider tone="control" label={'Коррекция громкости ' + serviceInfo(id).name} value={1 + st.serviceTrim[id] / 12}
                       step={1 / 12} valueText={(v) => Math.round((v - 1) * 12) + ' дБ'}
+                      onChange={(v) => st.update({ serviceTrim: { ...st.serviceTrim, [id]: Math.round((v - 1) * 12) } })}
                       onCommit={(v) => st.update({ serviceTrim: { ...st.serviceTrim, [id]: Math.round((v - 1) * 12) } })} />
                   </div>
                 </Row>
               ))}
               <Row title="Плавный переход" sub="Между треками в VK и SoundCloud">
-                <span className={s.readout} title="VK и SoundCloud">{st.crossfade > 0 ? `${st.crossfade} с` : 'Выкл'}</span>
+                <span className={s.readout} data-tip="VK и SoundCloud">{st.crossfade > 0 ? `${st.crossfade} с` : 'Выкл'}</span>
                 <div className={s.sliderBox}>
                   <Slider
                     tone="control"
@@ -832,7 +848,7 @@ export function SettingsPage() {
                 </select>
               </Row>
               <Row title="Монитор">
-                <select aria-label="Монитор для острова" className={s.select} value={st.island.monitor ?? ''} onChange={(e) => st.updateIsland({ monitor: e.target.value || null })}>
+                <select aria-label="Монитор для острова" className={s.select} value={st.island.monitor ?? ''} onChange={(e) => st.updateIsland({ monitor: e.target.value || null, position: null })}>
                   <option value="">Основной</option>
                   {st.island.monitor && !monitors.includes(st.island.monitor) && (
                     <option value={st.island.monitor} disabled>Сохранённый монитор недоступен</option>
@@ -920,14 +936,21 @@ export function SettingsPage() {
           </Group>
         )}
 
-        {tab === 'devices' && (
+        {tab === 'devices' && (() => {
+          const isPaired = Boolean(devices.code && devices.paired)
+          const isPendingLink = Boolean(devices.code && !devices.paired)
+          return (
           <Group title="Связанные устройства">
             <div className={s.deviceBanner}>
               <span className={s.deviceIcon} aria-hidden="true"><Monitor size={25} /></span>
               <div>
                 <strong>{devices.name}</strong>
-                <div className={s.deviceStatus} data-online={devices.code && online.length > 0 || undefined}>
-                  {devices.code ? online.length ? `В сети: ${online.length}` : 'Других устройств нет в сети' : 'Этот компьютер пока не связан'}
+                <div className={s.deviceStatus} data-online={isPaired && online.length > 0 || undefined}>
+                  {isPaired
+                    ? online.length ? `В сети: ${online.length}` : 'Других устройств нет в сети'
+                    : isPendingLink
+                      ? 'Ожидает подключения другого устройства'
+                      : 'Этот компьютер пока не связан'}
                 </div>
               </div>
             </div>
@@ -947,14 +970,27 @@ export function SettingsPage() {
                   if (next !== devices.name) renameDevice(next)
                 }} />
             </Row>
-            <Row title="Синхронизация" sub={devices.code && online.length
+            <Row title="Синхронизация" sub={isPaired && online.length
               ? online.map(d => d.presence.name).join(', ')
-              : devices.code ? 'Связь настроена. Откройте Alcyrel на другом устройстве.' : 'Свяжите устройства по коду или QR-коду, чтобы управлять воспроизведением.'}>
-              <Button variant={devices.code ? 'gray' : 'primary'} onClick={() => useSheet.getState().open({ kind: 'link-device' })}>
-                <Link2 size={16} />{devices.code ? 'Связать ещё' : 'Связать устройство'}
-              </Button>
+              : isPaired
+                ? 'Связь настроена. Откройте Alcyrel на другом устройстве.'
+                : isPendingLink
+                  ? 'Код создан, но второе устройство ещё не подключилось. Откройте код на другом устройстве или отмените ожидание.'
+                  : 'Свяжите устройства по коду или QR-коду, чтобы управлять воспроизведением.'}>
+              {isPendingLink ? (
+                <div className={s.rowButtons}>
+                  <Button onClick={cancelPendingLink}>Отменить</Button>
+                  <Button variant="primary" onClick={() => useSheet.getState().open({ kind: 'link-device' })}>
+                    <Link2 size={16} />Показать код
+                  </Button>
+                </div>
+              ) : (
+                <Button variant={isPaired ? 'gray' : 'primary'} onClick={() => useSheet.getState().open({ kind: 'link-device' })}>
+                  <Link2 size={16} />{isPaired ? 'Связать ещё' : 'Связать устройство'}
+                </Button>
+              )}
             </Row>
-            {devices.code && (
+            {isPaired && (
               <Row title="Отвязать" sub="Сначала вы увидите, что изменится">
                 <div className={s.rowButtons}>
                   <Button
@@ -976,6 +1012,13 @@ export function SettingsPage() {
               </Row>
             )}
           </Group>
+          )
+        })()}
+
+        {tab === 'network' && (
+          <Group>
+            <NetworkSettings />
+          </Group>
         )}
 
         {tab === 'about' && (
@@ -983,6 +1026,7 @@ export function SettingsPage() {
             <Group title="Версия">
               <AboutRow />
             </Group>
+            <CacheAndDiagnosticsGroups />
             <Group title="Поддержка и диагностика">
               <Row title="Уведомления" sub="Ответы разработчика и новости Alcyrel">
                 <Button aria-haspopup="dialog" onClick={() => useNotifications.getState().openSheet()}>
@@ -1016,5 +1060,122 @@ export function SettingsPage() {
         )}
       </div>
     </div>
+  )
+}
+
+function formatBytesRu(bytes: number): string {
+  if (bytes < 1024) return `${bytes} Б`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} МБ`
+}
+
+function CacheAndDiagnosticsGroups() {
+  const [cacheUsage, setCacheUsage] = useState(() => readCacheUsageBytes())
+  const spSession = useSpotifySession()
+  const spBrowser = useSpotifyBrowserAccount((x) => x.status)
+  const ytSession = useYtSession()
+  const bridge = useExtensionBridge()
+  const updates = useUpdates()
+  const drmOk = isDrmAvailable()
+
+  useEffect(() => {
+    setCacheUsage(readCacheUsageBytes())
+    void useExtensionBridge.getState().refreshStatus()
+  }, [])
+
+  const refreshStats = () => {
+    setCacheUsage(readCacheUsageBytes())
+    void bridge.refreshStatus()
+  }
+
+  const clearCatalog = () => {
+    clearCatalogSnapshotsOnly()
+    const notLyrics = { predicate: (q: { queryKey: readonly unknown[] }) => q.queryKey[0] !== 'lyrics' }
+    queryClient.removeQueries({ ...notLyrics, type: 'inactive' })
+    void queryClient.invalidateQueries({ ...notLyrics, refetchType: 'active' })
+    setCacheUsage(readCacheUsageBytes())
+    toast('Кэш каталога очищен', 'info')
+  }
+
+  const clearLyrics = () => {
+    clearAllLyricsCache()
+    queryClient.removeQueries({ predicate: (q) => q.queryKey[0] === 'lyrics' })
+    setCacheUsage(readCacheUsageBytes())
+    toast('Кэш текстов очищен', 'info')
+  }
+
+  const drmDiag =
+    spSession.drm === true
+      ? 'Widevine DRM активен (защищённые потоки доступны)'
+      : spSession.drm === false
+        ? 'Widevine DRM недоступен в WebView2 (проверьте компоненты Edge/Widevine)'
+        : drmOk
+          ? 'Поддерживается (PlayReady / Widevine доступен)'
+          : 'Недоступно на этой системе'
+
+  const spotifyDiag = spSession.regionBlocked
+    ? 'Ограничен в регионе (требуется VPN)'
+    : spSession.phase === 'signed-in'
+      ? `Подключён (${spSession.user?.name || spBrowser?.user?.name || 'аккаунт активен'})`
+      : spBrowser?.user
+        ? `WebView активен (${spBrowser.user.name})`
+        : 'Не подключён'
+
+  const extVerSuffix = bridge.extensionVersion ? ` · v${bridge.extensionVersion}` : ''
+  const bridgeDiag = !isTauri()
+    ? 'Недоступен вне desktop-приложения'
+    : bridge.extensionOnline
+      ? `Расширение в сети (Native Messaging активен${extVerSuffix})`
+      : bridge.extensionOutdated
+        ? `Установлена устаревшая версия расширения (< 1.2${extVerSuffix})`
+        : bridge.extensionDisabled
+          ? `Расширение установлено, но отключено в браузере${extVerSuffix}`
+          : bridge.extensionInstalled
+            ? bridge.hostRegistered
+              ? `Установлено${extVerSuffix} (ожидание браузера)`
+              : `Установлено${extVerSuffix} (Native Host не зарегистрирован)`
+            : 'Расширение не обнаружено'
+
+  const ytDiag =
+    ytSession.phase === 'signed-in'
+      ? `Подключён (${ytSession.user?.name || 'аккаунт'}${bridge.extensionOnline ? ', автосинк активен' : ''})`
+      : ytSession.phase === 'checking'
+        ? 'Проверка сессии…'
+        : 'Гостевой режим (без входа)'
+
+  const updateDiag = updates.lastErrorDetail || updates.error || 'Ошибок нет'
+
+  return (
+    <>
+      <Group title="Кэш и хранилище">
+        <Row
+          title="Кэш каталога"
+          sub={`Снапшоты VK, SoundCloud, Spotify и YouTube: ${formatBytesRu(cacheUsage.catalogBytes)}`}
+        >
+          <Button onClick={clearCatalog}>Очистить</Button>
+        </Row>
+        <Row
+          title="Кэш текстов песен"
+          sub={`Сохранённые тексты и караоке: ${formatBytesRu(cacheUsage.lyricsBytes)}`}
+        >
+          <Button onClick={clearLyrics}>Очистить</Button>
+        </Row>
+      </Group>
+
+      <Group
+        title="Самодиагностика"
+        actions={
+          <button type="button" onClick={refreshStats}>
+            Обновить
+          </button>
+        }
+      >
+        <Row title="Widevine / PlayReady DRM" sub={drmDiag} />
+        <Row title="Spotify WebView" sub={spotifyDiag} />
+        <Row title="Alcyrel Мост (Native Messaging)" sub={bridgeDiag} />
+        <Row title="YouTube и автосинк кук" sub={ytDiag} />
+        <Row title="Последняя ошибка обновлений" sub={updateDiag} />
+      </Group>
+    </>
   )
 }

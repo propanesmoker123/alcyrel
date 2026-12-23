@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { beforeEach, describe, expect, test } from 'vitest'
-import { useUi } from './ui'
+import { loadInitialVideoTheater, useUi } from './ui'
 
 describe('useUi nowPlaying tab memory', () => {
   beforeEach(() => {
@@ -49,7 +49,14 @@ describe('useUi nowPlaying tab memory', () => {
     expect(useUi.getState().sideOpen).toBe(true)
   })
 
-  test('toggles and persists YouTube videoTheater mode', () => {
+  test('closing NowPlaying via closeNowPlaying or toggleNowPlaying exits fullscreen', () => {
+    useUi.setState({ nowPlaying: true, tab: 'lyrics', sideOpen: true, fullscreen: true })
+    useUi.getState().toggleNowPlaying('lyrics')
+    expect(useUi.getState().nowPlaying).toBe(false)
+    expect(useUi.getState().fullscreen).toBe(false)
+  })
+
+  test('defaults YouTube videoTheater to true and persists user toggle across restarts', () => {
     const store = new Map<string, string>()
     const prevStorage = globalThis.localStorage
     Object.defineProperty(globalThis, 'localStorage', {
@@ -65,15 +72,18 @@ describe('useUi nowPlaying tab memory', () => {
       },
     })
     try {
-      useUi.setState({ videoTheater: false })
+      expect(loadInitialVideoTheater()).toBe(true)
+      useUi.setState({ videoTheater: true })
 
       useUi.getState().toggleVideoTheater()
-      expect(useUi.getState().videoTheater).toBe(true)
-      expect(store.get('nocturne:yt-theater')).toBe('1')
-
-      useUi.getState().setVideoTheater(false)
       expect(useUi.getState().videoTheater).toBe(false)
       expect(store.get('nocturne:yt-theater')).toBe('0')
+      expect(loadInitialVideoTheater()).toBe(false)
+
+      useUi.getState().setVideoTheater(true)
+      expect(useUi.getState().videoTheater).toBe(true)
+      expect(store.get('nocturne:yt-theater')).toBe('1')
+      expect(loadInitialVideoTheater()).toBe(true)
     } finally {
       Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: prevStorage })
     }

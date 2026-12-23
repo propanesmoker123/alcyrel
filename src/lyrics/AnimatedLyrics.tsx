@@ -19,6 +19,7 @@ import { activeKaraokeStyle, hasWordSparks, karaokeCues, needsWordPaint, paintWo
 import { useKaraokeLook } from './karaokeLook'
 import { useLyricsStill } from './useLyricsStill'
 import { leadWordAt } from './meaning'
+import { audioClock, lyricClock, resolveLyricSampleMs, shiftKeyFor, useLyricShiftStore, useTrackLyricShift } from './offset'
 import { sampleBeatAt, sampleVocalEnvelopeAt, stepBeatEnvelope } from './beats'
 import { analysisFor, type TrackMood } from './effects'
 import { ParticlesCanvas, type WordBurst } from './ParticlesCanvas'
@@ -63,6 +64,19 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
   const lyricCfg = useSettings((st) => st.lyrics)
   const still = useLyricsStill()
   const look = useKaraokeLook(st => st.style)
+  const shiftMs = useTrackLyricShift(shiftKeyFor(track))
+  const shiftMsRef = useRef(shiftMs)
+  shiftMsRef.current = shiftMs
+  const seenShiftMsRef = useRef(shiftMs)
+
+  useEffect(() => {
+    useLyricShiftStore.getState().setSyncedTrackKey(lyrics.synced ? track.key : null)
+    return () => {
+      if (useLyricShiftStore.getState().syncedTrackKey === track.key) {
+        useLyricShiftStore.getState().setSyncedTrackKey(null)
+      }
+    }
+  }, [track.key, lyrics.synced])
   const karaoke = activeKaraokeStyle(lyricCfg, lyrics.synced, still, look)
   const semanticOn = !!karaoke && lyricCfg.semantic
   const [reading, setReading] = useState(false)
@@ -194,6 +208,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
     prevScrolledIdxRef.current = -1
     lastSeekWallRef.current = 0
     lastSampleMsRef.current = -1
+    seenShiftMsRef.current = shiftMsRef.current
     seekLockRef.current = null
     burstsRef.current.length = 0
     beatSmoothRef.current = { kick: 0, energy: 0, vocal: 0, lastWall: performance.now() }
@@ -218,7 +233,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
         queueMicrotask(() => {
           if (disposed || clockRef.current.wallMs !== now || usePlayer.getState().current?.key !== track.key) return
           const position = playingNow ? livePlaybackPositionMs(track.key) : baseMs
-          syncNowRef.current?.(position + leadMs, performance.now())
+          syncNowRef.current?.(lyricClock(position + leadMs, shiftMsRef.current), performance.now())
         })
       }
     }
@@ -272,7 +287,14 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
       const beatMs = playbackMs
       const serial = engine.seekSerial
       let nowMs = Math.max(0, playbackMs)
-      if (serial !== seenSeekSerialRef.current) {
+      const shiftChanged = shiftMsRef.current !== seenShiftMsRef.current
+      if (shiftChanged) {
+        seenShiftMsRef.current = shiftMsRef.current
+        seekLockRef.current = null
+        const resolved = resolveLyricSampleMs(nowMs, lastSampleMsRef.current, true)
+        nowMs = resolved.nowMs
+        lastSampleMsRef.current = resolved.nextPrevMs
+      } else if (serial !== seenSeekSerialRef.current) {
         seenSeekSerialRef.current = serial
         burstsRef.current.length = 0
         wakeSparks.current?.()
@@ -292,13 +314,9 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
         }
         lastSampleMsRef.current = nowMs
       } else {
-        const prevMs = lastSampleMsRef.current
-        const wrappedTrack = prevMs > 10_000 && nowMs < 2_000
-        if (!wrappedTrack && prevMs >= 0 && nowMs < prevMs && prevMs - nowMs <= 950) {
-          nowMs = prevMs
-        } else {
-          lastSampleMsRef.current = nowMs
-        }
+        const resolved = resolveLyricSampleMs(nowMs, lastSampleMsRef.current, false)
+        nowMs = resolved.nowMs
+        lastSampleMsRef.current = resolved.nextPrevMs
       }
 
       const lock = seekLockRef.current
@@ -503,14 +521,15 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
 
     const readPlaybackMs = (wallNow: number) => {
       const leadMs = isPlaying ? (engine.isRemoteClock ? SPOTIFY_LEAD_MS : AUDIO_LEAD_MS) : 0
+      const shift = shiftMsRef.current
       if (isEngineAttachedTo(track.key)) {
         const engineMs = engine.getPlaybackPositionMs()
         if (engineMs > 0 || engine.playing) {
-          return Math.max(0, engineMs + leadMs)
+          return Math.max(0, lyricClock(engineMs + leadMs, shift))
         }
       }
       const elapsed = isPlaying ? Math.min(1150, Math.max(0, wallNow - clockRef.current.wallMs)) : 0
-      return Math.max(0, clockRef.current.baseMs + elapsed + leadMs)
+      return Math.max(0, lyricClock(clockRef.current.baseMs + elapsed + leadMs, shift))
     }
 
     const initialWall = performance.now()
@@ -553,7 +572,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
       clearBeatTarget()
       cancelAnimationFrame(raf)
     }
-  }, [track.key, isPlaying, activeVisible, duration, lyrics, effectsOn, wordSyncOn, frameSync, karaoke, semanticOn, lineWords, gapByAfterLine])
+  }, [track.key, isPlaying, activeVisible, duration, lyrics, effectsOn, wordSyncOn, frameSync, karaoke, semanticOn, lineWords, gapByAfterLine, shiftMs])
 
   const syncSpotlight = useCallback(() => {
     const spotEl = spotlightRef.current
@@ -662,7 +681,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
     const nextBegin = lyrics.lines[index + 1]?.begin
     const now = performance.now()
     setReading(false)
-    seek(lineSeekSeconds(begin, nextBegin))
+    seek(lineSeekSeconds(audioClock(begin, shiftMsRef.current), nextBegin !== undefined ? audioClock(nextBegin, shiftMsRef.current) : undefined))
     seekLockRef.current = {
       idx: index, lineBeginMs: begin, nextBeginMs: nextBegin, targetMs: begin,
       startedAt: now, untilWall: now + 1450, serial: engine.seekSerial,
@@ -740,7 +759,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
         type="button"
         className={s.interlude}
         data-active={shown ? 'true' : undefined}
-        title="Перейти к вступлению вокала"
+        data-tip="Перейти к вступлению вокала"
         aria-label="Инструментальный проигрыш — перейти к следующей строке"
         onClick={() => seekToLine(afterLine + 1)}
       >

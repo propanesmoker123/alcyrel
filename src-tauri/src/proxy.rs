@@ -1,6 +1,6 @@
 //! Byte proxy for hls.js (playlists, segments, AES keys) and artwork. Requests go out
-//! with browser-like headers of the service the host belongs to; only VK's and SoundCloud's
-//! media hosts are reachable.
+//! with browser-like headers of the service the host belongs to. Only known media hosts
+//! of the four supported services are reachable.
 
 use tauri::State;
 
@@ -30,14 +30,14 @@ const SC_SUFFIXES: &[&str] = &["sndcdn.com", "soundcloud.cloud"];
 /// Spotify's artwork and preview audio hosts.
 const SPOTIFY_SUFFIXES: &[&str] = &["scdn.co", "spotifycdn.com"];
 
-/// YouTube's thumbnail and channel avatar hosts (used for Cinema Ambilight palette extraction).
-const YT_SUFFIXES: &[&str] = &["ytimg.com", "ggpht.com", "googleusercontent.com"];
+/// YouTube's thumbnail, avatar, and live HLS (`manifest.googlevideo.com` / media segments) hosts.
+const YT_SUFFIXES: &[&str] = &["ytimg.com", "ggpht.com", "googleusercontent.com", "googlevideo.com"];
 
 const MAX_PROXY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_REDIRECT_HOPS: usize = 5;
 
 /// Whose media a host carries: it decides the headers.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Origin {
     Vk,
     Sc,
@@ -46,19 +46,34 @@ pub enum Origin {
 }
 
 pub fn origin_for(url: &str) -> Option<Origin> {
-    let authority_has_at = url
-        .trim()
-        .split_once("://")
-        .is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
-    if authority_has_at {
+    // URL parsing discards empty credentials and explicit default ports such as :443.
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if !scheme.eq_ignore_ascii_case("https")
+        || authority.is_empty()
+        || authority.contains(['@', ':', '\\'])
+        || url.chars().any(char::is_control)
+    {
         return None;
     }
     let u = url::Url::parse(url).ok()?;
     if u.scheme() != "https" || u.port().is_some() || !u.username().is_empty() || u.password().is_some() {
         return None;
     }
-    let host = u.host_str()?.to_ascii_lowercase();
-    let under = |suffixes: &[&str]| suffixes.iter().any(|s| host == *s || host.ends_with(&format!(".{s}")));
+    let host = u.host_str()?;
+    if !crate::net_proxy::valid_domain(host) {
+        return None;
+    }
+    origin_for_host(host)
+}
+
+/// A canonical lower-case hostname, without credentials or a port.
+pub(crate) fn origin_for_host(host: &str) -> Option<Origin> {
+    let under = |suffixes: &[&str]| {
+        suffixes.iter().any(|&suffix| {
+            host == suffix || host.strip_suffix(suffix).is_some_and(|p| p.ends_with('.'))
+        })
+    };
     if under(ALLOWED_SUFFIXES) {
         Some(Origin::Vk)
     } else if under(SC_SUFFIXES) {
@@ -228,6 +243,9 @@ mod tests {
     #[test]
     fn rejects_explicit_ports_and_userinfo() {
         assert_eq!(origin_for("https://vk.ru:8443/images/x.png"), None);
+        assert_eq!(origin_for("https://vk.ru:443/images/x.png"), None);
+        assert_eq!(origin_for("https:////vk.ru/images/x.png"), None);
+        assert_eq!(origin_for("https://image..scdn.co/art"), None);
         assert_eq!(origin_for("https://i.scdn.co:444/image/abc"), None);
         assert_eq!(origin_for("https://user@vk.ru/images/x.png"), None);
         assert_eq!(origin_for("https://user:pass@cf-hls-media.sndcdn.com/x"), None);
@@ -246,7 +264,22 @@ mod tests {
         assert!(!allows_redirect_hop(Origin::Sc, "https://cs9-4v4.vkuseraudio.net/track.mp3"));
 
         assert!(allows_redirect_hop(Origin::YouTube, "https://yt3.ggpht.com/a.jpg"));
+        assert!(allows_redirect_hop(Origin::YouTube, "https://rr1---sn-a5mekn6s.googlevideo.com/videoplayback"));
         assert!(!allows_redirect_hop(Origin::YouTube, "https://i.scdn.co/image/abc"));
+    }
+
+    #[test]
+    fn allows_youtube_hls_googlevideo_hosts_over_https_only() {
+        assert_eq!(
+            origin_for("https://manifest.googlevideo.com/api/manifest/hls_playlist/expire/1/index.m3u8"),
+            Some(Origin::YouTube)
+        );
+        assert_eq!(
+            origin_for("https://rr3---sn-4g5e6nze.googlevideo.com/videoplayback?id=1"),
+            Some(Origin::YouTube)
+        );
+        assert_eq!(origin_for("http://manifest.googlevideo.com/index.m3u8"), None);
+        assert_eq!(origin_for("https://googlevideo.com.evil.com/index.m3u8"), None);
     }
 
     #[test]

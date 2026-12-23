@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { filterTracks, formatCount, fullTrackName, formatLongDuration, formatPlays, formatPlaysShort, formatTime, normalizeSearch, pluralRu } from './format'
+import { filterTracks, formatCount, fullTrackName, formatLongDuration, formatPlays, formatPlaysShort, formatTime, normalizeSearch, pluralRu, remainingTime } from './format'
 
 describe('formatTime', () => {
   test('formats minutes and seconds', () => {
@@ -16,6 +16,14 @@ describe('formatTime', () => {
     expect(formatTime(Number.NaN)).toBe('0:00')
     expect(formatTime(-4)).toBe('0:00')
     expect(formatTime(Number.POSITIVE_INFINITY)).toBe('0:00')
+  })
+
+  test('remainingTime matches floor(duration) - floor(position) consistently for both players', () => {
+    expect(remainingTime(100, 1.5)).toBe(99)
+    expect(formatTime(1.5)).toBe('0:01')
+    expect(formatTime(remainingTime(100, 1.5))).toBe('1:39')
+    expect(remainingTime(100, 105)).toBe(0)
+    expect(remainingTime(NaN, 10)).toBe(0)
   })
 })
 

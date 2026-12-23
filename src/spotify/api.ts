@@ -284,7 +284,7 @@ export function normalizeSpotifyPlaylist(raw: unknown, forceType?: 'playlist' | 
     cover,
     covers: [],
     isOwn: false,
-    isFollowed: false,
+    isFollowed: r.saved === true || r.following === true,
     canEdit: false,
     type,
     ...(albumType ? { albumType } : {}),
@@ -376,6 +376,7 @@ export async function getMyPlaylists(): Promise<Playlist[]> {
   const playlists = (data?.items ?? [])
     .map((p) => normalizeSpotifyPlaylist(p))
     .filter((p): p is Playlist => p !== null && p.type === 'playlist')
+    .map((p) => ({ ...p, isFollowed: true }))
   if (playlists.length > 0) {
     writeSpotifyQuerySnapshot(spKeys.myPlaylists(), playlists)
   }
@@ -616,7 +617,8 @@ export function organizeHomeSections(raw: SpotifyHomeSection[]): SpotifyHomeSect
   return rich
 }
 
-export async function getHome(): Promise<SpotifyHomeData> {
+export async function getHome(fresh = false): Promise<SpotifyHomeData> {
+  const isFresh = fresh === true
   const [homeRes, rec, pls] = await Promise.allSettled([
     callSpotify<{
       greeting?: string
@@ -627,7 +629,7 @@ export async function getHome(): Promise<SpotifyHomeData> {
         subtitle?: string
         items?: Array<{ typename?: string; data?: unknown }>
       }>
-    }>({ kind: 'api', method: 'GET', path: '/home' }),
+    }>({ kind: 'api', method: 'GET', path: isFresh ? '/home?fresh=1' : '/home' }),
     callSpotify<{ items?: { track?: unknown }[] }>({ kind: 'api', method: 'GET', path: '/me/player/recently-played?limit=24' }),
     getMyPlaylists(),
   ])
@@ -734,7 +736,7 @@ export async function getPlaylistOrAlbum(spotifyId: string, kind: 'playlist' | '
     count: 0,
     covers: [],
     isOwn: false,
-    isFollowed: false,
+    isFollowed: raw?.saved === true || raw?.following === true,
     canEdit: false,
     type: kind,
   }
@@ -919,9 +921,37 @@ export async function getMyAlbums(offset = 0, limit = 50): Promise<{ items: Play
     method: 'GET',
     path: `/me/albums?limit=${limit}&offset=${offset}`,
   })
-  const items = (data?.items ?? []).map((a) => normalizeSpotifyPlaylist(a, 'album')).filter((p): p is Playlist => p !== null)
+  const items = (data?.items ?? [])
+    .map((a) => normalizeSpotifyPlaylist(a, 'album'))
+    .filter((p): p is Playlist => p !== null)
+    .map((p) => ({ ...p, isFollowed: true }))
   const out = { items, total: Number(data?.total) || items.length }
-  if (offset === 0 && items.length > 0) writeSpotifyQuerySnapshot(spKeys.albums(), out)
+  if (offset === 0 && items.length > 0 && items.length >= out.total) writeSpotifyQuerySnapshot(spKeys.albums(), out)
+  return out
+}
+
+export async function getAllMyAlbums(maxPages = 40): Promise<{ items: Playlist[]; total: number }> {
+  const items: Playlist[] = []
+  const seen = new Set<string>()
+  let total = 0
+  let offset = 0
+  const limit = 50
+  for (let page = 0; page < maxPages; page++) {
+    const res = await getMyAlbums(offset, limit)
+    if (res.total > total) total = res.total
+    for (const pl of res.items) {
+      const key = pl.spotifyId ?? String(pl.id)
+      if (!seen.has(key)) {
+        seen.add(key)
+        items.push(pl)
+      }
+    }
+    if (res.items.length < limit) break
+    offset += res.items.length
+    if (total > 0 && offset >= total) break
+  }
+  const out = { items, total: Math.max(total, items.length) }
+  if (items.length > 0) writeSpotifyQuerySnapshot(spKeys.albums(), out)
   return out
 }
 

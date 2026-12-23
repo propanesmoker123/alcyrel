@@ -88,8 +88,8 @@ export function makeRelayTransport(opts: RelayOptions = {}): OpenTransport {
       },
     })
 
-    const publish = async (extra: Partial<Envelope>) => {
-      if (closed && extra.ctl !== 'leave') return
+    const publish = async (extra: Partial<Envelope>, allowDuringDrain = false) => {
+      if (closed && !allowDuringDrain && extra.ctl !== 'leave') return
       lastSent = Date.now()
       await bus.publish({ v: 1, from: me, role, at: serverNow(), ...extra })
     }
@@ -172,8 +172,18 @@ export function makeRelayTransport(opts: RelayOptions = {}): OpenTransport {
       )
     }
 
+    let sendQueue: Promise<void> = Promise.resolve()
+    const enqueuePublish = (frame: Record<string, unknown>, allowDuringDrain = false): Promise<void> => {
+      const task = sendQueue.catch(() => {}).then(() => publish(frame, allowDuringDrain))
+      sendQueue = task
+      return task
+    }
+
     return {
-      send: (msg: Message, to?: string) => void publish({ msg, ...(to ? { to } : role === 'listener' && host ? { to: host } : {}) }),
+      send: (msg: Message, to?: string) => {
+        if (closed) return
+        void enqueuePublish({ msg, ...(to ? { to } : role === 'listener' && host ? { to: host } : {}) }, true)
+      },
       relaysUp: async () => bus.up(),
       kick: (peer: string) => {
         banned.add(peer)
@@ -181,9 +191,11 @@ export function makeRelayTransport(opts: RelayOptions = {}): OpenTransport {
       },
       leave: () => {
         if (closed) return
-        void publish({ ctl: 'leave' }).finally(() => bus.close())
         closed = true
         for (const t of timers) clearInterval(t)
+        // Chain after any pending `bye` message so listeners receive `bye` before `ctl: 'leave'`
+        // and the WebSockets stay open until both frames have been written.
+        void enqueuePublish({ ctl: 'leave' }, true).finally(() => bus.close())
       },
     }
   }

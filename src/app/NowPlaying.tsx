@@ -37,11 +37,13 @@ import { LyricsStudio } from '../lyrics/LyricsStudio'
 import { useLyricsStill } from '../lyrics/useLyricsStill'
 import { createSceneBudget } from '../lyrics/sceneBudget'
 import { engine } from '../player/engine'
+import { computeYtEqDockLayout, isYtWebviewEqDocked, useEqualizer } from '../player/equalizer'
 import { isEngineAttachedTo, usePlayer } from '../player/store'
 import { useWaveform } from '../player/waveformStore'
 import { useControlledBy } from '../together/TogetherControls'
 import { serviceOf, type Track } from '../vk/models'
 import { extractVideoId } from '../youtube/api'
+import { useYtLocal } from '../youtube/localStore'
 import { useYtStreamMeta } from '../youtube/streamCache'
 import { YouTubeVideoStage } from '../youtube/YouTubeVideoStage'
 import { CoverViewer } from './CoverViewer'
@@ -61,13 +63,12 @@ import { findLyrics } from './lyrics'
 function BigScrubber({ compact = false, hidden, covered }: { compact?: boolean; hidden: boolean; covered: boolean }) {
   const visible = useWindowVisibility(w => w.visible)
   const playing = usePlayer(p => p.isPlaying)
-  // The timeline stays mounted behind a gallery or compact drawer so its
-  // A–B timer keeps working. Only a pause or the return to view needs a
-  // position update there. A closed or hidden window needs neither.
+  // The timeline stays mounted behind a gallery, compact drawer, or minimized
+  // window so its A–B timer keeps working without faking position = 0.
   const watch = !hidden && visible && (!covered || !playing)
-  const position = usePlayer(p => watch ? p.position : 0)
+  const position = usePlayer(p => watch ? p.position : null) ?? usePlayer.getState().position
   const duration = usePlayer((p) => p.duration || p.current?.duration || 0)
-  const buffered = usePlayer(p => watch ? p.buffered : 0)
+  const buffered = usePlayer(p => watch ? p.buffered : null) ?? usePlayer.getState().buffered
   const seek = usePlayer((p) => p.seek)
   const current = usePlayer((p) => p.current)
   const trackKey = current?.key
@@ -79,7 +80,7 @@ function BigScrubber({ compact = false, hidden, covered }: { compact?: boolean; 
   const open = useUi(u => u.nowPlaying)
   const sameTrack = () => {
     const live = usePlayer.getState()
-    if (controlledBy || !useUi.getState().nowPlaying || !useWindowVisibility.getState().visible) return null
+    if (controlledBy || !useUi.getState().nowPlaying) return null
     if (!trackKey || live.current?.key !== trackKey || live.queue?.order[live.queue.pos] !== occurrence) return null
     return live
   }
@@ -106,7 +107,7 @@ function BigScrubber({ compact = false, hidden, covered }: { compact?: boolean; 
       {!compact && <WaveComments size={26} />}
       <PlayerTimeline trackKey={trackKey} occurrence={occurrence} compact={compact}
         position={position} duration={duration} buffered={buffered} chapters={chapters}
-        disabled={!!controlledBy || !open || !visible} covered={covered} onSeek={commit}
+        disabled={!!controlledBy || !open} covered={covered} onSeek={commit}
         passage={canRepeat ? { playing, read } : undefined}
       />
     </div>
@@ -119,12 +120,12 @@ function PlayerVolume() {
   const muted = usePlayer(p => p.muted)
   const { toggleMute, setVolume } = usePlayer.getState()
   const heard = muted ? 0 : volume
-  const label = !volume ? 'Включить звук на 10%' : muted ? 'Включить звук' : 'Выключить звук'
+  const label = muted || !volume ? 'Включить звук' : 'Выключить звук'
   const percent = Math.round(heard * 100) + '%'
   return (
     <div className={s.volumeControl}>
       <IconButton size={32} plain active={muted} label={label} title={label}
-        onClick={() => volume ? toggleMute() : setVolume(.1)}>
+        onClick={toggleMute}>
         <IconSpeaker size={20} level={!heard ? 0 : heard < .34 ? 1 : heard < .67 ? 2 : 3} />
       </IconButton>
       <Slider className={s.fader} size="sm" label="Громкость" value={heard} wheelStep={.05}
@@ -322,6 +323,43 @@ export function NowPlaying() {
   const returnFromCover = useRef(false)
   const isYouTube = current ? serviceOf(current) === 'youtube' : false
   const isVideoTheater = isYouTube && videoTheater && !fullscreen
+  const eqOpen = useEqualizer((e) => e.popoverOpen)
+  const ytAudioOnly = useYtLocal((y) => y.audioOnly)
+  const ytVideoId = isYouTube && current ? extractVideoId(current) : null
+  const ytMeta = useYtStreamMeta((st) => (ytVideoId ? st.byVideoId[ytVideoId] : undefined))
+  const directYtWebview = Boolean(
+    current?.url?.startsWith('yt-webview:') || ytMeta?.audioUrl?.startsWith('yt-webview:'),
+  )
+  const wasYtWebviewRef = useRef(directYtWebview)
+  if (directYtWebview) {
+    wasYtWebviewRef.current = true
+  } else if (!isLoading || ytMeta?.videoUrl || (current?.url && !current.url.startsWith('yt-webview:'))) {
+    wasYtWebviewRef.current = false
+  }
+  const ytEqDocked = isYtWebviewEqDocked({
+    eqOpen,
+    nowPlaying: open,
+    audioOnly: ytAudioOnly,
+    currentService: current ? serviceOf(current) : null,
+    currentUrl: current?.url,
+    metaAudioUrl: ytMeta?.audioUrl,
+    wasWebviewFallback: wasYtWebviewRef.current,
+    isLoading,
+  })
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1240))
+  useEffect(() => {
+    if (!ytEqDocked || typeof window === 'undefined') return
+    const onResize = () => setViewportWidth(window.innerWidth)
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [ytEqDocked])
+  const ytEqDockStyle = useMemo((): CSSProperties | undefined => {
+    if (!ytEqDocked) return undefined
+    const vw = typeof window !== 'undefined' ? window.innerWidth : viewportWidth
+    const dock = computeYtEqDockLayout(vw)
+    return { ['--yt-eq-reserve' as string]: `${dock.reserveRight}px` }
+  }, [ytEqDocked, viewportWidth])
   const art = isYouTube ? undefined : current?.cover
   const fullCover = art?.l || art?.m || art?.s
   const coverStyle = useCoverColors(art?.m || fullCover)
@@ -355,7 +393,7 @@ export function NowPlaying() {
     return () => media.removeEventListener('change', update)
   }, [drawerQuery])
   // Keep the list in place as the sheet slides out. Focus and input still return immediately.
-  const panelVisible = !sheetHidden && (sideOpen || !drawer) && !(isYouTube && fullscreen)
+  const panelVisible = !sheetHidden && (sideOpen || !drawer) && !(isYouTube && fullscreen) && !ytEqDocked
   const miniPanel = !drawer && isVideoTheater
   const stageCovered = viewing || (drawer && panelVisible)
   const compactAudio = drawer && panelVisible && !isYouTube
@@ -426,6 +464,10 @@ export function NowPlaying() {
     }
   }
 
+  useEffect(() => {
+    if (open && !current) useUi.getState().closeNowPlaying()
+  }, [open, current])
+
   if (!current) return null
 
   return (
@@ -487,10 +529,12 @@ export function NowPlaying() {
 
       <div
         className={s.layout}
+        style={ytEqDockStyle}
         data-viewing={viewing || undefined}
         inert={viewing || undefined}
         data-video={isYouTube || undefined}
         data-video-theater={isVideoTheater || undefined}
+        data-yt-eq-dock={ytEqDocked || undefined}
         data-fullscreen={fullscreen || undefined}
       >
         <div className={s.stage} data-player-stage data-behind-panel={compactAudio || undefined}>
@@ -505,7 +549,7 @@ export function NowPlaying() {
                 {remoteName && <div className={s.remoteNote}>Играет на устройстве «{remoteName}»</div>}
                 <div className={s.titleRow}>
                   <div className={s.titleBlock} key={current.key}>
-                    <button type="button" className={`${s.title} ${s.copyTitle} truncate`} title={`${current.title} — нажмите, чтобы скопировать`} onClick={() => copyTrackName(current)}>
+                    <button type="button" className={`${s.title} ${s.copyTitle} truncate`} data-tip={`${current.title} — нажмите, чтобы скопировать`} onClick={() => copyTrackName(current)}>
                       {current.title}
                     </button>
                     <button

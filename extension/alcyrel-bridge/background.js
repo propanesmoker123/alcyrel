@@ -1,5 +1,5 @@
 /**
- * Alcyrel Мост v1.2.1 — защищённый помощник входа и автосинка YouTube для настольного плеера Alcyrel.
+ * Alcyrel Мост v1.2.2 — защищённый помощник входа и автосинка YouTube для настольного плеера Alcyrel.
  *
  * Архитектура безопасности:
  * 1. Только Chrome Native Messaging (`com.nocturne.player`) — никаких локальных HTTP-серверов,
@@ -10,10 +10,11 @@
  * 4. При выходе из YouTube в Alcyrel фоновая синхронизация немедленно отключается.
  */
 
-const EXT_VERSION = '1.2.1'
+const EXT_VERSION = '1.2.2'
 const NATIVE_HOST_NAME = 'com.nocturne.player'
 const SYNC_STORAGE_KEY = 'alcyrel_native_sync_v2'
 const LEGACY_SYNC_STORAGE_KEY = 'alcyrel_sync_v1'
+const SESSION_STATE_KEY = 'alcyrel_sw_session_v1'
 const HEARTBEAT_ALARM_NAME = 'alcyrel-native-heartbeat'
 const LEGACY_HEARTBEAT_ALARM_NAME = 'alcyrel-sync-heartbeat'
 
@@ -85,6 +86,72 @@ let nextReqSeq = 1
 const pendingRequests = new Map()
 let syncInFlight = false
 let cookieDebounceTimer = null
+let offlineStrikes = 0
+let offlineCooldownUntil = 0
+let sessionRestored = false
+let sessionRestorePromise = null
+
+function saveSwSessionState() {
+  try {
+    if (chrome.storage && chrome.storage.session && typeof chrome.storage.session.set === 'function') {
+      return chrome.storage.session.set({
+        [SESSION_STATE_KEY]: {
+          pairWindowId,
+          pairTabId,
+          pendingPair,
+          appAlreadyConnected,
+          offlineStrikes,
+          offlineCooldownUntil,
+        },
+      }).catch(() => {})
+    }
+  } catch {
+    // ignore when chrome.storage.session is unavailable
+  }
+  return Promise.resolve()
+}
+
+function restoreSwSessionState() {
+  if (sessionRestored) return Promise.resolve()
+  if (sessionRestorePromise) return sessionRestorePromise
+  sessionRestorePromise = (async () => {
+    try {
+      if (!chrome.storage || !chrome.storage.session || typeof chrome.storage.session.get !== 'function') return
+      const data = await chrome.storage.session.get([SESSION_STATE_KEY])
+      const saved = data && data[SESSION_STATE_KEY]
+      if (!saved || typeof saved !== 'object') return
+      if (pairWindowId === null && typeof saved.pairWindowId === 'number') pairWindowId = saved.pairWindowId
+      if (pairTabId === null && typeof saved.pairTabId === 'number') pairTabId = saved.pairTabId
+      if (pendingPair === null && saved.pendingPair && typeof saved.pendingPair === 'object') pendingPair = saved.pendingPair
+      if (appAlreadyConnected.length === 0 && Array.isArray(saved.appAlreadyConnected)) appAlreadyConnected = saved.appAlreadyConnected
+      if (offlineStrikes === 0 && typeof saved.offlineStrikes === 'number') offlineStrikes = saved.offlineStrikes
+      if (offlineCooldownUntil === 0 && typeof saved.offlineCooldownUntil === 'number') offlineCooldownUntil = saved.offlineCooldownUntil
+    } catch {
+      // ignore
+    } finally {
+      sessionRestored = true
+      sessionRestorePromise = null
+    }
+  })()
+  return sessionRestorePromise
+}
+
+function recordAppOffline(syncEnabled) {
+  sessionRestored = true
+  offlineStrikes = Math.min(6, offlineStrikes + 1)
+  const minutes = syncEnabled
+    ? (offlineStrikes <= 1 ? 1 : 2)
+    : (offlineStrikes <= 1 ? 5 : 15)
+  offlineCooldownUntil = Date.now() + minutes * 60_000
+  return saveSwSessionState()
+}
+
+function recordAppOnline() {
+  sessionRestored = true
+  offlineStrikes = 0
+  offlineCooldownUntil = 0
+  return saveSwSessionState()
+}
 
 function isAllowedCookieDomain(platform, rawDomain) {
   if (typeof rawDomain !== 'string') return false
@@ -137,11 +204,19 @@ async function collectPlatformCookies(platform) {
   return Array.from(seen.values())
 }
 
+const SC_MODERN_HOSTS = new Set(['secure.soundcloud.com', 'api-auth.soundcloud.com'])
+const hasScModernSession = (cookies) =>
+  cookies.some((c) => {
+    const bare = String(c.domain || '').replace(/^\.+/, '').toLowerCase()
+    return SC_MODERN_HOSTS.has(bare) && Boolean(c.value)
+  })
+
 async function probeSignedInMap() {
   const result = {}
   for (const [platform, rule] of Object.entries(PLATFORM_RULES)) {
     const cookies = await collectPlatformCookies(platform)
-    result[platform] = cookies.some((c) => rule.authNames.includes(c.name) && Boolean(c.value))
+    const byName = cookies.some((c) => rule.authNames.includes(c.name) && Boolean(c.value))
+    result[platform] = platform === 'sc' ? byName || hasScModernSession(cookies) : byName
   }
   return result
 }
@@ -244,10 +319,16 @@ function openOrFocusPairWindow() {
   }
   pairWindowNeedsNotify = false
   openingPairWindow = (async () => {
+    await restoreSwSessionState()
     const url = chrome.runtime.getURL('pair.html')
     if (pairWindowId !== null) {
       try {
-        await chrome.windows.update(pairWindowId, { focused: true })
+        const existing = await chrome.windows.get(pairWindowId)
+        const patch = { focused: true, drawAttention: true }
+        if (existing && existing.state === 'minimized') {
+          patch.state = 'normal'
+        }
+        await chrome.windows.update(pairWindowId, patch)
         chrome.runtime.sendMessage({ type: 'ALCYREL_PAIR_UPDATED', pairing: pendingPair, alreadyConnected: appAlreadyConnected }).catch(() => {})
         return
       } catch {
@@ -273,6 +354,7 @@ function openOrFocusPairWindow() {
       })
       if (win && typeof win.id === 'number') {
         pairWindowId = win.id
+        saveSwSessionState()
       }
     } catch {
       // Fallback to a tab if popup window creation is restricted
@@ -280,6 +362,7 @@ function openOrFocusPairWindow() {
         const tab = await chrome.tabs.create({ url, active: true })
         if (tab && typeof tab.id === 'number') {
           pairTabId = tab.id
+          saveSwSessionState()
         }
       } catch {
         // ignore
@@ -296,9 +379,12 @@ function openOrFocusPairWindow() {
 }
 
 async function closePairWindowIfOpen() {
+  await restoreSwSessionState()
+  let changed = false
   if (pairWindowId !== null) {
     const id = pairWindowId
     pairWindowId = null
+    changed = true
     try {
       await chrome.windows.remove(id)
     } catch {
@@ -308,17 +394,22 @@ async function closePairWindowIfOpen() {
   if (pairTabId !== null) {
     const tid = pairTabId
     pairTabId = null
+    changed = true
     try {
       await chrome.tabs.remove(tid)
     } catch {
       // already closed
     }
   }
+  if (changed) {
+    await saveSwSessionState()
+  }
 }
 
 function setPendingPair(next) {
   pendingPair = next
   pairStateEpoch += 1
+  saveSwSessionState()
 }
 
 function markPairSubmitDismissed(pairId) {
@@ -348,18 +439,28 @@ function cancelPendingPairOnDismiss() {
 }
 
 chrome.windows.onRemoved.addListener((winId) => {
-  if (winId === pairWindowId) {
-    pairWindowId = null
-    cancelPendingPairOnDismiss()
-  }
+  restoreSwSessionState()
+    .then(() => {
+      if (winId === pairWindowId) {
+        pairWindowId = null
+        saveSwSessionState()
+        cancelPendingPairOnDismiss()
+      }
+    })
+    .catch(() => {})
 })
 
 if (chrome.tabs && chrome.tabs.onRemoved) {
   chrome.tabs.onRemoved.addListener((tabId) => {
-    if (tabId === pairTabId) {
-      pairTabId = null
-      cancelPendingPairOnDismiss()
-    }
+    restoreSwSessionState()
+      .then(() => {
+        if (tabId === pairTabId) {
+          pairTabId = null
+          saveSwSessionState()
+          cancelPendingPairOnDismiss()
+        }
+      })
+      .catch(() => {})
   })
 }
 
@@ -370,6 +471,7 @@ function handleNativeMessage(msg) {
     appOnline = false
     setPendingPair(null)
     rejectAllPending(msg.type === 'bridge_rejected' ? 'Проверка безопасности моста Alcyrel не пройдена.' : 'Alcyrel не запущен.')
+    loadSyncState().then((cfg) => recordAppOffline(Boolean(cfg && cfg.enabled))).catch(() => recordAppOffline(false))
     if (nativePort) {
       try {
         nativePort.disconnect()
@@ -390,6 +492,7 @@ function handleNativeMessage(msg) {
 
   if (msg.type === 'hello') {
     appOnline = true
+    recordAppOnline()
     if (Array.isArray(msg.alreadyConnected)) {
       appAlreadyConnected = msg.alreadyConnected
     }
@@ -412,6 +515,7 @@ function handleNativeMessage(msg) {
 
   if (msg.type === 'open_pair') {
     appOnline = true
+    recordAppOnline()
     setPendingPair({
       pairId: msg.pairId,
       platforms: Array.isArray(msg.platforms) ? msg.platforms : [],
@@ -445,13 +549,23 @@ function ensureNativePort() {
   try {
     const port = chrome.runtime.connectNative(NATIVE_HOST_NAME)
     nativePort = port
-    port.onMessage.addListener(handleNativeMessage)
+    let receivedOfflineMsg = false
+    port.onMessage.addListener((msg) => {
+      if (msg && (msg.type === 'app_offline' || msg.type === 'bridge_rejected')) {
+        receivedOfflineMsg = true
+      }
+      handleNativeMessage(msg)
+    })
     port.onDisconnect.addListener(() => {
+      const wasOnline = appOnline
       if (nativePort === port) {
         nativePort = null
       }
       appOnline = false
       rejectAllPending('Не удалось связаться с Alcyrel. Убедитесь, что плеер запущен.')
+      if (!wasOnline && !receivedOfflineMsg) {
+        loadSyncState().then((cfg) => recordAppOffline(Boolean(cfg && cfg.enabled))).catch(() => recordAppOffline(false))
+      }
     })
     return port
   } catch {
@@ -514,21 +628,30 @@ async function pushYouTubeSync(force) {
 
 async function pollNativeHost() {
   await ensureHeartbeatAlarm()
+  await restoreSwSessionState()
+  const cfg = await loadSyncState()
+  const syncEnabled = Boolean(cfg && cfg.enabled)
+  // Avoid spawning Alcyrel.exe every minute while backing off after recent offline probes.
+  // With YouTube sync enabled, probes back off up to 2 min (matching Alcyrel's startup wait);
+  // without sync enabled, probes back off to 5-15 min so pairing still recovers automatically.
+  if (!appOnline && !nativePort && Date.now() < offlineCooldownUntil) {
+    return
+  }
   try {
-    const reply = await sendNativeRequest({ type: 'sync_status' }, 8000)
+    const reply = await sendNativeRequest({ type: 'sync_status', extVersion: EXT_VERSION }, 8000)
     if (!reply || !reply.ok) return
     appOnline = true
+    recordAppOnline()
     if (reply.revoked || !reply.syncActive) {
       await clearSyncState()
       return
     }
-    const cfg = await loadSyncState()
     if (!cfg) {
       await saveSyncState({ enabled: true, lastHash: '' })
     }
     await pushYouTubeSync(Boolean(reply.needSync))
   } catch {
-    // Alcyrel is not running right now
+    recordAppOffline(syncEnabled)
   }
 }
 
@@ -539,9 +662,13 @@ chrome.cookies.onChanged.addListener((changeInfo) => {
   if (cookieDebounceTimer !== null) {
     clearTimeout(cookieDebounceTimer)
   }
-  cookieDebounceTimer = setTimeout(() => {
+  cookieDebounceTimer = setTimeout(async () => {
     cookieDebounceTimer = null
-    pushYouTubeSync(false)
+    await restoreSwSessionState()
+    const cfg = await loadSyncState()
+    if (!cfg || !cfg.enabled) return
+    if (!appOnline && !nativePort && Date.now() < offlineCooldownUntil) return
+    await pushYouTubeSync(false)
   }, 2000)
 })
 
@@ -553,19 +680,29 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.runtime.onStartup.addListener(() => {
   ensureHeartbeatAlarm()
-  ensureNativePort()
-  pollNativeHost()
+  recordAppOnline().then(() => pollNativeHost()).catch(() => {})
 })
 
 chrome.runtime.onInstalled.addListener(() => {
   ensureHeartbeatAlarm()
-  ensureNativePort()
-  pollNativeHost()
+  recordAppOnline().then(() => pollNativeHost()).catch(() => {})
 })
 
-// Establish Native Messaging channel on service worker wakeup so Alcyrel can push `open_pair` immediately.
+// Establish Native Messaging channel on service worker wakeup unless backed off from a recent offline probe.
 ensureHeartbeatAlarm()
-ensureNativePort()
+if (chrome.storage && chrome.storage.session && typeof chrome.storage.session.get === 'function') {
+  restoreSwSessionState()
+    .then(async () => {
+      if (Date.now() < offlineCooldownUntil) return
+      const cfg = await loadSyncState()
+      const syncEnabled = Boolean(cfg && cfg.enabled)
+      if (!syncEnabled && offlineStrikes > 0) return
+      ensureNativePort()
+    })
+    .catch(() => {})
+} else if (Date.now() >= offlineCooldownUntil) {
+  ensureNativePort()
+}
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isTrustedExtensionUiSender(sender) || !message || typeof message !== 'object') {
@@ -575,18 +712,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === 'ALCYREL_GET_UI_STATE') {
     ;(async () => {
+      await restoreSwSessionState()
       const [sessions, syncCfg] = await Promise.all([probeSignedInMap(), loadSyncState()])
       const pairEpochBefore = pairStateEpoch
       let liveState = null
       try {
-        liveState = await sendNativeRequest({ type: 'get_state' }, 5000)
+        liveState = await sendNativeRequest({ type: 'get_state', extVersion: EXT_VERSION }, 5000)
         if (liveState && liveState.ok) {
           appOnline = true
+          recordAppOnline()
           if (Array.isArray(liveState.alreadyConnected)) {
             appAlreadyConnected = liveState.alreadyConnected
           }
           if (pairStateEpoch === pairEpochBefore) {
             pendingPair = liveState.pairing || null
+            saveSwSessionState()
           }
           if (!liveState.syncActive && syncCfg) {
             await clearSyncState()
@@ -626,22 +766,26 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'ALCYREL_CANCEL_PAIRING') {
-    const pairId =
-      typeof message.pairId === 'number'
-        ? message.pairId
-        : pendingPair && typeof pendingPair.pairId === 'number'
-          ? pendingPair.pairId
-          : null
-    if (pendingPair && (pairId === null ? typeof pendingPair.pairId !== 'number' : pendingPair.pairId === pairId)) {
-      setPendingPair(null)
-    }
-    if (pairId === null || markPairSubmitDismissed(pairId)) {
+    ;(async () => {
+      await restoreSwSessionState()
+      const pairId =
+        typeof message.pairId === 'number'
+          ? message.pairId
+          : pendingPair && typeof pendingPair.pairId === 'number'
+            ? pendingPair.pairId
+            : null
+      if (pendingPair && (pairId === null ? typeof pendingPair.pairId !== 'number' : pendingPair.pairId === pairId)) {
+        setPendingPair(null)
+      }
+      if (pairId === null || markPairSubmitDismissed(pairId)) {
+        sendResponse({ ok: true })
+        return
+      }
+      await sendNativeRequest({ type: 'pair_cancel', pairId }, 3000).catch(() => {})
       sendResponse({ ok: true })
-      return false
-    }
-    sendNativeRequest({ type: 'pair_cancel', pairId }, 3000)
-      .then(() => sendResponse({ ok: true }))
-      .catch(() => sendResponse({ ok: true }))
+    })().catch(() => {
+      sendResponse({ ok: true })
+    })
     return true
   }
 
@@ -653,16 +797,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return false
     }
 
-    const pairId =
-      typeof message.pairId === 'number'
-        ? message.pairId
-        : pendingPair && typeof pendingPair.pairId === 'number'
-          ? pendingPair.pairId
-          : null
-    const submitToken = { pairId, dismissed: false }
-    activePairSubmits.add(submitToken)
-
     ;(async () => {
+      await restoreSwSessionState()
+      const pairId =
+        typeof message.pairId === 'number'
+          ? message.pairId
+          : pendingPair && typeof pendingPair.pairId === 'number'
+            ? pendingPair.pairId
+            : null
+      const submitToken = { pairId, dismissed: false }
+      activePairSubmits.add(submitToken)
       let succeeded = false
       try {
         const payload = {}
@@ -673,6 +817,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           {
             type: 'pair_submit',
             pairId,
+            extVersion: EXT_VERSION,
             platforms: payload,
           },
           45000,
@@ -685,6 +830,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           return
         }
         succeeded = true
+        recordAppOnline()
         if (pendingPair && (pairId === null ? typeof pendingPair.pairId !== 'number' : pendingPair.pairId === pairId)) {
           setPendingPair(null)
         }

@@ -67,18 +67,30 @@ fn place_under_cursor(app: &AppHandle, win: &WebviewWindow) {
 /// The hotkey: show the panel over whatever is in front, or hide it if it already is.
 #[tauri::command]
 pub fn search_open(app: AppHandle) {
-    let Some(win) = app.get_webview_window(LABEL) else { return };
-    if win.is_visible().unwrap_or(false) {
-        let _ = win.hide();
-        return;
-    }
-    place_under_cursor(&app, &win);
-    let _ = win.show();
-    let _ = win.set_always_on_top(true);
-    if let Err(e) = win.set_focus() {
-        trace!("could not focus the panel: {e}");
-    }
-    let _ = app.emit_to(LABEL, "quick:open", ());
+    let app_clone = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let Some(win) = app_clone.get_webview_window(LABEL) else { return };
+        if win.is_visible().unwrap_or(false) {
+            let _ = win.hide();
+            return;
+        }
+        place_under_cursor(&app_clone, &win);
+        let _ = win.show();
+        let _ = win.set_always_on_top(true);
+        #[cfg(windows)]
+        if let Ok(hwnd) = win.hwnd() {
+            unsafe {
+                crate::tray::raise_window_inner(
+                    hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                    true,
+                );
+            }
+        }
+        if let Err(e) = win.set_focus() {
+            trace!("could not focus the panel: {e}");
+        }
+        let _ = app_clone.emit_to(LABEL, "quick:open", ());
+    });
 }
 
 #[tauri::command]

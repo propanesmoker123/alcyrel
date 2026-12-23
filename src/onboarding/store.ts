@@ -24,11 +24,13 @@ interface PairBatchPayload {
 
 interface BridgeStatus {
   pairing: boolean
+  hostRegistered?: boolean
   browserConfirmation?: boolean
   extensionOnline?: boolean
   extensionInstalled?: boolean
   extensionDisabled?: boolean
   extensionOutdated?: boolean
+  extensionVersion?: string | null
 }
 
 export function bridgeWaitingText(
@@ -109,6 +111,8 @@ export interface ExtensionBridgeStore {
   extensionInstalled: boolean
   extensionDisabled: boolean
   extensionOutdated: boolean
+  extensionVersion: string | null
+  hostRegistered: boolean
   browserConfirmation: boolean
   selected: Record<ServiceId, boolean>
   userToggled: Partial<Record<ServiceId, boolean>>
@@ -126,6 +130,7 @@ export interface ExtensionBridgeStore {
   syncFromBrowser(): Promise<void>
   cancelPairing(): Promise<void>
   openPlatformSite(id: ServiceId): Promise<void>
+  refreshStatus(): Promise<void>
 }
 
 const SITE_URLS: Record<ServiceId, string> = {
@@ -242,12 +247,34 @@ export const useExtensionBridge = create<ExtensionBridgeStore>((set, get) => ({
   extensionInstalled: false,
   extensionDisabled: false,
   extensionOutdated: false,
+  extensionVersion: null,
+  hostRegistered: false,
   browserConfirmation: false,
   selected: defaultSelectedPlatforms(),
   userToggled: {},
   pairing: false,
   outcomes: {},
   error: null,
+
+  async refreshStatus() {
+    if (!isTauri()) return
+    try {
+      const st = await invoke<BridgeStatus>('extension_bridge_status')
+      set((cur) => ({
+        pairing: st.pairing,
+        hostRegistered: Boolean(st.hostRegistered),
+        browserConfirmation: Boolean(st.browserConfirmation),
+        extensionOnline: Boolean(st.extensionOnline),
+        extensionInstalled: Boolean(st.extensionInstalled),
+        extensionDisabled: Boolean(st.extensionDisabled) && !st.extensionOnline,
+        extensionOutdated: Boolean(st.extensionOutdated) && !st.extensionOnline,
+        extensionVersion: st.extensionVersion ?? cur.extensionVersion,
+        error: cur.error,
+      }))
+    } catch {
+      /* ignore */
+    }
+  },
 
   openModal(focusService) {
     set({
@@ -443,9 +470,11 @@ export async function initExtensionBridge(): Promise<void> {
         if (initialRevision !== pairingRevision) return
         useExtensionBridge.setState((cur) => ({
           pairing: st.pairing || cur.pairing,
+          hostRegistered: Boolean(st.hostRegistered) || cur.hostRegistered,
           browserConfirmation: cur.browserConfirmation || Boolean(st.browserConfirmation),
           extensionOnline: cur.extensionOnline || Boolean(st.extensionOnline),
           extensionInstalled: cur.extensionInstalled || Boolean(st.extensionInstalled),
+          extensionVersion: st.extensionVersion ?? cur.extensionVersion,
           extensionDisabled: Boolean(st.extensionDisabled) && !cur.extensionOnline,
           extensionOutdated: Boolean(st.extensionOutdated) && !cur.extensionOnline,
         }))

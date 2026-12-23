@@ -5,6 +5,7 @@ import appIcon from '../assets/app-icon.png'
 import { Artwork } from '../components/Artwork'
 import { animateHeart } from '../components/likeFeedback'
 import { PlaybackLoader } from '../components/controls'
+import { TooltipHost } from '../components/Hint'
 import { IconBackward, IconForward, IconPause, IconPlay, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
 import { EV, type PlayerCommand, type PlayerSnapshot } from '../lib/events'
@@ -81,10 +82,10 @@ export function TrayApp() {
   const volume = st?.volume ?? 1
   const muted = st?.muted ?? false
   const shownVol = muted ? 0 : volume
-  const canLike = Boolean(track && track.service !== 'spotify')
+  const canLike = Boolean(track)
 
   const onVolumeWheel = (e: WheelEvent) => {
-    if (!st) return
+    if (!st || e.defaultPrevented) return
     e.preventDefault()
     send({ type: 'volumeBy', value: e.deltaY < 0 ? 0.05 : -0.05 })
   }
@@ -110,7 +111,7 @@ export function TrayApp() {
         {track ? (
           <div className={s.playerCard}>
             <div className={s.trackRow}>
-              <button type="button" className={s.trackOpen} title="Открыть плеер" onClick={showMain}>
+              <button type="button" className={s.trackOpen} data-tip="Открыть плеер" onClick={showMain}>
                 <Artwork crossfade src={track.cover || track.coverLarge} size={40} radius={9} seed={track.key} />
                 <span className={s.trackMeta}>
                   <span className={s.trackTitle}>{track.title}</span>
@@ -123,7 +124,7 @@ export function TrayApp() {
                   className={s.likeBtn}
                   data-liked={track.liked || undefined}
                   aria-label={track.liked ? 'Убрать из любимых' : 'Добавить в любимые'}
-                  title={track.liked ? 'Убрать из любимых' : 'В любимые'}
+                  data-tip={track.liked ? 'Убрать из любимых' : 'В любимые'}
                   aria-pressed={track.liked}
                   onClick={(event) => {
                     animateHeart(event.currentTarget)
@@ -141,7 +142,7 @@ export function TrayApp() {
                 className={s.ctrlBtn}
                 data-active={st?.shuffle || undefined}
                 aria-label="Перемешать"
-                title="Перемешать"
+                data-tip="Перемешать"
                 onClick={() => send({ type: 'toggleShuffle' })}
               >
                 <IconShuffle size={15} />
@@ -150,7 +151,7 @@ export function TrayApp() {
                 type="button"
                 className={s.ctrlBtn}
                 aria-label="Предыдущий трек"
-                title="Предыдущий"
+                data-tip="Предыдущий"
                 onClick={() => send({ type: 'prev' })}
               >
                 <IconBackward size={19} />
@@ -160,7 +161,7 @@ export function TrayApp() {
                 className={s.playBtn}
                 aria-busy={st?.isLoading || undefined}
                 aria-label={st?.isPlaying || st?.isLoading ? 'Пауза' : 'Воспроизвести'}
-                title={st?.isPlaying || st?.isLoading ? 'Пауза' : 'Играть'}
+                data-tip={st?.isPlaying || st?.isLoading ? 'Пауза' : 'Играть'}
                 onClick={() => send({ type: 'toggle' })}
               >
                 {st?.isLoading ? <PlaybackLoader size={16} /> : st?.isPlaying ? <IconPause size={19} /> : <IconPlay size={19} />}
@@ -169,7 +170,7 @@ export function TrayApp() {
                 type="button"
                 className={s.ctrlBtn}
                 aria-label="Следующий трек"
-                title="Следующий"
+                data-tip="Следующий"
                 onClick={() => send({ type: 'next' })}
               >
                 <IconForward size={19} />
@@ -179,7 +180,7 @@ export function TrayApp() {
                 className={s.ctrlBtn}
                 data-active={(st && st.repeat !== 'off') || undefined}
                 aria-label="Повтор"
-                title={st?.repeat === 'one' ? 'Повтор одного трека' : st?.repeat === 'all' ? 'Повтор очереди' : 'Без повтора'}
+                data-tip={st?.repeat === 'one' ? 'Повтор одного трека' : st?.repeat === 'all' ? 'Повтор очереди' : 'Без повтора'}
                 onClick={() => send({ type: 'cycleRepeat' })}
               >
                 <IconRepeat size={15} one={st?.repeat === 'one'} />
@@ -191,7 +192,7 @@ export function TrayApp() {
                 type="button"
                 className={s.muteBtn}
                 aria-label={muted ? 'Включить звук' : 'Выключить звук'}
-                title={muted ? 'Включить звук' : 'Без звука'}
+                data-tip={muted ? 'Включить звук' : 'Без звука'}
                 onClick={() => send({ type: 'toggleMute' })}
               >
                 <IconSpeaker size={15} level={speakerLevel(volume, muted)} />
@@ -254,6 +255,7 @@ export function TrayApp() {
           </button>
         </div>
       </motion.div>
+      <TooltipHost />
     </div>
   )
 }

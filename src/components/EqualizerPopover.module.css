@@ -17,7 +17,7 @@
 
 .popover {
   position: fixed;
-  z-index: 80;
+  z-index: 95;
   width: min(650px, calc(100vw - 28px));
   max-height: calc(100vh - 64px);
   overflow-y: auto;
@@ -752,3 +752,28 @@
 
 .offScale { color: #c7c9d9; }
 @media (max-width: 590px) { .offScale { display: none; } }
+
+.popover[data-docked] {
+  max-height: calc(100vh - 56px);
+}
+.popover[data-compact] {
+  padding: 15px 16px 14px;
+  gap: 11px;
+}
+.popover[data-compact] .macroIcon,
+.popover[data-compact] .presetMark,
+.popover[data-compact] .offScale {
+  display: none;
+}
+.popover[data-compact] .presetPill {
+  justify-content: center;
+  padding-inline: 6px;
+  font-size: 11.5px;
+}
+.popover[data-compact] .macroCard {
+  padding-inline: 9px;
+}
+.popover[data-compact] .macrosGrid,
+.popover[data-compact] .presetsRow {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}

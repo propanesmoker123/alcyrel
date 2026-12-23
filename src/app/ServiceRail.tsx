@@ -59,7 +59,7 @@ export function ServiceRail() {
               aria-selected={on}
               aria-label={title}
               tabIndex={on ? 0 : -1}
-              title={title}
+              data-tip={title}
               className={s.service}
               data-on={on || undefined}
               data-out={out || undefined}
@@ -76,8 +76,9 @@ export function ServiceRail() {
           type="button"
           role="tab"
           aria-selected={mine}
+          aria-label="Alcyrel — поиск, недавние, плейлисты и статистика"
           tabIndex={mine ? 0 : -1}
-          title="Alcyrel — поиск, недавние, плейлисты и статистика"
+          data-tip="Alcyrel — поиск, недавние, плейлисты и статистика"
           className={s.service}
           data-mine="true"
           data-on={mine || undefined}

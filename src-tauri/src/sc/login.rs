@@ -331,7 +331,8 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
     let popup_dir = dir.clone();
     let popup_parent = label.clone();
     let popup_label_prefix = popup_prefix(&label);
-    let build_res = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(page))
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(page));
+    let build_res = crate::net_proxy::service_window(app, builder)
         .title("Вход в SoundCloud — Alcyrel")
         .inner_size(480.0, 760.0)
         .center()
@@ -383,7 +384,8 @@ fn open(app: &AppHandle, silent: bool) -> Result<(String, oneshot::Receiver<Resu
             let nav_scope = scope.clone();
             let load_scope = scope.clone();
             let title_scope = scope.clone();
-            match WebviewWindowBuilder::new(&popup_app, child_label, WebviewUrl::External(blank))
+            let builder = WebviewWindowBuilder::new(&popup_app, child_label, WebviewUrl::External(blank));
+            match crate::net_proxy::service_window(&popup_app, builder)
                 .window_features(features)
                 .data_directory(popup_dir.clone())
                 .initialization_script(auth::POPUP_INIT_SCRIPT)
@@ -507,8 +509,8 @@ async fn exchange(app: &AppHandle, pkce: &Pkce, ids: &Ids, url: &Url) -> Result<
     let st = app.state::<ScState>();
     let http = app.state::<Http>();
     let resp = http
-        .client
         .post(auth::TOKEN_URL)
+        .map_err(|_| Failure::new(api::UNREACHABLE))?
         .timeout(Duration::from_secs(12))
         .header(reqwest::header::USER_AGENT, http.user_agent())
         .header(reqwest::header::ORIGIN, "https://soundcloud.com")
@@ -605,8 +607,8 @@ async fn refresh_via_site_proxy(
         "https://soundcloud.com/api/refresh-token",
     ] {
         let Ok(resp) = http
-            .client
             .post(url)
+            .ok()?
             .timeout(Duration::from_secs(8))
             .header(reqwest::header::USER_AGENT, http.user_agent())
             .header(reqwest::header::ORIGIN, "https://soundcloud.com")
@@ -669,9 +671,10 @@ async fn exchange_refresh_token(
         let cid = candidates[idx].clone();
         idx += 1;
 
-        let resp = http
-            .client
-            .post(auth::TOKEN_URL)
+        let Ok(request) = http.post(auth::TOKEN_URL) else {
+            return RefreshTokenOutcome::Transient;
+        };
+        let resp = request
             .timeout(Duration::from_secs(10))
             .header(reqwest::header::USER_AGENT, http.user_agent())
             .header(reqwest::header::ORIGIN, "https://soundcloud.com")
@@ -1276,11 +1279,12 @@ fn next_wipe_label() -> String {
 
 fn open_profile_helper_window(app: &AppHandle) -> Result<DestroyWindowOnDrop, String> {
     let label = next_wipe_label();
-    let w = WebviewWindowBuilder::new(
+    let builder = WebviewWindowBuilder::new(
         app,
         &label,
         WebviewUrl::External("about:blank".parse().expect("about:blank")),
-    )
+    );
+    let w = crate::net_proxy::service_window(app, builder)
     .visible(false)
     .data_directory(profile_dir(app)?)
     .on_navigation(|url| url.as_str() == "about:blank")

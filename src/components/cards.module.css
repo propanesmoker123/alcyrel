@@ -653,6 +653,20 @@
 .mix[data-service='sc'] .mixContours { color: #ffd0a4; --echo: #ff9bb1; }
 .mix[data-service='sc'] .mixPlay { --play-tint: #ffb389; --play-surface: #5e291d; }
 .mix[data-service='sc'] .mixVinyl { filter: sepia(.36) hue-rotate(330deg); }
+.mix[data-service='spotify']:not([data-aura='colors']) {
+  --aura-1: #1ed760;
+  --aura-2: #0ea57a;
+  --aura-3: #14b8a6;
+  --aura-4: #081c15;
+}
+.mix[data-service='spotify']::before {
+  background: linear-gradient(108deg, rgba(7, 26, 20, .94), rgba(13, 56, 42, .74) 38%, rgba(25, 114, 78, .34) 82%);
+  box-shadow: inset 0 0 0 1px rgba(134, 247, 187, .22);
+}
+.mix[data-service='spotify'] .mixContext { color: #c8f7dc; }
+.mix[data-service='spotify'] .mixContours { color: #90f5c0; --echo: #5eead4; }
+.mix[data-service='spotify'] .mixPlay { --play-tint: #7ef2ad; --play-surface: #12402b; }
+.mix[data-service='spotify'] .mixVinyl { filter: hue-rotate(290deg) saturate(1.18); }
 .mixContours {
   --echo: #a59fff;
   position: absolute;
@@ -716,22 +730,6 @@
   margin-top: 7px;
 }
 .mixContext svg, .mixContext > span:not(:last-child) { flex: none; }
-.mixLink {
-  min-width: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  border-radius: 4px;
-  color: inherit;
-  font: inherit;
-}
-.mixLink:hover { color: white; text-decoration: underline; text-underline-offset: 3px; }
-.mixActions .mixMore {
-  color: white;
-  background: #ffffff17;
-  box-shadow: inset 0 0 0 1px #ffffff1a;
-}
-.mixActions .mixMore:hover { background: #ffffff2b; }
 .mix button:focus-visible { outline: 2px solid white; outline-offset: 3px; }
 .mixOpen { position: absolute; inset: 0; border-radius: 18px; }
 .mixNext:disabled { opacity: .55; cursor: default; }
@@ -857,19 +855,10 @@
   .mixNext { justify-content: center; width: 40px; padding: 0; }
   .mixNext span { display: none; }
 }
-@keyframes mix-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-.mixSpin {
-  animation: mix-spin 0.85s linear infinite;
-}
 :global(html[data-low-power]) .mixContours { opacity: .48; }
 :global(html[data-low-power]) .mixAura { display: none; }
 :global(html[data-low-power]) .recBg { filter: brightness(0.76); transform: none; }
 :global(html[data-low-power]) .mixAura i,
-:global(html[data-low-power]) .mixSpin,
 :global(html[data-low-power]) .skeleton { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   .coverActions { transform: none; }

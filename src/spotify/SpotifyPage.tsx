@@ -24,11 +24,12 @@ import { showMenu } from '../app/menu'
 import { useRouter } from '../app/router'
 import { toast } from '../app/toast'
 import { openTrackMenu, playlistMenuItems } from '../app/trackActions'
-import { Artwork } from '../components/Artwork'
+import { Artwork, ServiceImage } from '../components/Artwork'
 import {
   CardsSkeleton,
   Carousel,
   EmptyState,
+  MixHero,
   PlaylistCard,
   playPlaylist,
   Section,
@@ -40,6 +41,7 @@ import { PageHeader } from '../components/PageHeader'
 import { ExpandableSearch } from '../components/ExpandableSearch'
 import { SearchHeader, SearchPrompt, useResultScope } from '../components/SearchResults'
 import { TrackList } from '../components/TrackList'
+import { pickRealTrackCovers } from '../lib/covers'
 import { filterTracks, formatLongDuration, formatPlaysShort, pluralRu } from '../lib/format'
 import { useDebounced } from '../lib/hooks'
 import p from '../pages/pages.module.css'
@@ -47,6 +49,7 @@ import { usePlayer } from '../player/store'
 import type { Playlist, Track } from '../vk/models'
 import * as spotify from './api'
 import type { SpotifyBrowseCard, SpotifySpotlightItem, SpotifyUser } from './api'
+import { buildSpotifyDiscoveryMix, getSpotifyMixRoll, nextSpotifyMixRoll } from './mix'
 import { spKeys } from './queries'
 import { isSpotifySignedOut, spotifyError, watchSpotifyPage } from './runtime'
 import { useSpotifySession } from './session'
@@ -130,7 +133,7 @@ function SpSpotlightCard({ item }: { item: SpotifySpotlightItem }) {
         }}
       >
         {pl.cover && (
-          <img
+          <ServiceImage
             className={sp.spotlightBg}
             src={pl.cover}
             alt=""
@@ -147,7 +150,7 @@ function SpSpotlightCard({ item }: { item: SpotifySpotlightItem }) {
             <div className={sp.spotlightMeta}>
               <div className={sp.spotlightTitle}>{pl.title}</div>
               <div className={sp.spotlightSub}>{meta}</div>
-              {item.eyebrow !== 'Для тебя' && <div className={sp.spotlightSub} title={item.eyebrow}>{item.eyebrow}</div>}
+              {item.eyebrow !== 'Для тебя' && <div className={sp.spotlightSub} data-tip={item.eyebrow}>{item.eyebrow}</div>}
             </div>
           </div>
           <div className={sp.spotlightFoot}>
@@ -209,7 +212,7 @@ function SpBrowseTile({ card }: { card: SpotifyBrowseCard }) {
       }}
     >
       <span className={sp.browseLabel}>{card.title}</span>
-      {card.image && <img className={sp.browseImg} src={card.image} alt="" loading="lazy" referrerPolicy="no-referrer" />}
+      {card.image && <ServiceImage className={sp.browseImg} src={card.image} alt="" loading="lazy" referrerPolicy="no-referrer" />}
     </button>
   )
 }
@@ -275,7 +278,7 @@ function SpotifyRecent({ tracks }: { tracks: Track[] }) {
               <button
                 type="button"
                 className={sp.recentPlay}
-                title={`${track.artist} · ${track.title}`}
+                data-tip={`${track.artist} · ${track.title}`}
                 aria-label={`Играть «${track.title}» · ${track.artist}`}
                 disabled={!track.playable}
                 onClick={() => playSpotifyTracks(tracks, index, false, title)}
@@ -304,21 +307,135 @@ function SpotifyHomeBody() {
   const qc = useQueryClient()
   const sessionUserName = useSpotifySession((s) => s.user?.name)
   const browserUserName = useSpotifyBrowserAccount((s) => s.status?.user?.name)
-  const q = useQuery({ queryKey: spKeys.home(), queryFn: spotify.getHome })
+  const history = usePlayer((s) => s.history)
+  const q = useQuery({ queryKey: spKeys.home(), queryFn: () => spotify.getHome() })
   const data = q.data
+
+  const [mixRoll, setMixRoll] = useState(getSpotifyMixRoll)
+  const homeTracks = useMemo(() => (data?.sections ?? []).flatMap((sec) => sec.tracks), [data])
+  const homePlaylists = useMemo(
+    () => [...(data?.sections ?? []).flatMap((sec) => sec.playlists), ...(data?.playlists ?? [])],
+    [data],
+  )
+  const recentRef = useRef<Track[]>([])
+  recentRef.current = data?.recentTracks ?? []
+  const homeTracksRef = useRef<Track[]>([])
+  homeTracksRef.current = homeTracks
+  const homePlaylistsRef = useRef<Playlist[]>([])
+  homePlaylistsRef.current = homePlaylists
+  const refreshTokenRef = useRef(0)
+  useEffect(() => () => { refreshTokenRef.current += 1 }, [])
+
+  const mixQ = useQuery({
+    queryKey: spKeys.mix(mixRoll),
+    enabled: !q.isLoading && !q.isError && Boolean(data),
+    staleTime: 10 * 60_000,
+    retry: false,
+    queryFn: () =>
+      buildSpotifyDiscoveryMix({
+        roll: mixRoll,
+        recentTracks: recentRef.current,
+        homeFallback: homeTracksRef.current,
+        homeFallbackPlaylists: homePlaylistsRef.current,
+      }),
+  })
+  const mixWave = mixQ.data
+  const mixCovers = useMemo(() => {
+    const covers = pickRealTrackCovers(
+      [
+        ...(mixWave?.tracks ?? []),
+        ...(data?.recentTracks ?? []),
+        ...homeTracks,
+        ...history.filter((t) => t.service === 'spotify'),
+      ],
+      3,
+    )
+    if (covers.length < 3) {
+      for (const pl of homePlaylists) {
+        if (covers.length >= 3) break
+        if (pl.cover && !covers.includes(pl.cover)) covers.push(pl.cover)
+      }
+    }
+    return covers
+  }, [mixWave?.tracks, data?.recentTracks, homeTracks, homePlaylists, history])
+
+  const playDiscoveryMix = async () => {
+    if (mixWave?.tracks.length) {
+      await usePlayer.getState().playSpotifyMix({
+        tracks: mixWave.tracks,
+        seedPool: mixWave.seedPool,
+        usedSeedUris: mixWave.usedSeedUris,
+        label: 'Бесконечный микс',
+      })
+      return
+    }
+    const targetRoll = mixRoll
+    const forceFresh = Boolean(mixWave && mixWave.tracks.length === 0)
+    await usePlayer.getState().playSpotifyMix(async () => {
+      const built = await qc.fetchQuery({
+        queryKey: spKeys.mix(targetRoll),
+        staleTime: forceFresh ? 0 : 10 * 60_000,
+        queryFn: () =>
+          buildSpotifyDiscoveryMix({
+            roll: targetRoll,
+            recentTracks: recentRef.current,
+            homeFallback: homeTracksRef.current,
+            homeFallbackPlaylists: homePlaylistsRef.current,
+          }),
+      })
+      return {
+        tracks: built.tracks,
+        seedPool: built.seedPool,
+        usedSeedUris: built.usedSeedUris,
+        label: 'Бесконечный микс',
+      }
+    })
+  }
+
+  const refreshDiscoveryMix = () => {
+    const nextRoll = nextSpotifyMixRoll()
+    setMixRoll(nextRoll)
+    const src = usePlayer.getState().source
+    const playingDiscovery = src?.kind === 'mix' && src.service === 'spotify' && src.mixMode === 'discovery'
+    if (!playingDiscovery) return
+    const tok = ++refreshTokenRef.current
+    void qc
+      .fetchQuery({
+        queryKey: spKeys.mix(nextRoll),
+        staleTime: 10 * 60_000,
+        queryFn: () =>
+          buildSpotifyDiscoveryMix({
+            roll: nextRoll,
+            recentTracks: recentRef.current,
+            homeFallback: homeTracksRef.current,
+            homeFallbackPlaylists: homePlaylistsRef.current,
+          }),
+      })
+      .then((fresh) => {
+        if (refreshTokenRef.current !== tok) return
+        const curSrc = usePlayer.getState().source
+        if (curSrc?.kind !== 'mix' || curSrc.service !== 'spotify' || curSrc.mixMode !== 'discovery') return
+        if (fresh.tracks.length) {
+          void usePlayer.getState().playSpotifyMix({
+            tracks: fresh.tracks,
+            seedPool: fresh.seedPool,
+            usedSeedUris: fresh.usedSeedUris,
+            label: 'Бесконечный микс',
+          })
+        } else {
+          toast('Не удалось подобрать другую волну. Попробуйте ещё раз.', 'info')
+        }
+      })
+      .catch((e) => {
+        if (refreshTokenRef.current === tok) toast(spotifyError(e), 'error')
+      })
+  }
 
   const feedUserName = useMemo(
     () => data?.sections?.find((s) => /^только для (?:тебя|вас)$/i.test(s.subtitle ?? ''))?.title?.trim(),
     [data],
   )
   const displayName = (sessionUserName || browserUserName || feedUserName || '').trim()
-  const headerTitle = useMemo(() => {
-    const base = (data?.greeting || 'Для вас').trim()
-    if (!displayName) return base
-    if (base.toLowerCase().includes(displayName.toLowerCase())) return base
-    return `${base}, ${displayName}`
-  }, [data?.greeting, displayName])
-
   const shownTitles = useMemo(() => new Set((data?.sections ?? []).map((s) => s.title.toLowerCase())), [data])
   const showRecent = !!data?.recentTracks.length && !shownTitles.has('недавно слушали') && !shownTitles.has('недавно прослушано')
   const { primarySections, secondarySections } = useMemo(() => {
@@ -388,27 +505,6 @@ function SpotifyHomeBody() {
 
   return (
     <>
-      <PageHeader
-        title={headerTitle}
-        actions={
-          <>
-            {showRecent && (
-              <ActionButton primary label="Слушать недавнее"
-                onClick={() => playSpotifyTracks(data.recentTracks, 0, false, 'Недавнее · Spotify')}>
-                <IconPlay size={16} aria-hidden />
-              </ActionButton>
-            )}
-          <ActionButton
-            label="Обновить рекомендации"
-            disabled={q.isFetching}
-            onClick={() => void qc.invalidateQueries({ queryKey: spKeys.home() })}
-          >
-            <RefreshCw size={17} className={q.isFetching ? sp.refreshSpin : undefined} />
-          </ActionButton>
-          </>
-        }
-      />
-
       {q.isLoading && (
         <>
           <CardsSkeleton />
@@ -420,6 +516,14 @@ function SpotifyHomeBody() {
 
       {!q.isLoading && !q.isError && data && (
         <>
+          <MixHero
+            title="Бесконечный микс"
+            covers={mixCovers}
+            spotifyMix={{ onPlay: playDiscoveryMix }}
+            onRefresh={refreshDiscoveryMix}
+            refreshing={mixQ.isFetching}
+            refreshLabel="Подобрать другую волну"
+          />
           {showRecent && <SpotifyRecent tracks={data.recentTracks} />}
           {primarySections.map(renderHomeSection)}
 
@@ -489,12 +593,7 @@ function SpotifyLikesBody() {
     getNextPageParam: nextLikesOffset,
   })
 
-  // Load one page at a time even with no filter. Spotify reports the count
-  // but no aggregate duration. Stop on errors; the list stays usable.
-  const { hasNextPage, isFetching, isError, fetchNextPage } = q
-  useEffect(() => {
-    if (hasNextPage && !isFetching && !isError) void fetchNextPage()
-  }, [hasNextPage, isFetching, isError, fetchNextPage, q.data])
+  const { hasNextPage, isFetchingNextPage } = q
 
   const { tracks: allTracks, total, seconds: totalSec, partial } = useMemo(
     () => likedSummary(q.data?.pages ?? []), [q.data],
@@ -508,7 +607,7 @@ function SpotifyLikesBody() {
         subtitle={[
           total ? `${total} ${pluralRu(total, 'трек', 'трека', 'треков')}` : null,
           totalSec > 0 ? (hasNextPage || partial ? 'от ' : '') + formatLongDuration(totalSec) : null,
-          hasNextPage && !isError ? 'загружаем…' : null,
+          isFetchingNextPage ? 'загружаем…' : null,
         ]
           .filter(Boolean)
           .join(' · ')}
@@ -543,15 +642,27 @@ function SpotifyLikesBody() {
       {allTracks.length > 0 && (
         <>
           {shown.length === 0 ? (
-            <EmptyState icon={<Search size={24} />} title="Ничего не найдено" />
+            <EmptyState
+              icon={<Search size={24} />}
+              title="Ничего не найдено среди загруженных"
+              action={
+                hasNextPage ? (
+                  <Button variant="gray" disabled={isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
+                    {isFetchingNextPage ? <Spinner size={15} /> : <Plus size={15} />} Загрузить ещё ({allTracks.length} / {total})
+                  </Button>
+                ) : (
+                  <Button onClick={() => setFilter('')}>Очистить фильтр</Button>
+                )
+              }
+            />
           ) : (
             <TrackList tracks={shown} queueMeta={{ kind: 'list', service: 'spotify', label: 'Любимые треки', contextUri: 'spotify:collection:tracks' }} />
           )}
 
-          {q.hasNextPage && q.isFetchNextPageError && (
+          {shown.length > 0 && hasNextPage && (
             <div className={sp.moreRow}>
-              <Button variant="gray" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
-                {q.isFetchingNextPage ? <Spinner size={15} /> : <Plus size={15} />} Загрузить ещё ({allTracks.length} / {total})
+              <Button variant="gray" disabled={isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
+                {isFetchingNextPage ? <Spinner size={15} /> : <Plus size={15} />} Загрузить ещё ({allTracks.length}{total > allTracks.length ? ` / ${total}` : ''})
               </Button>
             </div>
           )}
@@ -562,22 +673,70 @@ function SpotifyLikesBody() {
 }
 
 function SpotifyAlbumsBody() {
-  const q = useQuery({ queryKey: spKeys.albums(), queryFn: () => spotify.getMyAlbums(0, 50) })
-  const items = q.data?.items ?? []
+  const [filter, setFilter] = useState('')
+  const q = useInfiniteQuery({
+    queryKey: spKeys.albumsPages(),
+    initialPageParam: 0,
+    queryFn: ({ pageParam }) => spotify.getMyAlbums(pageParam, 50),
+    getNextPageParam: (lastPage, allPages) => {
+      const loaded = allPages.reduce((n, p) => n + p.items.length, 0)
+      if (!lastPage.items.length || lastPage.items.length < 50) return undefined
+      if (lastPage.total > 0 && loaded >= lastPage.total) return undefined
+      return loaded
+    },
+  })
+  const items = useMemo(() => {
+    const seen = new Set<string>()
+    const out: Playlist[] = []
+    for (const page of q.data?.pages ?? []) {
+      for (const pl of page.items) {
+        const key = pl.spotifyId ?? String(pl.id)
+        if (seen.has(key)) continue
+        seen.add(key)
+        out.push(pl)
+      }
+    }
+    return out
+  }, [q.data?.pages])
+  const total = q.data?.pages[0]?.total ?? items.length
+  const term = filter.trim().toLowerCase()
+  const shown = useMemo(
+    () => (term ? items.filter((pl) => `${pl.title} ${pl.ownerName ?? ''}`.toLowerCase().includes(term)) : items),
+    [items, term],
+  )
 
   return (
     <>
-      <PageHeader navigation title="Альбомы" />
+      <PageHeader
+        navigation
+        title="Альбомы"
+        subtitle={total ? `${total} ${pluralRu(total, 'альбом', 'альбома', 'альбомов')}` : undefined}
+        actions={
+          items.length > 0 ? (
+            <ExpandableSearch label="Найти среди альбомов" value={filter} onChange={setFilter} />
+          ) : undefined
+        }
+      />
       {q.isLoading && <CardsSkeleton count={8} />}
-      {q.isError && <SpotifyErrorView title="Альбомы не загрузились" error={q.error} onRetry={() => void q.refetch()} />}
+      {q.isError && !items.length && <SpotifyErrorView title="Альбомы не загрузились" error={q.error} onRetry={() => void q.refetch()} />}
       {!q.isLoading && !q.isError && items.length === 0 && (
         <EmptyState icon={<Disc3 size={26} />} title="Сохранённых альбомов пока нет" />
       )}
-      {items.length > 0 && (
+      {items.length > 0 && shown.length === 0 && (
+        <EmptyState title="Совпадений нет" action={<Button onClick={() => setFilter('')}>Очистить фильтр</Button>} />
+      )}
+      {shown.length > 0 && (
         <div className={sp.grid}>
-          {items.map((pl) => (
+          {shown.map((pl) => (
             <PlaylistCard key={pl.spotifyId ?? pl.id} playlist={pl} />
           ))}
+        </div>
+      )}
+      {q.hasNextPage && (
+        <div className={sp.moreRow}>
+          <Button variant="gray" disabled={q.isFetchingNextPage} onClick={() => void q.fetchNextPage()}>
+            {q.isFetchingNextPage ? <Spinner size={15} /> : <Plus size={15} />} Загрузить ещё ({items.length}{total > items.length ? ` / ${total}` : ''})
+          </Button>
         </div>
       )}
     </>
@@ -635,20 +794,38 @@ function SpotifyRecentBody() {
 }
 
 function SpotifyPlaylistsBody() {
+  const [filter, setFilter] = useState('')
   const q = useQuery({ queryKey: spKeys.myPlaylists(), queryFn: spotify.getMyPlaylists })
   const items = q.data ?? []
+  const term = filter.trim().toLowerCase()
+  const shown = useMemo(
+    () => (term ? items.filter((pl) => `${pl.title} ${pl.ownerName ?? ''}`.toLowerCase().includes(term)) : items),
+    [items, term],
+  )
 
   return (
     <>
-      <PageHeader navigation title="Плейлисты" />
+      <PageHeader
+        navigation
+        title="Плейлисты"
+        subtitle={items.length ? `${items.length} ${pluralRu(items.length, 'плейлист', 'плейлиста', 'плейлистов')}` : undefined}
+        actions={
+          items.length > 0 ? (
+            <ExpandableSearch label="Найти среди плейлистов" value={filter} onChange={setFilter} />
+          ) : undefined
+        }
+      />
       {q.isLoading && <CardsSkeleton count={8} />}
       {q.isError && <SpotifyErrorView title="Плейлисты не загрузились" error={q.error} onRetry={() => void q.refetch()} />}
       {!q.isLoading && !q.isError && items.length === 0 && (
         <EmptyState icon={<ListMusic size={26} />} title="Плейлистов пока нет" />
       )}
-      {items.length > 0 && (
+      {items.length > 0 && shown.length === 0 && (
+        <EmptyState title="Совпадений нет" action={<Button onClick={() => setFilter('')}>Очистить фильтр</Button>} />
+      )}
+      {shown.length > 0 && (
         <div className={sp.grid}>
-          {items.map((pl) => (
+          {shown.map((pl) => (
             <PlaylistCard key={pl.spotifyId ?? pl.id} playlist={pl} />
           ))}
         </div>
@@ -689,7 +866,7 @@ function SpotifyPlaylistPageBody({ id, kind = 'playlist', title: initialTitle }:
   })
   const albumsQ = useQuery({
     queryKey: spKeys.albums(),
-    queryFn: () => spotify.getMyAlbums(0, 50),
+    queryFn: () => spotify.getAllMyAlbums(),
     enabled: kind === 'album',
   })
   const myPlaylistsQ = useQuery({
@@ -722,7 +899,21 @@ function SpotifyPlaylistPageBody({ id, kind = 'playlist', title: initialTitle }:
 
   useEffect(() => setTitle(pl?.title ?? initialTitle ?? ''), [pl?.title, initialTitle, setTitle])
 
-  const isSavedAlbum = kind === 'album' && (albumsQ.data?.items ?? []).some((a) => a.spotifyId === id)
+  const pagedAlbums = kind === 'album'
+    ? qc.getQueryData<{ pages?: { items: Playlist[] }[] }>(spKeys.albumsPages())
+    : undefined
+  const inPagedAlbums = Boolean(pagedAlbums?.pages?.some((pg) => pg.items.some((a) => a.spotifyId === id)))
+  const albumsComplete = Boolean(
+    albumsQ.isSuccess &&
+      albumsQ.data &&
+      (albumsQ.data.total <= 0 || albumsQ.data.items.length >= albumsQ.data.total),
+  )
+  const inAllAlbums = (albumsQ.data?.items ?? []).some((a) => a.spotifyId === id)
+  const isSavedAlbum =
+    kind === 'album' &&
+    (albumsComplete
+      ? inAllAlbums
+      : inAllAlbums || Boolean(pl?.isFollowed) || inPagedAlbums)
   const isEditable = kind === 'playlist' && (editableQ.data ?? []).some((p) => p.spotifyId === id)
   const isSavedPlaylist = kind === 'playlist' && (myPlaylistsQ.data ?? []).some((p) => p.spotifyId === id)
   const isSaved = kind === 'album' ? isSavedAlbum : isSavedPlaylist
@@ -736,11 +927,18 @@ function SpotifyPlaylistPageBody({ id, kind = 'playlist', title: initialTitle }:
       const next = !isSaved
       if (kind === 'album') {
         await spotify.setAlbumSaved(id, next)
-        await qc.invalidateQueries({ queryKey: spKeys.albums() })
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: spKeys.albums() }),
+          qc.invalidateQueries({ queryKey: spKeys.albumsPages() }),
+          qc.invalidateQueries({ queryKey: spKeys.playlist(id, 'album') }),
+        ])
         toast(next ? 'Альбом добавлен в медиатеку' : 'Альбом убран из медиатеки', next ? 'added' : 'removed')
       } else {
         await spotify.setPlaylistSaved(id, next)
-        await qc.invalidateQueries({ queryKey: spKeys.myPlaylists() })
+        await Promise.all([
+          qc.invalidateQueries({ queryKey: spKeys.myPlaylists() }),
+          qc.invalidateQueries({ queryKey: spKeys.playlist(id, 'playlist') }),
+        ])
         toast(next ? 'Плейлист сохранён в медиатеку' : 'Плейлист убран из медиатеки', next ? 'added' : 'removed')
       }
     } catch (e) {
@@ -764,7 +962,7 @@ function SpotifyPlaylistPageBody({ id, kind = 'playlist', title: initialTitle }:
       }
       usePlayer.getState().playList(list, 0, {
         shuffle: false,
-        source: { kind: 'mix', service: 'spotify', label: `Радио · ${pl?.title ?? initialTitle ?? 'Spotify'}`, seed },
+        source: { kind: 'mix', service: 'spotify', label: `Радио · ${pl?.title ?? initialTitle ?? 'Spotify'}`, seed, usedSeeds: [seed] },
       })
     } catch (e) {
       toast(spotifyError(e), 'error')
@@ -974,7 +1172,7 @@ function SpotifyArtistPageBody({ id, title: initialTitle }: { id: string; title?
       }
       usePlayer.getState().playList(list, 0, {
         shuffle: false,
-        source: { kind: 'mix', service: 'spotify', label: `Радио · ${artist?.name ?? initialTitle ?? 'Исполнитель'}`, seed: `spotify:artist:${id}` },
+        source: { kind: 'mix', service: 'spotify', label: `Радио · ${artist?.name ?? initialTitle ?? 'Исполнитель'}`, seed: `spotify:artist:${id}`, usedSeeds: [`spotify:artist:${id}`] },
       })
     } catch (e) {
       toast(spotifyError(e), 'error')

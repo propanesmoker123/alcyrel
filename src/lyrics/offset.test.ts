@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { audioClock, clampShift, formatShift, lyricClock, providerCues, readShift, saveShift } from './offset'
+import { findActiveLineIndex } from './timing'
+import { audioClock, clampShift, formatShift, lyricClock, providerCues, readShift, resolveLyricSampleMs, saveShift, useLyricShiftStore } from './offset'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -43,5 +44,35 @@ describe('per-track timing correction', () => {
       { text: 'c d e', begin: 1000, words: [{ text: 'c d', begin: 1000 }, { text: 'e', begin: 1500 }] },
       { text: 'f', begin: 2000, words: [{ text: 'f', begin: 2000 }] },
     ])).toEqual([[], [{ text: 'c d', begin: 1000, end: 1500 }, { text: 'e', begin: 1500, end: 2000 }], []])
+  })
+
+  test('tracks whether the active track has synced lyrics so plain lyrics disable sync controls', () => {
+    useLyricShiftStore.getState().setSyncedTrackKey(null)
+    expect(useLyricShiftStore.getState().syncedTrackKey).toBeNull()
+    useLyricShiftStore.getState().setSyncedTrackKey('1_42')
+    expect(useLyricShiftStore.getState().syncedTrackKey).toBe('1_42')
+    useLyricShiftStore.getState().setSyncedTrackKey(null)
+    expect(useLyricShiftStore.getState().syncedTrackKey).toBeNull()
+  })
+
+  test('paused +0.2s sync shift bypasses backward-jitter clamp and switches highlight immediately', () => {
+    const lines = [
+      { text: 'Previous line', begin: 5_000 },
+      { text: 'Current line', begin: 10_000 },
+    ]
+    // Paused at 10.1s with shift = 0 -> line 1 active
+    const initial = resolveLyricSampleMs(lyricClock(10_100, 0), -1, false)
+    expect(initial.nowMs).toBe(10_100)
+    expect(findActiveLineIndex(lines, initial.nowMs)).toBe(1)
+
+    // Ordinary 200ms backward audio jitter without shift change is still clamped to 10.1s
+    const jitter = resolveLyricSampleMs(9_900, initial.nextPrevMs, false)
+    expect(jitter.nowMs).toBe(10_100)
+    expect(findActiveLineIndex(lines, jitter.nowMs)).toBe(1)
+
+    // Manual +200ms shift moves lyric clock to 9.9s and immediately highlights line 0
+    const shifted = resolveLyricSampleMs(lyricClock(10_100, 200), initial.nextPrevMs, true)
+    expect(shifted.nowMs).toBe(9_900)
+    expect(findActiveLineIndex(lines, shifted.nowMs)).toBe(0)
   })
 })

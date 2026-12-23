@@ -316,3 +316,40 @@ describe('covers from others, carefully', () => {
     expect(d.meta.deletedAt).toBe(3)
   })
 })
+
+describe('YouTube tracks in Alcyrel albums', () => {
+  test('snapshots, deduplicates, preserves YouTube covers, and restores playable YouTube tracks', () => {
+    const yt1: Track = {
+      service: 'youtube',
+      youtubeId: 'dQw4w9WgXcQ',
+      id: 101,
+      ownerId: 0,
+      key: 'yt_dQw4w9WgXcQ',
+      artist: 'Channel',
+      title: 'Clip One',
+      duration: 212,
+      urlFetchedAt: 0,
+      cover: { s: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', m: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg', l: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg' },
+      explicit: false,
+      artists: [{ name: 'Channel' }],
+      playable: true,
+      hasLyrics: false,
+      liked: false,
+    }
+    const yt2: Track = { ...yt1, youtubeId: '9bZkp7q19f0', id: 102, key: 'yt_9bZkp7q19f0', title: 'Clip Two' }
+    const badYt: Track = { ...yt1, youtubeId: 'bad', id: 103, key: 'yt_bad' }
+
+    const first = addTracks(newAlbum('YT Mix', 1, A), [yt1, yt1, yt2, badYt], 2, A)
+    expect(first.added).toBe(2)
+    const live = liveEntries(first.doc)
+    expect(live).toHaveLength(2)
+
+    const restored = toTrack(live[0]!)
+    expect(restored.service).toBe('youtube')
+    expect(restored.youtubeId).toBe('dQw4w9WgXcQ')
+    expect(restored.key).toBe('yt_dQw4w9WgXcQ')
+    expect(restored.playable).toBe(true)
+    expect(restored.cover?.m).toBe('https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg')
+    expect(restored.permalink).toBe('https://www.youtube.com/watch?v=dQw4w9WgXcQ')
+  })
+})

@@ -2,6 +2,7 @@ import { AnimatePresence, motion, useIsPresent } from 'motion/react'
 import { Bell, Bug, ChevronDown, Lightbulb, Megaphone, MessageCircle, MessageSquareText, MonitorSmartphone, RefreshCw, Send, X } from 'lucide-react'
 import { Fragment, useEffect, useId, useLayoutEffect, useState, type FormEvent, type ReactNode } from 'react'
 import { Button, IconButton, Spinner, Switch } from '../components/controls'
+import { ServiceImage } from '../components/Artwork'
 import { useModalFocus } from '../components/useModalFocus'
 import { sendFeedback, type FeedbackKind } from '../lib/feedback'
 import { journalTail } from '../lib/journal'
@@ -12,7 +13,7 @@ import { choiceIndex } from '../lib/choiceNavigation'
 import { useStill } from '../lib/useStill'
 import { useScSession } from '../sc/session'
 import * as vk from '../vk/api'
-import { LinkDevice } from '../connect/DevicesPanel'
+import { DevicesList, LinkDevice } from '../connect/DevicesPanel'
 import { describeError, VkError } from '../vk/errors'
 import type { Friend } from '../vk/models'
 import { friendMatches, useFriends } from './friends'
@@ -41,14 +42,16 @@ function SaveQueueForm({ req }: { req: Extract<SheetRequest, { kind: 'save-queue
     setError(false)
     try {
       const { id } = await savePlaylist(title, req.tracks)
-      if (useSheet.getState().sheet === req) close()
+      useSheet.getState().closeIf(req)
       toast('Плейлист сохранён в «Моё»', 'added', { label: 'Открыть', run: () => {
         useUi.getState().closeNowPlaying()
         useRouter.getState().push({ name: 'saved-queues', id })
       } })
     } catch {
-      setError(true)
-      setBusy(false)
+      if (useSheet.getState().sheet === req) {
+        setError(true)
+        setBusy(false)
+      }
     }
   }
   return (
@@ -78,6 +81,7 @@ function PlaylistForm({ req }: { req: Extract<SheetRequest, { kind: 'playlist-cr
 
   const submit = async (e: FormEvent) => {
     e.preventDefault()
+    if (busy) return
     const t = title.trim()
     if (!t) {
       setError('Придумайте название')
@@ -92,15 +96,18 @@ function PlaylistForm({ req }: { req: Extract<SheetRequest, { kind: 'playlist-cr
         void queryClient.invalidateQueries({ queryKey: ['playlist', editing.ownerId, editing.id] })
       } else {
         const created = await vk.createPlaylist(t, description.trim())
+        const openCreated = () => useRouter.getState().push({ name: 'playlist', ownerId: created.ownerId, id: created.id, accessKey: created.accessKey })
         if (req.kind === 'playlist-create' && req.addTracks?.length) await addTracksToPlaylist(created, req.addTracks)
-        else toast('Плейлист создан', 'added')
-        useRouter.getState().push({ name: 'playlist', ownerId: created.ownerId, id: created.id, accessKey: created.accessKey })
+        else toast('Плейлист создан', 'added', useSheet.getState().sheet === req ? undefined : { label: 'Открыть', run: openCreated })
+        if (useSheet.getState().sheet === req) openCreated()
       }
       void queryClient.invalidateQueries({ queryKey: myPlaylistsKey() })
-      close()
+      useSheet.getState().closeIf(req)
     } catch (err) {
-      setError(describeError(err))
-      setBusy(false)
+      if (useSheet.getState().sheet === req) {
+        setError(describeError(err))
+        setBusy(false)
+      }
     }
   }
 
@@ -172,10 +179,10 @@ function ConfirmBody({ req }: { req: Extract<SheetRequest, { kind: 'confirm' }> 
             try {
               await req.onConfirm()
               // an action that opened another sheet (a new album code) keeps that one
-              if (useSheet.getState().sheet === req) close()
+              useSheet.getState().closeIf(req)
             } catch (e) {
               toast(describeError(e), 'error')
-              setBusy(false)
+              if (useSheet.getState().sheet === req) setBusy(false)
             }
           }}
         >
@@ -225,18 +232,18 @@ function SendTrackBody({ req }: { req: Extract<SheetRequest, { kind: 'send-track
     try {
       await vk.sendTrack(f.id, t)
       toast(`Отправлено: ${f.name}`, 'added')
-      close()
+      useSheet.getState().closeIf(req)
     } catch (e) {
       const err = VkError.from(e)
       // 7/15 (or an auth refusal on this one method): this VK sign-in may not send messages at all — hand over the link instead
       if (err.kind === 'auth' || (err.kind === 'vk' && (err.code === 7 || err.code === 15))) {
         await copyTrackLink(t).catch(() => {})
         toast('VK не дал отправить из Alcyrel — ссылка на трек скопирована', 'info')
-        close()
+        useSheet.getState().closeIf(req)
         return
       }
       toast(err.kind === 'vk' && (err.code === 900 || err.code === 902) ? `${f.name} принимает сообщения не от всех` : describeError(err), 'error')
-      setSending(null)
+      if (useSheet.getState().sheet === req) setSending(null)
     }
   }
 
@@ -259,7 +266,7 @@ function SendTrackBody({ req }: { req: Extract<SheetRequest, { kind: 'send-track
         ) : (
           found.slice(0, FRIENDS_SHOWN).map((f) => (
             <button key={f.id} type="button" className={s.friendRow} disabled={sending !== null} onClick={() => void send(f)}>
-              {f.photo ? <img className={s.friendPhoto} src={f.photo} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <span className={s.friendPhoto} />}
+              {f.photo ? <ServiceImage className={s.friendPhoto} src={f.photo} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <span className={s.friendPhoto} />}
               <span className={`${s.friendName} truncate`}>{f.name}</span>
               {sending === f.id && <Spinner size={16} />}
             </button>
@@ -296,13 +303,32 @@ function DevicesPreview() {
   )
 }
 
-function LinkDeviceBody() {
+function DevicesBody() {
+  const close = useSheet((x) => x.close)
+  return (
+    <>
+      <div className={s.sheetHead}>
+        <h2 className={s.sheetTitle}>
+          <span className={s.panelIcon}><MonitorSmartphone size={20} /></span>Устройства
+        </h2>
+        <IconButton size={32} label="Закрыть" onClick={close}><X size={18} /></IconButton>
+      </div>
+      <DevicesList />
+      <div className={s.sheetActions}>
+        <Button onClick={() => useSheet.getState().open({ kind: 'link-device' })}>Связать ещё</Button>
+        <Button variant="primary" onClick={close}>Готово</Button>
+      </div>
+    </>
+  )
+}
+
+function LinkDeviceBody({ initialCode }: { initialCode?: string }) {
   const close = useSheet((x) => x.close)
   return (
     <>
       <h2 className={s.sheetTitle}>Связать устройство</h2>
       <p className={s.sheetText}>Музыка будет переезжать между связанными устройствами, а одно станет пультом для другого.</p>
-      <LinkDevice onLinked={close} />
+      <LinkDevice onLinked={close} initialCode={initialCode} />
       <div className={s.sheetActions}>
         <Button onClick={close}>Готово</Button>
       </div>
@@ -434,10 +460,12 @@ function FeedbackBody({ req }: { req: Extract<SheetRequest, { kind: 'feedback' }
     try {
       await sendFeedback({ kind, message: trimmed, includeLog })
       toast('Спасибо! Обращение отправлено разработчику', 'added')
-      close()
+      useSheet.getState().closeIf(req)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      setBusy(false)
+      if (useSheet.getState().sheet === req) {
+        setError(err instanceof Error ? err.message : String(err))
+        setBusy(false)
+      }
     }
   }
 
@@ -623,12 +651,13 @@ function NotificationsBody({ initialTab = 'updates' }: { initialTab?: Notificati
 
               const rel = item.release
               const points = rel.notes ? splitNotes(rel.notes) : []
+              const sameVersion = Boolean(updater.version) && compareSemver(updater.version!, rel.version) === 0
+              const isRetryableError = item.isAvailable && updater.phase === 'error' && sameVersion
               const canInstall =
                 item.isAvailable &&
-                updater.phase === 'available' &&
-                Boolean(updater.version) &&
-                compareSemver(updater.version!, rel.version) === 0
-              const isDownloading = updater.phase === 'downloading' && Boolean(updater.version) && compareSemver(updater.version!, rel.version) === 0
+                (updater.phase === 'available' || updater.phase === 'error') &&
+                sameVersion
+              const isDownloading = updater.phase === 'downloading' && sameVersion
 
               return (
                 <div key={item.itemId} className={s.notifItem} data-new={isNew ? 'true' : undefined}>
@@ -663,7 +692,7 @@ function NotificationsBody({ initialTab = 'updates' }: { initialTab?: Notificati
                           close()
                         }}
                       >
-                        {isDownloading ? `Загрузка ${Math.round(updater.progress * 100)}%` : 'Установить обновление'}
+                        {isDownloading ? `Загрузка ${Math.round(updater.progress * 100)}%` : isRetryableError ? 'Повторить установку' : 'Установить обновление'}
                       </Button>
                     </div>
                   )}
@@ -759,7 +788,7 @@ export function Sheets() {
             {...releaseTheme}
             aria-label={titleId ? undefined : 'Диалог'}
             tabIndex={-1}
-            data-panel={sheet.kind === 'feedback' || sheet.kind === 'notifications' || sheet.kind === 'devices-preview' ? sheet.kind : undefined}
+            data-panel={sheet.kind === 'feedback' || sheet.kind === 'notifications' || sheet.kind === 'devices' || sheet.kind === 'devices-preview' ? sheet.kind : undefined}
             className={sheet.kind === 'notifications' || sheet.kind === 'share-stats' ? `${s.sheet} ${s.sheetWide}` : s.sheet}
             initial={reduced ? { opacity: 0 } : { y: 16, scale: 0.98, opacity: 0 }}
             animate={reduced ? { opacity: 1 } : { y: 0, scale: 1, opacity: 1 }}
@@ -780,16 +809,18 @@ export function Sheets() {
                 <CaptchaBody req={sheet} />
               ) : sheet.kind === 'send-track' ? (
                 <SendTrackBody req={sheet} />
+              ) : sheet.kind === 'devices' ? (
+                <DevicesBody />
               ) : sheet.kind === 'devices-preview' ? (
                 <DevicesPreview />
               ) : sheet.kind === 'link-device' ? (
-                <LinkDeviceBody />
+                <LinkDeviceBody initialCode={sheet.initialCode} />
               ) : sheet.kind === 'album-create' || sheet.kind === 'album-rename' ? (
                 <AlbumNameForm req={sheet} />
               ) : sheet.kind === 'album-share' ? (
                 <AlbumShareBody req={sheet} />
               ) : sheet.kind === 'album-join' ? (
-                <AlbumJoinBody />
+                <AlbumJoinBody req={sheet} initialCode={sheet.initialCode} />
               ) : sheet.kind === 'feedback' ? (
                 <FeedbackBody req={sheet} />
               ) : sheet.kind === 'notifications' ? (

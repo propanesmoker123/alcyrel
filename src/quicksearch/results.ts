@@ -1,4 +1,5 @@
 import type { QuickTrack } from '../lib/events'
+import { resolveArtworkSrc } from '../lib/artworkProxy'
 import { splitOwnFirst } from '../lib/search'
 import type { Track } from '../vk/models'
 
@@ -13,7 +14,7 @@ export function toQuickTrack(t: Track): QuickTrack {
     title: t.title,
     ...(t.subtitle ? { subtitle: t.subtitle } : {}),
     artist: t.artist,
-    cover: t.cover?.s,
+    cover: resolveArtworkSrc(t.cover?.s),
     duration: t.duration,
     explicit: t.explicit,
     playable: t.playable,

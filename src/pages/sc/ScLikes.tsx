@@ -1,10 +1,14 @@
-import { Heart, RotateCw } from 'lucide-react'
+import { Heart, RotateCw, Shuffle } from 'lucide-react'
+import { useMemo, useState } from 'react'
 import { ActionButton, Button } from '../../components/controls'
+import { ExpandableSearch } from '../../components/ExpandableSearch'
 import { EmptyState, TrackListSkeleton } from '../../components/cards'
+import { IconPlay } from '../../components/Icons'
 import { PageHeader } from '../../components/PageHeader'
 import { TrackList } from '../../components/TrackList'
-import { pluralRu } from '../../lib/format'
+import { filterTracks, pluralRu } from '../../lib/format'
 import { useRefetchOnFocus } from '../../lib/hooks'
+import { usePlayer } from '../../player/store'
 import * as sc from '../../sc/api'
 import { describeScError } from '../../sc/errors'
 import { scKeys, useAllCursorPages } from '../../sc/queries'
@@ -32,6 +36,9 @@ function LikesBody() {
   useRefetchOnFocus(() => {
     if (!q.isFetching) void q.refetch()
   }, me > 0)
+  const [filter, setFilter] = useState('')
+  const shown = useMemo(() => filterTracks(q.items, filter), [q.items, filter])
+  const playable = useMemo(() => shown.filter((t) => t.playable), [shown])
   const n = q.items.length
   if (!me) {
     return (
@@ -48,15 +55,40 @@ function LikesBody() {
         title="Лайки"
         subtitle={n ? `${n} ${pluralRu(n, 'трек', 'трека', 'треков')}${q.hasNextPage ? '…' : ''}` : undefined}
         actions={
-          <ActionButton label="Обновить список" disabled={q.isFetching} onClick={() => void q.refetch()}>
-            <RotateCw size={16} className={q.isFetching && !q.isLoading ? s.spin : undefined} aria-hidden />
-          </ActionButton>
+          <>
+            {n > 0 && (
+              <>
+                <ExpandableSearch label="Найти в лайках SoundCloud" value={filter} onChange={setFilter} />
+                <ActionButton
+                  primary
+                  label="Слушать"
+                  disabled={!playable.length}
+                  onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: false, source: { kind: 'list', service: 'sc', label: 'Лайки SoundCloud' } })}
+                >
+                  <IconPlay size={16} aria-hidden />
+                </ActionButton>
+                <ActionButton
+                  label="Перемешать"
+                  disabled={!playable.length}
+                  onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: true, source: { kind: 'list', service: 'sc', label: 'Лайки SoundCloud' } })}
+                >
+                  <Shuffle size={17} aria-hidden />
+                </ActionButton>
+              </>
+            )}
+            <ActionButton label="Обновить список" disabled={q.isFetching} onClick={() => void q.refetch()}>
+              <RotateCw size={16} className={q.isFetching && !q.isLoading ? s.spin : undefined} aria-hidden />
+            </ActionButton>
+          </>
         }
       />
       {q.isLoading && <TrackListSkeleton rows={10} />}
       {q.isError && !n && <EmptyState title="Лайки не загрузились" text={describeScError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />}
       {q.data && !n && !q.isError && <EmptyState icon={<Heart size={26} />} title="Лайков пока нет" />}
-      {n > 0 && <TrackList tracks={q.items} showAlbum={false} />}
+      {n > 0 && shown.length === 0 && (
+        <EmptyState title="Совпадений нет" action={<Button onClick={() => setFilter('')}>Очистить фильтр</Button>} />
+      )}
+      {shown.length > 0 && <TrackList tracks={shown} showAlbum={false} />}
     </>
   )
 }

@@ -13,12 +13,13 @@ export type SheetRequest =
   | { kind: 'confirm'; title: string; message: string; confirmLabel: string; danger?: boolean; onConfirm: () => void | Promise<void> }
   | { kind: 'captcha'; img: string; resolve: (key: string | null) => void }
   | { kind: 'send-track'; track: Track }
-  | { kind: 'link-device' }
+  | { kind: 'link-device'; initialCode?: string }
+  | { kind: 'devices' }
   | { kind: 'devices-preview' }
   | { kind: 'album-create'; addTracks?: Track[] }
   | { kind: 'album-rename'; id: string }
   | { kind: 'album-share'; id: string }
-  | { kind: 'album-join' }
+  | { kind: 'album-join'; initialCode?: string }
   | { kind: 'feedback'; defaultKind?: FeedbackKind }
   | { kind: 'notifications'; initialTab?: NotificationTab }
   | { kind: 'sc-google-help' }
@@ -31,6 +32,7 @@ interface SheetState {
   seq: number
   open(s: SheetRequest): void
   close(): void
+  closeIf(target: SheetRequest): void
 }
 
 export const useSheet = create<SheetState>((set, get) => ({
@@ -46,6 +48,9 @@ export const useSheet = create<SheetState>((set, get) => ({
     const cur = get().sheet
     if (cur?.kind === 'captcha') cur.resolve(null)
     set({ sheet: null })
+  },
+  closeIf: (target) => {
+    if (get().sheet === target) get().close()
   },
 }))
 

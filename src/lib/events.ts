@@ -25,6 +25,12 @@ export const EV = {
   quickPlay: 'quick:play',
   /** Rust → main: browser returned to Alcyrel via `nocturne://auth/...`. */
   authReturned: 'auth:returned',
+  /** Rust → main: app deep link (`nocturne://album?code=...`, `nocturne://link?code=...`). */
+  deepLink: 'deep:link',
+  /** Rust → main: graceful quit request; main flushes persisted state and calls `app_quit_ready`. */
+  appBeforeQuit: 'app:before-quit',
+  /** Rust → main: tray button requests opening quick search through main's auth/preload guard. */
+  trayOpenSearch: 'tray:open-search',
   sessionReady: 'session:ready',
   sessionLoggedOut: 'session:logged-out',
   /** VK login window was closed by the user before finishing sign-in. */
@@ -104,6 +110,8 @@ export interface QuickQuery {
   /** Grows with every keystroke; answers to older queries are dropped. */
   seq: number
   q: string
+  /** Optional platform override switched inside Quick Search (via Tab / chips). */
+  service?: ServiceId
 }
 
 export interface QuickResults {
@@ -113,6 +121,8 @@ export interface QuickResults {
   others: QuickTrack[]
   /** Active service whose catalog was searched. */
   service?: ServiceId
+  /** Services ready to search right now in Quick Search. */
+  availableServices?: ServiceId[]
   /** True while SoundCloud likes beyond the first cursor page are still loading into the shared cache. */
   ownPartial?: boolean
   /** Still waiting for the library or VK. */

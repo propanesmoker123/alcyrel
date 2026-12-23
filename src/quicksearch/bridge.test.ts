@@ -54,19 +54,29 @@ test('quick search prompts for sign-in and skips catalog requests while signed o
   expect(displayed()).toMatchObject({ loading: false, own: [], others: [], error: expect.stringContaining('Войдите в аккаунт') })
 })
 
-test('quick search prompts for YouTube sign-in and skips YouTube search when signed out', () => {
+test('quick search supports YouTube guest search even when signed out', async () => {
   h.service.current = 'youtube'
   h.yt.phase = 'signed-out'
+  h.ytSearch.mockResolvedValueOnce({ videos: [] })
   query('clip')
 
-  expect(h.ytSearch).not.toHaveBeenCalled()
-  expect(displayed()).toMatchObject({
-    service: 'youtube',
-    loading: false,
-    own: [],
-    others: [],
-    error: expect.stringContaining('Войдите в аккаунт'),
-  })
+  await vi.waitFor(() => expect(h.ytSearch).toHaveBeenCalledWith('clip'))
+  await vi.waitFor(() =>
+    expect(displayed()).toMatchObject({
+      service: 'youtube',
+      loading: false,
+      error: null,
+    }),
+  )
+})
+
+test('quick search allows switching service via query override', async () => {
+  h.service.current = 'vk'
+  h.ytSearch.mockResolvedValueOnce({ videos: [] })
+  h.listener.get(EV.quickQuery)?.({ payload: { q: 'override-clip', seq: 2, service: 'youtube' } })
+
+  await vi.waitFor(() => expect(h.ytSearch).toHaveBeenCalledWith('override-clip'))
+  await vi.waitFor(() => expect(displayed()).toMatchObject({ service: 'youtube', loading: false, error: null }))
 })
 
 test('quick search discards a reply from the previous account', async () => {

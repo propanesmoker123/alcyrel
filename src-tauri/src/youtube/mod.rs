@@ -148,8 +148,7 @@ impl YouTubeState {
         true
     }
 
-    /// Updates rotated YouTube session cookies in memory when the session generation still matches.
-    /// Returns `true` when the caller should also persist the updated jar to Windows Credential Manager.
+    /// Replaces in-memory cookies when an authoritative full cookie jar arrives (e.g. from Alcyrel bridge).
     pub(super) fn apply_rotated_cookies(
         &self,
         expected_gen: u64,
@@ -168,6 +167,64 @@ impl YouTubeState {
             g.last_cookie_save = Some(Instant::now());
         }
         should_persist
+    }
+
+    /// Atomically merges `Set-Cookie` headers into the latest in-memory cookie jar when the
+    /// session generation still matches, preventing parallel requests from overwriting each other's
+    /// rotated `*PSIDTS` / `SIDCC` tokens.
+    pub(super) fn merge_set_cookie_headers_atomic(
+        &self,
+        expected_gen: u64,
+        set_cookies: &[String],
+        now: i64,
+        force_save: bool,
+    ) -> Option<Vec<YtStoredCookie>> {
+        if set_cookies.is_empty() {
+            return None;
+        }
+        let mut g = self.lock_inner();
+        if g.generation != expected_gen {
+            return None;
+        }
+        let current = g.cookies.as_deref()?;
+        let merged = auth::merge_set_cookie_headers(current, set_cookies, now)?;
+        g.cookies = Some(merged.clone());
+        let should_persist = force_save
+            || g.last_cookie_save
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(25));
+        if should_persist {
+            g.last_cookie_save = Some(Instant::now());
+            Some(merged)
+        } else {
+            None
+        }
+    }
+
+    /// Atomically merges rotated cookies pulled from the `yt-player` WebView2 into the latest
+    /// in-memory cookie jar, returning the merged jar if persistence is due.
+    pub(super) fn merge_rotated_with<F>(
+        &self,
+        expected_gen: u64,
+        force_save: bool,
+        merger: F,
+    ) -> Option<(Vec<YtStoredCookie>, bool)>
+    where
+        F: FnOnce(&[YtStoredCookie]) -> Option<Vec<YtStoredCookie>>,
+    {
+        let mut g = self.lock_inner();
+        if g.generation != expected_gen {
+            return None;
+        }
+        let current = g.cookies.as_deref()?;
+        let merged = merger(current)?;
+        g.cookies = Some(merged.clone());
+        let should_persist = force_save
+            || g.last_cookie_save
+                .is_none_or(|t| t.elapsed() >= Duration::from_secs(25));
+        if should_persist {
+            g.last_cookie_save = Some(Instant::now());
+        }
+        Some((merged, should_persist))
     }
 
     fn update_channel_id(&self, channel_id: &str) -> Option<YtUser> {
@@ -228,8 +285,8 @@ fn spawn_cookie_keepalive(app: &AppHandle) {
             let (Some(cks), gen) = st.cookies_and_generation() else {
                 continue;
             };
-            if let Some(rotated) = ping_cookie_rotation(&http, &cks).await {
-                if st.apply_rotated_cookies(gen, rotated.clone(), true) {
+            if let Some(set_cookies) = ping_cookie_rotation_headers(&http, &cks).await {
+                if let Some(rotated) = st.merge_set_cookie_headers_atomic(gen, &set_cookies, now_secs(), true) {
                     persist_cookies_async(rotated);
                 }
             }
@@ -280,19 +337,29 @@ fn cookie_values_equal(a: &[YtStoredCookie], b: &[YtStoredCookie]) -> bool {
 
 pub fn init(app: &AppHandle) {
     spawn_cookie_keepalive(app);
-    let Some(saved) = auth::load_cookies() else {
-        if crate::extension_bridge::is_youtube_sync_paired(app) {
-            crate::extension_bridge::request_youtube_sync(app);
-        }
-        return;
-    };
-    let cached_profile = auth::load_profile();
-    let st = app.state::<YouTubeState>();
-    let gen = st.set_checking(saved.clone(), cached_profile.clone());
-    emit_status(app);
     let app_bg = app.clone();
     tauri::async_runtime::spawn(async move {
+        let (saved, cached_profile) = tokio::task::spawn_blocking(|| {
+            (auth::load_cookies(), auth::load_profile())
+        })
+        .await
+        .unwrap_or((None, None));
+
+        let Some(saved) = saved else {
+            if crate::extension_bridge::is_youtube_sync_paired(&app_bg) {
+                crate::extension_bridge::request_youtube_sync(&app_bg);
+            }
+            return;
+        };
+
         let st = app_bg.state::<YouTubeState>();
+        // If another login/sync already established a session while Credential Manager was loading, do not clobber it.
+        if st.status().state != YtPhase::SignedOut {
+            return;
+        }
+        let gen = st.set_checking(saved.clone(), cached_profile.clone());
+        emit_status(&app_bg);
+
         let http = app_bg.state::<Http>();
         match verify_saved_session(&http, &saved, cached_profile.as_ref()).await {
             SessionVerifyOutcome::Active {
@@ -301,9 +368,10 @@ pub fn init(app: &AppHandle) {
                 cookies_changed,
             } => {
                 if cookies_changed {
-                    let _ = auth::save_cookies(&active_cookies);
+                    persist_cookies_async(active_cookies.clone());
                 }
-                auth::save_profile(&user);
+                let user_to_save = user.clone();
+                let _ = tokio::task::spawn_blocking(move || auth::save_profile(&user_to_save)).await;
                 if st.commit_signed_in(gen, active_cookies, user) {
                     crate::extension_bridge::clear_youtube_needs_sync(&app_bg);
                     crate::journal::write("youtube", "restored saved YouTube session");
@@ -313,10 +381,11 @@ pub fn init(app: &AppHandle) {
             SessionVerifyOutcome::ExplicitlyLoggedOut => {
                 if crate::extension_bridge::is_youtube_sync_paired(&app_bg) {
                     // Chrome DBSC likely rotated __Secure-1PSIDTS while Alcyrel was closed.
-                    // Request fresh cookies from Alcyrel Мост and wait up to 65 seconds
-                    // (covering a full 1-minute chrome.alarms heartbeat cycle) before showing SignedOut.
+                    // Request fresh cookies from Alcyrel Мост and wait up to 130 seconds
+                    // (covering the 2-minute offline backoff cycle of extension 1.2.2 and 1-minute cycle of 1.2.1)
+                    // before showing SignedOut. Guest browsing remains immediately usable meanwhile.
                     crate::extension_bridge::request_youtube_sync(&app_bg);
-                    for _ in 0..130 {
+                    for _ in 0..260 {
                         tokio::time::sleep(Duration::from_millis(500)).await;
                         let (_, cur_gen) = st.cookies_and_generation();
                         if cur_gen != gen || st.status().state == YtPhase::SignedIn {
@@ -327,7 +396,7 @@ pub fn init(app: &AppHandle) {
                     if cur_gen != gen {
                         return;
                     }
-                    auth::clear_cookies();
+                    let _ = tokio::task::spawn_blocking(auth::clear_cookies).await;
                     st.sign_out();
                     crate::journal::write(
                         "youtube",
@@ -335,7 +404,7 @@ pub fn init(app: &AppHandle) {
                     );
                     emit_status(&app_bg);
                 } else {
-                    auth::clear_cookies();
+                    let _ = tokio::task::spawn_blocking(auth::clear_cookies).await;
                     st.sign_out();
                     crate::journal::write("youtube", "saved YouTube session expired, signed out");
                     emit_status(&app_bg);
@@ -384,14 +453,17 @@ pub async fn apply_background_sync_cookies(
             }
         }
         if st.apply_rotated_cookies(gen, compacted.clone(), true) {
-            let _ = auth::save_cookies(&compacted);
+            persist_cookies_async(compacted);
             crate::extension_bridge::clear_youtube_needs_sync(app);
             crate::journal::write("youtube", "synced fresh YouTube cookies from Alcyrel bridge");
             return Ok(true);
         }
     }
 
-    let cached_profile = auth::load_profile();
+    let cached_profile = tokio::task::spawn_blocking(auth::load_profile)
+        .await
+        .ok()
+        .flatten();
     match verify_saved_session(&http, &compacted, cached_profile.as_ref()).await {
         SessionVerifyOutcome::Active {
             user,
@@ -472,8 +544,8 @@ async fn mint_client_visitor_data(
     ua: &str,
 ) -> Option<String> {
     let resp = http
-        .client
         .post(format!("{YT_ORIGIN}/youtubei/v1/visitor_id?prettyPrint=false"))
+        .ok()?
         .header(reqwest::header::USER_AGENT, ua)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .timeout(Duration::from_secs(8))
@@ -534,8 +606,8 @@ async fn ensure_visitor_data(http: &Http, st: &YouTubeState) -> Option<String> {
     let mut found = mint_client_visitor_data(http, "WEB", WEB_CLIENT_VERSION, &ua).await;
     if found.is_none() {
         if let Ok(resp) = http
-            .client
             .get("https://www.youtube.com/?hl=ru&gl=RU")
+            .ok()?
             .header(reqwest::header::USER_AGENT, &ua)
             .header(reqwest::header::ACCEPT_LANGUAGE, "ru-RU,ru;q=0.9,en;q=0.8")
             .timeout(Duration::from_secs(10))
@@ -579,15 +651,15 @@ fn extract_set_cookie_headers(headers: &reqwest::header::HeaderMap) -> Vec<Strin
         .collect()
 }
 
-async fn ping_cookie_rotation(http: &Http, cookies: &[YtStoredCookie]) -> Option<Vec<YtStoredCookie>> {
+async fn ping_cookie_rotation_headers(http: &Http, cookies: &[YtStoredCookie]) -> Option<Vec<String>> {
     let now = now_secs();
     let ck_hdr = auth::cookie_header(cookies, now);
     if ck_hdr.is_empty() {
         return None;
     }
     let resp = http
-        .client
         .get("https://www.youtube.com/sw.js_data")
+        .ok()?
         .header(reqwest::header::USER_AGENT, http.user_agent())
         .header(reqwest::header::ACCEPT_LANGUAGE, "ru-RU,ru;q=0.9,en;q=0.8")
         .header(reqwest::header::REFERER, "https://www.youtube.com/")
@@ -597,6 +669,11 @@ async fn ping_cookie_rotation(http: &Http, cookies: &[YtStoredCookie]) -> Option
         .await
         .ok()?;
     let set_cookies = extract_set_cookie_headers(resp.headers());
+    (!set_cookies.is_empty()).then_some(set_cookies)
+}
+
+async fn ping_cookie_rotation(http: &Http, cookies: &[YtStoredCookie]) -> Option<Vec<YtStoredCookie>> {
+    let set_cookies = ping_cookie_rotation_headers(http, cookies).await?;
     auth::merge_set_cookie_headers(cookies, &set_cookies, now_secs())
 }
 
@@ -620,8 +697,8 @@ async fn innertube_web_post_with_headers(
     let url = format!("{YT_ORIGIN}/youtubei/v1/{endpoint}?prettyPrint=false");
     let ua = http.user_agent();
     let mut req = http
-        .client
-        .post(&url)
+        .post(url)
+        .map_err(|_| "Некорректный адрес YouTube.")?
         .header(reqwest::header::USER_AGENT, &ua)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .header(reqwest::header::ACCEPT_LANGUAGE, "ru-RU,ru;q=0.9,en;q=0.8")
@@ -659,11 +736,9 @@ async fn innertube_web_post_with_headers(
         .map_err(|_| "Не удалось подключиться к YouTube. Проверьте соединение с интернетом.".to_string())?;
 
     let set_cookies = extract_set_cookie_headers(resp.headers());
-    if let (Some(cks), Some(st), Some(gen)) = (cookies, state, gen_before) {
-        if let Some(rotated) = auth::merge_set_cookie_headers(cks, &set_cookies, now_secs()) {
-            if st.apply_rotated_cookies(gen, rotated.clone(), false) {
-                persist_cookies_async(rotated);
-            }
+    if let (Some(_), Some(st), Some(gen)) = (cookies, state, gen_before) {
+        if let Some(rotated) = st.merge_set_cookie_headers_atomic(gen, &set_cookies, now_secs(), false) {
+            persist_cookies_async(rotated);
         }
     }
 
@@ -1864,8 +1939,8 @@ async fn query_player_client(
 ) -> Result<Value, String> {
     let url = format!("{YT_ORIGIN}/youtubei/v1/player?prettyPrint=false");
     let mut req = http
-        .client
-        .post(&url)
+        .post(url)
+        .map_err(|_| "Некорректный адрес YouTube.")?
         .header(reqwest::header::USER_AGENT, ua)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
         .timeout(Duration::from_secs(14));
@@ -2171,8 +2246,8 @@ fn android_vr_client_json(visitor_data: Option<&str>) -> Value {
     client
 }
 
-fn should_fallback_to_webview(signed_in: bool, last_status: &str) -> bool {
-    signed_in || last_status == "OK"
+fn should_fallback_to_webview(signed_in: bool, last_status: &str, last_reason: &str) -> bool {
+    signed_in || last_status == "OK" || is_bot_check_reason(last_reason)
 }
 
 async fn resolve_stream(
@@ -2248,11 +2323,10 @@ async fn resolve_stream(
         .and_then(extract_formats)
         .map(|f| (f, VISIONOS_UA));
 
-    // When direct InnerTube is already bot-gated on a VPN/datacenter IP and the user is signed in,
-    // skip slow doomed retries (fresh visitorData / auth VISIONOS / ANDROID_VR) and fall back
-    // directly to the authenticated child WebView2 player.
+    // When direct InnerTube is already bot-gated on a VPN/datacenter IP, skip slow doomed
+    // retries (fresh visitorData / auth VISIONOS / ANDROID_VR) and fall back directly to the
+    // child WebView2 player (signed-in /watch or guest /yt/embed).
     let skip_direct_retries = chosen.is_none()
-        && cookies.is_some()
         && is_bot_check_reason(&last_reason)
         && ios_res.as_ref().ok().and_then(extract_formats).is_none();
 
@@ -2365,7 +2439,7 @@ async fn resolve_stream(
             last_reason.as_str()
         };
         let auth_note = auth_err.as_deref().unwrap_or("none");
-        if should_fallback_to_webview(signed_in, &last_status) {
+        if should_fallback_to_webview(signed_in, &last_status, &last_reason) {
             crate::journal::write(
                 "youtube",
                 &format!(
@@ -2527,7 +2601,7 @@ pub async fn yt_captions(
     let mut u = url::Url::parse(&base_url).map_err(|_| "Некорректный URL субтитров.")?;
     u.query_pairs_mut().append_pair("fmt", "json3");
     let mut resp = http
-        .client
+        .client_for_url(&u)
         .get(u)
         .header(reqwest::header::USER_AGENT, IOS_UA)
         .timeout(Duration::from_secs(12))
@@ -2849,7 +2923,7 @@ mod tests {
             for range in ["bytes=0-65535", "bytes=524288-1572863", "bytes=1572864-2097151"] {
                 let resp = st
                     .streamer()
-                    .serve("GET", audio_u.path(), Some(range), None, false)
+                    .serve(&http.network, "GET", audio_u.path(), Some(range), None, false)
                     .await;
                 assert_eq!(
                     resp.status().as_u16(),
@@ -2864,7 +2938,7 @@ mod tests {
                 for range in ["bytes=0-65535", "bytes=524288-1572863"] {
                     let resp = st
                         .streamer()
-                        .serve("GET", video_u.path(), Some(range), None, false)
+                        .serve(&http.network, "GET", video_u.path(), Some(range), None, false)
                         .await;
                     assert_eq!(
                         resp.status().as_u16(),
@@ -2943,12 +3017,27 @@ mod tests {
 
     #[test]
     fn webview_fallback_decision_respects_auth_and_status() {
-        assert!(should_fallback_to_webview(true, "LOGIN_REQUIRED"));
-        assert!(should_fallback_to_webview(true, "UNPLAYABLE"));
-        assert!(should_fallback_to_webview(true, "OK"));
-        assert!(should_fallback_to_webview(false, "OK"));
-        assert!(!should_fallback_to_webview(false, "LOGIN_REQUIRED"));
-        assert!(!should_fallback_to_webview(false, "UNPLAYABLE"));
+        assert!(should_fallback_to_webview(true, "LOGIN_REQUIRED", ""));
+        assert!(should_fallback_to_webview(true, "UNPLAYABLE", ""));
+        assert!(should_fallback_to_webview(true, "OK", ""));
+        assert!(should_fallback_to_webview(false, "OK", ""));
+        assert!(should_fallback_to_webview(
+            false,
+            "LOGIN_REQUIRED",
+            "Войдите в аккаунт, чтобы подтвердить, что вы не бот"
+        ));
+        assert!(should_fallback_to_webview(
+            false,
+            "LOGIN_REQUIRED",
+            "Sign in to confirm you're not a bot"
+        ));
+        assert!(!should_fallback_to_webview(false, "LOGIN_REQUIRED", "Private video"));
+        assert!(!should_fallback_to_webview(false, "LOGIN_REQUIRED", ""));
+        assert!(!should_fallback_to_webview(
+            false,
+            "UNPLAYABLE",
+            "Видео недоступно в вашей стране"
+        ));
     }
 
     #[test]

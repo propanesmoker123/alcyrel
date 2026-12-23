@@ -53,7 +53,7 @@ export function HotkeyInput({ value, conflict, failed, onChange, label }: Props)
       aria-pressed={listening}
       data-listening={listening || undefined}
       data-conflict={conflict || failed || undefined}
-      title={failed ? 'Сочетание занято другой программой' : conflict ? 'Это сочетание уже назначено другому действию' : 'Нажмите, чтобы изменить'}
+      data-tip={failed ? 'Сочетание занято другой программой' : conflict ? 'Это сочетание уже назначено другому действию' : 'Нажмите, чтобы изменить'}
       onClick={() => setListening((v) => !v)}
       onBlur={() => setListening(false)}
     >

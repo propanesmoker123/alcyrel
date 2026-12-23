@@ -9,6 +9,7 @@ import { usePlayer } from '../player/store'
 import { describeError } from '../vk/errors'
 import { serviceOf } from '../vk/models'
 import { getYouTubeCaptions } from '../youtube/api'
+import { useYtLocal } from '../youtube/localStore'
 import { findLyrics, lyricsProblem } from './lyrics'
 import { lyricsQueryKey } from '../lyrics/cache'
 import { checkedLyrics } from '../lyrics/quality'
@@ -19,6 +20,7 @@ export { QueuePanel } from './QueuePanel'
 
 export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
   const track = usePlayer((p) => p.current)
+  const ytCaptionLang = useYtLocal((y) => y.captionLang)
   const isYt = !!track && serviceOf(track) === 'youtube'
   const fromVk = !!track && serviceOf(track) !== 'vk'
   const [refreshingKey, setRefreshingKey] = useState<string | null>(null)
@@ -37,8 +39,8 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
     gcTime: 3 * 60_000,
   })
   const captionsQ = useQuery({
-    queryKey: ['yt-captions', track?.key],
-    queryFn: async () => checkedLyrics(await getYouTubeCaptions(track!), track!.duration),
+    queryKey: ['yt-captions', track?.key, ytCaptionLang ?? ''],
+    queryFn: async () => checkedLyrics(await getYouTubeCaptions(track!, ytCaptionLang), track!.duration),
     enabled: isYt && !!track,
     staleTime: Infinity,
   })
@@ -58,8 +60,9 @@ export function LyricsPanel({ theater }: { theater?: boolean } = {}) {
       const fresh = await findLyrics(target, { force: true })
       queryClient.setQueryData(lyricsQueryKey(target), fresh)
       if (serviceOf(target) === 'youtube') {
-        const freshCaps = checkedLyrics(await getYouTubeCaptions(target), target.duration)
-        if (freshCaps?.lines.length) queryClient.setQueryData(['yt-captions', target.key], freshCaps)
+        const lang = useYtLocal.getState().captionLang
+        const freshCaps = checkedLyrics(await getYouTubeCaptions(target, lang), target.duration)
+        if (freshCaps?.lines.length) queryClient.setQueryData(['yt-captions', target.key, lang ?? ''], freshCaps)
       }
     } catch {
       /* keep previous lyrics or empty state on transient refresh error */

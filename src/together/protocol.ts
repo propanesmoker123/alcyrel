@@ -15,6 +15,7 @@ export type ListenerState = 'connecting' | 'listening' | 'paused' | 'unavailable
 export interface WireTrack {
   owner: number
   id: number
+  service?: 'vk' | 'sc' | 'spotify' | 'youtube'
   accessKey?: string
   title: string
   artist: string
@@ -55,7 +56,17 @@ export function wireTrack(v: unknown): WireTrack | null | undefined {
   if (!int(v.owner, -Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER) || !int(v.id, 0, Number.MAX_SAFE_INTEGER)) return undefined
   if (title === null || artist === null || !num(v.duration, 0, MAX_SECONDS)) return undefined
   if (v.accessKey !== undefined && !(typeof v.accessKey === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(v.accessKey))) return undefined
-  return { owner: v.owner, id: v.id, ...(v.accessKey ? { accessKey: v.accessKey as string } : {}), title, artist, duration: v.duration }
+  if (v.service !== undefined && v.service !== 'vk' && v.service !== 'sc' && v.service !== 'spotify' && v.service !== 'youtube') return undefined
+  const service = v.service === 'vk' || v.service === 'sc' || v.service === 'spotify' || v.service === 'youtube' ? v.service : undefined
+  return {
+    owner: v.owner,
+    id: v.id,
+    ...(service ? { service } : {}),
+    ...(v.accessKey ? { accessKey: v.accessKey as string } : {}),
+    title,
+    artist,
+    duration: v.duration,
+  }
 }
 
 /** The message, cleaned, or null when it must be ignored. */

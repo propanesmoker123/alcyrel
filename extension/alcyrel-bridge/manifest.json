@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Alcyrel Мост",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "description": "Защищённый мост входа и автосинка YouTube, VK, Spotify и SoundCloud для Alcyrel (Native Messaging, без паролей).",
   "permissions": [
     "cookies",

@@ -7,6 +7,7 @@ mod http;
 mod island;
 mod journal;
 mod lyrics;
+mod net_proxy;
 mod oauth_loopback;
 mod session_cookies;
 #[cfg(windows)]
@@ -27,8 +28,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager, WindowEvent};
 
 static MAIN_VISIBLE: AtomicBool = AtomicBool::new(true);
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static QUIT_READY_NOTIFY: std::sync::OnceLock<std::sync::Arc<tokio::sync::Notify>> =
+    std::sync::OnceLock::new();
 /// Serializes multi-chunk Windows Credential Manager (`CredWriteW` / `CredReadW` / `CredDeleteW`) bursts across threads.
 pub(crate) static KEYRING_IO_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn quit_notify() -> std::sync::Arc<tokio::sync::Notify> {
+    std::sync::Arc::clone(QUIT_READY_NOTIFY.get_or_init(|| std::sync::Arc::new(tokio::sync::Notify::new())))
+}
+
+/// Gives the main window a brief window (up to 600ms) to flush pending async IPC storage writes
+/// before tearing down the process. If the main window is absent or unresponsive, exits cleanly
+/// after the deadline.
+fn request_graceful_quit(app: tauri::AppHandle) {
+    if QUITTING.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    if let Some(main) = app.get_window("main") {
+        let _ = main.hide();
+        emit_main_visibility(&app, false);
+        let notify = quit_notify();
+        let _ = app.emit_to("main", "app:before-quit", ());
+        tauri::async_runtime::spawn(async move {
+            let _ = tokio::time::timeout(std::time::Duration::from_millis(600), notify.notified()).await;
+            app.exit(0);
+        });
+    } else {
+        app.exit(0);
+    }
+}
 
 fn update_visibility_flag(flag: &AtomicBool, visible: bool) -> bool {
     flag.swap(visible, Ordering::AcqRel) != visible
@@ -72,6 +101,27 @@ pub(crate) async fn clear_webview_profile(view: &tauri::Webview) -> Result<(), S
 #[cfg(not(windows))]
 pub(crate) async fn clear_webview_profile(view: &tauri::Webview) -> Result<(), String> {
     view.clear_all_browsing_data().map_err(|error| error.to_string())
+}
+
+#[cfg(windows)]
+fn disable_browser_accelerators(view: &tauri::Webview) {
+    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+    use windows::core::Interface;
+
+    let _ = view.with_webview(|platform| {
+        unsafe {
+            if let Ok(settings) = platform
+                .controller()
+                .CoreWebView2()
+                .and_then(|core| core.Settings())
+                .and_then(|s| s.cast::<ICoreWebView2Settings3>())
+            {
+                // Disables Edge's built-in Ctrl+F / F3 / Ctrl+P / F7 browser overlays while
+                // keeping standard text-editing keys (Ctrl+C/V/X/A/Z) and JS keydown intact.
+                let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false);
+            }
+        }
+    });
 }
 
 #[cfg(windows)]
@@ -381,7 +431,80 @@ async fn window_fullscreen(app: tauri::AppHandle, fullscreen: Option<bool>) -> R
 
 #[tauri::command]
 fn app_quit(app: tauri::AppHandle) {
-    app.exit(0);
+    request_graceful_quit(app);
+}
+
+#[tauri::command]
+fn app_quit_ready() {
+    quit_notify().notify_one();
+}
+
+const SECRET_STORE_SERVICE: &str = "Nocturne";
+
+fn secret_store_account(key: &str) -> Option<&'static str> {
+    match key {
+        "album-keys" => Some("alcyrel-album-keys"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+async fn secret_store_get(window: tauri::Webview, key: String) -> Result<Option<String>, String> {
+    if window.label() != "main" {
+        return Err("Команда доступна только в главном окне".into());
+    }
+    let Some(account) = secret_store_account(&key) else {
+        return Err("Неподдерживаемый ключ хранилища".into());
+    };
+    tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            let _kr = KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            match keyring::Entry::new(SECRET_STORE_SERVICE, account).and_then(|e| e.get_password()) {
+                Ok(v) if !v.is_empty() => Ok(Some(v)),
+                Ok(_) | Err(keyring::Error::NoEntry) => Ok(None),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = account;
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn secret_store_set(window: tauri::Webview, key: String, value: Option<String>) -> Result<(), String> {
+    if window.label() != "main" {
+        return Err("Команда доступна только в главном окне".into());
+    }
+    let Some(account) = secret_store_account(&key) else {
+        return Err("Неподдерживаемый ключ хранилища".into());
+    };
+    tokio::task::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
+            let _kr = KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = keyring::Entry::new(SECRET_STORE_SERVICE, account).map_err(|e| e.to_string())?;
+            match value.filter(|v| !v.is_empty()) {
+                Some(v) => entry.set_password(&v).map_err(|e| e.to_string()),
+                None => match entry.delete_credential() {
+                    Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+                    Err(e) => Err(e.to_string()),
+                },
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (account, value);
+            Ok(())
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[cfg(windows)]
@@ -446,6 +569,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             vk::vk_api,
             proxy::proxy_fetch,
+            net_proxy::proxy_get_config,
+            net_proxy::proxy_set_config,
+            net_proxy::proxy_test,
             lyrics::lyrics_fetch,
             session::session_status,
             session::session_login,
@@ -453,6 +579,7 @@ pub fn run() {
             vk_oauth::session_browser_cancel,
             session::session_logout,
             deep_link::deep_link_take_return,
+            deep_link::deep_link_take_app_link,
             sc::sc_status,
             sc::login::sc_login,
             sc::oauth::sc_browser_login,
@@ -504,6 +631,9 @@ pub fn run() {
             window_fullscreen,
             window_is_fullscreen,
             app_quit,
+            app_quit_ready,
+            secret_store_get,
+            secret_store_set,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => match window.label() {
@@ -522,7 +652,8 @@ pub fn run() {
                             emit_main_visibility(window.app_handle(), false);
                         }
                     } else {
-                        window.app_handle().exit(0);
+                        api.prevent_close();
+                        request_graceful_quit(window.app_handle().clone());
                     }
                 }
                 _ => {}
@@ -542,17 +673,21 @@ pub fn run() {
             _ => {}
         })
         .setup(|app| {
+            app.state::<http::Http>().network.initialize(app.handle())?;
             journal::init(app.handle());
             browser_login::init_in_background(app.handle());
             extension_bridge::init_in_background(app.handle());
             if let Err(e) = deep_link::register_protocol() {
                 journal::write("app", &format!("protocol register failed: {e}"));
             }
-            if let Some(w) = app.get_window("main") {
+            if let Some(w) = app.get_webview_window("main") {
+                #[cfg(windows)]
+                disable_browser_accelerators(w.as_ref());
                 w.show()?;
             }
-            let _ = vk_oauth::restore(app.handle());
-            session::create_window(app.handle())?;
+            if !vk_oauth::restore(app.handle()) {
+                session::create_window(app.handle())?;
+            }
             sc::init(app.handle());
             youtube::init(app.handle());
             let launch_args: Vec<String> = std::env::args().collect();

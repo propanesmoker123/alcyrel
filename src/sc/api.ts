@@ -435,7 +435,7 @@ export async function getComments(trackId: number): Promise<{ trackId: number; c
   return { trackId, comments: (raw.collection ?? []).map(normalizeScComment).filter((c): c is ScComment => !!c) }
 }
 
-export async function search(q: string): Promise<{ tracks: Track[]; users: ScUser[]; playlists: Playlist[] }> {
+export async function search(q: string): Promise<{ tracks: Track[]; users: ScUser[]; playlists: Playlist[]; tracksNext?: string }> {
   const term = encodeURIComponent(q)
   const path = (kind: string, limit: number) => browserAccount ? `/${kind}?q=${term}&${partitioned(limit)}` : `/search/${kind}?q=${term}&limit=${limit}`
   const [tracks, users, playlists] = await Promise.allSettled([
@@ -450,6 +450,15 @@ export async function search(q: string): Promise<{ tracks: Track[]; users: ScUse
     tracks: tracks.status === 'fulfilled' ? fullOnes(tracks.value?.collection ?? []).map(track) : [],
     users: users.status === 'fulfilled' ? (users.value?.collection ?? []).map(normalizeScUser) : [],
     playlists: playlists.status === 'fulfilled' ? (playlists.value?.collection ?? []).map(normalizeScPlaylist) : [],
+    tracksNext: tracks.status === 'fulfilled' ? nextPath(tracks.value?.next_href) : undefined,
+  }
+}
+
+export async function searchTracksNext(cursor: string): Promise<ScPage<Track>> {
+  const page = await readPage<RawScTrack>(cursor)
+  return {
+    items: fullOnes(page.collection ?? []).map(track),
+    next: nextPath(page.next_href),
   }
 }
 

@@ -131,8 +131,9 @@ export const clearTogetherError = () => useTogether.setState({ error: null })
 const myName = () => useSession.getState().user?.name?.trim().split(/\s+/)[0] || 'Слушатель'
 
 export function toWire(t: Track): WireTrack {
-  // Non-VK tracks (SoundCloud/Spotify) are announced by name only (owner 0: no VK owner), their id keeping two apart
-  if (serviceOf(t) !== 'vk') return { owner: 0, id: t.id, title: t.title.slice(0, 200), artist: t.artist.slice(0, 200), duration: Math.min(Math.max(0, t.duration), 36_000) }
+  // Non-VK tracks (SoundCloud/Spotify/YouTube) are announced by name only (owner 0: no VK owner), carrying their service tag
+  const svc = serviceOf(t)
+  if (svc !== 'vk') return { owner: 0, id: t.id, service: svc, title: t.title.slice(0, 200), artist: t.artist.slice(0, 200), duration: Math.min(Math.max(0, t.duration), 36_000) }
   return {
     owner: t.ownerId,
     id: t.id,

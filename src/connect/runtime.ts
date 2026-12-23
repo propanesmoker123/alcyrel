@@ -9,7 +9,7 @@ import * as Q from '../player/queue'
 import * as vk from '../vk/api'
 import { serviceOf, type Track } from '../vk/models'
 import { openConnectBus, type ConnectBus } from './bus'
-import { loadDevices, useDevices } from './devices'
+import { loadDevices, markPaired, useDevices } from './devices'
 import { fitOrder, queueWindow, remoteHolds, remotePosition, shouldYield, vkOnly, OFFLINE_MS, type SeenDevice } from './logic'
 import { MAX_PLAY_TRACKS, type CommandAction, type ConnectMessage, type PlayOrder, type Presence } from './protocol'
 
@@ -60,8 +60,12 @@ function rememberFull(k: string, t: Track) {
 
 function displayTrack(w: WireTrack): Track {
   const k = keyOf(w)
-  // a non-VK track (SoundCloud/Spotify): shown by name as it came, never looked up in VK
-  if (!isResolvable(w)) return { service: 'sc', id: w.id, ownerId: 0, key: `sc_${w.id}`, artist: w.artist, title: w.title, duration: w.duration, urlFetchedAt: 0, explicit: false, artists: [{ name: w.artist }], playable: true, hasLyrics: false, liked: false }
+  // a non-VK track (SoundCloud/Spotify/YouTube): shown by name with its real service, never looked up in VK
+  if (!isResolvable(w)) {
+    const svc = w.service && w.service !== 'vk' ? w.service : 'sc'
+    const prefix = svc === 'spotify' ? 'sp' : svc === 'youtube' ? 'yt' : 'sc'
+    return { service: svc, id: w.id, ownerId: 0, key: `${prefix}_${w.id}`, artist: w.artist, title: w.title, duration: w.duration, urlFetchedAt: 0, explicit: false, artists: [{ name: w.artist }], playable: true, hasLyrics: false, liked: false }
+  }
   const known = full.get(k)
   if (known) return known
   const bare: Track = { id: w.id, ownerId: w.owner, key: k, accessKey: w.accessKey, artist: w.artist, title: w.title, duration: w.duration, urlFetchedAt: 0, explicit: false, artists: [{ name: w.artist }], playable: true, hasLyrics: false, liked: false }
@@ -105,7 +109,7 @@ function myPresence(): Presence {
     duration: mine ? clampSeconds(p.duration || p.current?.duration || 0) : 0,
     playing: mine && p.isPlaying,
     since: mine && p.isPlaying ? since : 0,
-    volume: Math.max(0, Math.min(p.volume, 1)),
+    volume: p.muted ? 0 : Math.max(0, Math.min(p.volume, 1)),
     shuffle: mine && p.shuffle,
     repeat: mine ? p.repeat : 'off',
     queue: { pos: mine ? (p.queue?.pos ?? 0) : 0, total: mine ? (p.queue?.order.length ?? 0) : 0 },
@@ -340,6 +344,7 @@ function onMessage(msg: ConnectMessage, from: string) {
     if (holding?.id === from) holding = null
     const prev = useDevices.getState().devices[from]
     const seen: SeenDevice = { id: from, presence: msg.presence, seen: now, lastPlaying: msg.presence.playing ? now : (prev?.lastPlaying ?? 0) }
+    markPaired()
     useDevices.setState((s) => ({ devices: { ...s.devices, [from]: seen } }))
     // someone new (just started, just linked): tell them about us now, not at the next heartbeat
     if (!prev) announceSoon(true)
@@ -462,7 +467,7 @@ export async function startConnect(openBus: OpenBus = openBusDefault) {
       // a jump (a seek here or from a remote) goes out at once, so remotes do not show the old place
       if (Math.abs(s.position - prev.position) > 2) announceSoon(true)
       // (a queue change moves the neighbours a remote's swipe shows)
-      else if (s.current?.key !== prev.current?.key || s.isPlaying !== prev.isPlaying || s.shuffle !== prev.shuffle || s.repeat !== prev.repeat || s.volume !== prev.volume || s.queue !== prev.queue) announceSoon()
+      else if (s.current?.key !== prev.current?.key || s.isPlaying !== prev.isPlaying || s.shuffle !== prev.shuffle || s.repeat !== prev.repeat || s.volume !== prev.volume || s.muted !== prev.muted || s.queue !== prev.queue) announceSoon()
     }),
     // listening together and the device remote never mix: starting a session lets the steered device go
     useTogether.subscribe((s, prev) => {

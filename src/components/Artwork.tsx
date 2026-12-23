@@ -1,4 +1,6 @@
-import { useState, type CSSProperties } from 'react'
+import { useState, type CSSProperties, type ImgHTMLAttributes } from 'react'
+import { resolveArtworkSrc, useArtworkSrc } from '../lib/artworkProxy'
+import { useNetworkProxy } from '../lib/networkProxy'
 import { IconNote } from './Icons'
 import s from './controls.module.css'
 
@@ -36,15 +38,28 @@ interface ArtworkProps {
   style?: CSSProperties
 }
 
-export function Artwork({ src, crossfade = false, mosaic, size, radius, seed = '', alt = '', className, style }: ArtworkProps) {
+/** For service images with their own layout or fallback. */
+export function ServiceImage({ src, ...props }: Omit<ImgHTMLAttributes<HTMLImageElement>, 'srcSet' | 'title'>) {
+  const resolved = useArtworkSrc(src)
+  return <img {...props} src={resolved} />
+}
+
+export function Artwork({ src: original, crossfade = false, mosaic, size, radius, seed = '', alt = '', className, style }: ArtworkProps) {
+  const routing = useNetworkProxy()
+  const src = resolveArtworkSrc(original, routing)
   const [loaded, setLoaded] = useState<string | null>(null)
   const [previous, setPrevious] = useState<string | null>(null)
   const [failed, setFailed] = useState<Record<string, true>>({})
+  const [proxyRev, setProxyRev] = useState(routing.revision)
+  if (proxyRev !== routing.revision) {
+    setProxyRev(routing.revision)
+    if (Object.keys(failed).length > 0) setFailed({})
+  }
   const dim = typeof size === 'number' ? `${size}px` : size
   const rad = radius === undefined ? undefined : typeof radius === 'number' ? `${radius}px` : radius
   const showImg = !!src && !failed[src]
-  const mosaicFallback = !showImg && mosaic && mosaic.length > 0 && mosaic.length < 4 && !failed[mosaic[0]] ? mosaic[0] : undefined
-  const activeSrc = showImg ? src : mosaicFallback
+  const mosaicFallback = !showImg && mosaic?.length && mosaic.length < 4 ? resolveArtworkSrc(mosaic[0], routing) : undefined
+  const activeSrc = showImg ? src : mosaicFallback && !failed[mosaicFallback] ? mosaicFallback : undefined
   const behind = crossfade && activeSrc && (loaded !== activeSrc ? loaded : previous)
   const tiles = !activeSrc && mosaic && mosaic.length >= 4 ? mosaic.slice(0, 4) : null
 
@@ -54,7 +69,7 @@ export function Artwork({ src, crossfade = false, mosaic, size, radius, seed = '
       style={{ ...style, ['--size' as string]: dim, ...(rad ? { ['--radius' as string]: rad } : null) }}
     >
       {behind && (
-        <img key={behind} className={s.behind} src={behind} data-loaded alt="" aria-hidden="true" referrerPolicy="no-referrer" />
+        <img key={behind} className={s.behind} src={resolveArtworkSrc(behind, routing)} data-loaded alt="" aria-hidden="true" referrerPolicy="no-referrer" />
       )}
       {activeSrc ? (
         <img
@@ -85,7 +100,7 @@ export function Artwork({ src, crossfade = false, mosaic, size, radius, seed = '
       ) : tiles ? (
         <div className={s.artMosaic}>
           {tiles.map((t, idx) => (
-            <img key={`${t}-${idx}`} src={t} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" draggable={false} />
+            <img key={`${t}-${idx}`} src={resolveArtworkSrc(t, routing)} alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" draggable={false} />
           ))}
         </div>
       ) : (

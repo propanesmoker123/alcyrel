@@ -240,6 +240,25 @@ describe('what readers accept', () => {
     expect(coverOf('https://i1.sndcdn.com/artworks-x-t500x500.jpg')).toBe('https://i1.sndcdn.com/artworks-x-t500x500.jpg')
     expect(coverOf('https://sndcdn.com.tracker.example/a.jpg')).toBeUndefined()
   })
+
+  test('a YouTube entry requires an 11-char video ID and approved YouTube cover CDN', () => {
+    const d = addTracks(newAlbum('YT', 1, DEV), [vk(1)], 2, DEV).doc
+    const bucket = splitDoc(d).buckets.find((b) => b.entries.length)!
+    const [e] = bucket.entries
+    const read = (youtubeId: unknown, cover?: string) =>
+      parseRecord({ ...bucket, entries: [{ ...e, track: { ...e.track, service: 'youtube', youtubeId, ...(cover ? { cover } : {}) } }] }) as BucketRecord
+    const ok = read('dQw4w9WgXcQ', 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg')
+    expect(ok.entries).toHaveLength(1)
+    expect(ok.entries[0].track).toMatchObject({
+      service: 'youtube',
+      youtubeId: 'dQw4w9WgXcQ',
+      cover: 'https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg',
+    })
+    expect(read('dQw4w9WgXcQ', 'https://evil.example/tracker.jpg').entries[0].track?.cover).toBeUndefined()
+    for (const invalid of [undefined, '', 'short', 'too_long_youtube_id', 'dQw4w9WgXc/']) {
+      expect(read(invalid).entries).toEqual([])
+    }
+  })
 })
 
 describe('the list of albums, field by field', () => {

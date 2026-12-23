@@ -35,7 +35,7 @@ fn now_ms() -> u64 {
 }
 
 #[cfg(windows)]
-unsafe fn raise_window_inner(hwnd: windows_sys::Win32::Foundation::HWND, keep_topmost: bool) {
+pub(crate) unsafe fn raise_window_inner(hwnd: windows_sys::Win32::Foundation::HWND, keep_topmost: bool) {
     use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsIconic,
@@ -311,7 +311,11 @@ pub fn tray_open_search(app: AppHandle) {
     if let Some(win) = app.get_webview_window(LABEL) {
         let _ = win.hide();
     }
-    crate::quicksearch::search_open(app);
+    if app.get_window("main").is_some() {
+        let _ = app.emit_to("main", "tray:open-search", ());
+    } else {
+        crate::quicksearch::search_open(app);
+    }
 }
 
 /// Truncates `text` on a valid `char` boundary so its UTF-16 encoding fits within Windows'

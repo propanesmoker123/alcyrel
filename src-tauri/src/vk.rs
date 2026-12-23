@@ -91,6 +91,7 @@ const ALLOWED_VK_METHODS: &[&str] = &[
     "audio.restore",
     "audio.search",
     "audio.getStreamMixAudios",
+    "audio.getRecommendations",
     "audio.getAudiosByArtist",
     "audio.getLyrics",
     "audio.setBroadcast",
@@ -242,8 +243,8 @@ pub(crate) async fn send_auth(
         .map(|(k, v)| (k.as_str(), v.as_str()))
         .collect();
     let mut req = http
-        .client
         .post(url)
+        .map_err(|e| VkError::Network { message: e.without_url().to_string() })?
         .header(reqwest::header::USER_AGENT, http.user_agent());
     if is_browser {
         req = req.bearer_auth(token);
@@ -353,6 +354,7 @@ mod tests {
     #[test]
     fn validates_method_names() {
         assert!(valid_method("audio.get"));
+        assert!(valid_method("audio.getRecommendations"));
         assert!(valid_method("catalog.getSection"));
         assert!(valid_method("messages.send"));
         assert!(!valid_method("execute"));

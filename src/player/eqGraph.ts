@@ -114,20 +114,54 @@ export function createEqGraph<T extends BaseAudioContext>(ctx: T, initial: EqDsp
   const sum = ctx.createGain()
   merge.connect(dry).connect(sum)
   let send: GainNode | null = null
+  let convolver: ConvolverNode | null = null
+  let roomConnected = false
+  let roomDisconnectTimer: ReturnType<typeof setTimeout> | null = null
   function enableRoom() {
-    if (send) return
-    const hp = ctx.createBiquadFilter()
-    hp.type = 'highpass'
-    hp.frequency.value = Math.min(220, ctx.sampleRate * 0.1)
-    const lp = ctx.createBiquadFilter()
-    lp.type = 'lowpass'
-    lp.frequency.value = Math.min(7500, ctx.sampleRate * 0.45)
-    const convolver = ctx.createConvolver()
-    convolver.normalize = true
-    convolver.buffer = buildStudioImpulseResponse(ctx)
-    send = ctx.createGain()
-    send.gain.value = 0
-    merge.connect(send).connect(hp).connect(lp).connect(convolver).connect(wet).connect(sum)
+    if (roomDisconnectTimer !== null) {
+      clearTimeout(roomDisconnectTimer)
+      roomDisconnectTimer = null
+    }
+    if (!send || !convolver) {
+      const hp = ctx.createBiquadFilter()
+      hp.type = 'highpass'
+      hp.frequency.value = Math.min(220, ctx.sampleRate * 0.1)
+      const lp = ctx.createBiquadFilter()
+      lp.type = 'lowpass'
+      lp.frequency.value = Math.min(7500, ctx.sampleRate * 0.45)
+      convolver = ctx.createConvolver()
+      convolver.normalize = true
+      convolver.buffer = buildStudioImpulseResponse(ctx)
+      send = ctx.createGain()
+      send.gain.value = 0
+      send.connect(hp).connect(lp).connect(convolver)
+    }
+    if (!roomConnected) {
+      merge.connect(send)
+      convolver.connect(wet)
+      wet.connect(sum)
+      roomConnected = true
+    }
+  }
+  function disableRoom(immediate: boolean) {
+    if (!roomConnected || !send || !convolver) return
+    const detach = () => {
+      roomDisconnectTimer = null
+      if (!roomConnected || !send || !convolver) return
+      try { merge.disconnect(send) } catch {}
+      try { convolver.disconnect(wet) } catch {}
+      try { wet.disconnect(sum) } catch {}
+      roomConnected = false
+    }
+    if (immediate) {
+      if (roomDisconnectTimer !== null) {
+        clearTimeout(roomDisconnectTimer)
+        roomDisconnectTimer = null
+      }
+      detach()
+    } else if (roomDisconnectTimer === null) {
+      roomDisconnectTimer = setTimeout(detach, 120)
+    }
   }
   sampleGuard(ctx, sum).connect(processed).connect(analyser)
   analyser.connect(ctx.destination)
@@ -148,8 +182,13 @@ export function createEqGraph<T extends BaseAudioContext>(ctx: T, initial: EqDsp
       apply(main.gain, width.direct)
       apply(opposite.gain, width.cross)
     }
-    if (active && room > 0) enableRoom()
-    if (send) apply(send.gain, active && room > 0 ? 1 : 0)
+    if (active && room > 0) {
+      enableRoom()
+      if (send) apply(send.gain, 1)
+    } else if (send) {
+      apply(send.gain, 0)
+      disableRoom(immediate)
+    }
     apply(dry.gain, 1 - room * 0.28)
     apply(wet.gain, room * 0.65)
     apply(clean.gain, active ? 0 : 1, 0.012)

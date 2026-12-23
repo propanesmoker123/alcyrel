@@ -1,12 +1,15 @@
-import Hls, { type ErrorData } from 'hls.js'
+import type Hls from 'hls.js'
+import type { ErrorData } from 'hls.js'
 import { journal } from '../lib/journal'
 import { invoke, isTauri } from '../lib/tauri'
 import {
   attachAudioToEqualizer,
+  detachAudioFromEqualizer,
   measureVolume,
   resetNormalization,
   isAudioCapturedByEq,
   resumeEqualizerContext,
+  suspendEqualizerContext,
   useEqualizer,
   type EqMode,
 } from './equalizer'
@@ -15,6 +18,27 @@ import { takePreloadedBlobUrl } from './preload'
 import { TauriLoader } from './tauriLoader'
 import { clearWaveformCapture } from './waveform'
 import { drmConfig, type ScPlaybackSource } from '../sc/playback'
+
+type HlsConstructor = typeof Hls
+let hlsCtor: HlsConstructor | null = null
+let hlsLoadPromise: Promise<HlsConstructor | null> | null = null
+
+function loadHls(): Promise<HlsConstructor | null> {
+  if (hlsCtor) return Promise.resolve(hlsCtor)
+  if (!hlsLoadPromise) {
+    hlsLoadPromise = import('hls.js')
+      .then((m) => {
+        hlsCtor = m.default
+        return hlsCtor
+      })
+      .catch(() => null)
+  }
+  return hlsLoadPromise
+}
+
+// Warm up hls.js asynchronously in a separate chunk so engine-*.js stays small while keeping
+// HLS ready by the time playback begins.
+void loadHls()
 
 export interface StreamOptions extends Pick<ScPlaybackSource, 'drm' | 'waveformUrl'> {
   rawUrl?: string
@@ -198,6 +222,7 @@ class Engine {
   private spotifyLastSeekSentAt = 0
   private spotifyPolling: number | null = null
   private ytWebviewVideoId: string | null = null
+  private ytWebviewLastMuted: boolean | null = null
   private ytWebviewPos = 0
   private ytWebviewDur = 0
   private ytWebviewBuffered = 0
@@ -286,7 +311,12 @@ class Engine {
     a.addEventListener('playing', () => active() && this.emit('loading'))
     a.addEventListener('waiting', () => active() && this.emit('loading'))
     a.addEventListener('canplay', () => active() && this.emit('loading'))
-    a.addEventListener('ended', () => active() && a.ended && this.emit('ended'))
+    a.addEventListener('ended', () => {
+      if (active() && a.ended) {
+        suspendEqualizerContext(1500)
+        this.emit('ended')
+      }
+    })
     a.addEventListener('error', () => {
       if (active() && !this.hls && a.error) this.fail(a.error.message || 'media error')
     })
@@ -411,6 +441,7 @@ class Engine {
       const old = this.fadingOut
       this.fadingOut = null
       old.audio.pause()
+      detachAudioFromEqualizer(old.audio)
       if (old.hls) old.hls.destroy()
       if (old.objectUrl) URL.revokeObjectURL(old.objectUrl)
       old.audio.removeAttribute('src')
@@ -600,6 +631,7 @@ class Engine {
     this.spotifyLastTickAt = 0
     this.spotifyPolling = null
     this.ytWebviewVideoId = null
+    this.ytWebviewLastMuted = null
     this.ytWebviewPos = 0
     this.ytWebviewDur = 0
     this.ytWebviewBuffered = 0
@@ -653,8 +685,8 @@ class Engine {
           kind: 'play',
           id,
           startAt,
-          volume: this.audio.volume,
-          muted: this.audio.muted,
+          volume: this.outputGain,
+          muted: this.isMuted,
           ...(this.spotifyContextUri ? { contextUri: this.spotifyContextUri } : {}),
           ...(this.spotifyAlbumId ? { albumId: this.spotifyAlbumId } : {}),
           ...(this.spotifyUid ? { trackUid: this.spotifyUid } : {}),
@@ -1477,6 +1509,10 @@ class Engine {
     this.lastError = ''
     this.lastErrorKind = 'media'
     if (isSpotify) {
+      if (this.rate !== 1) {
+        this.rate = 1
+        this.applyPlaybackRate(this.audio)
+      }
       this.setEqMode('spotify')
       const id = url.slice('spotify:track:'.length).trim()
       this.spotifyTrackId = id
@@ -1505,6 +1541,7 @@ class Engine {
       this.setEqMode('ready', false)
       const vid = url.slice('yt-webview:'.length).trim()
       this.ytWebviewVideoId = vid
+      this.ytWebviewLastMuted = this.isMuted
       this.ytWebviewPos = startAt
       this.ytWebviewWaiting = autoplay
       this.ytWebviewUserPaused = !autoplay
@@ -1526,6 +1563,7 @@ class Engine {
     const replaceAudioElement = () => {
       const prev = this.audio
       prev.pause()
+      detachAudioFromEqualizer(prev)
       prev.removeAttribute?.('src')
       prev.load?.()
       const fresh = this.createAudio()
@@ -1533,10 +1571,8 @@ class Engine {
       fresh.volume = fadeSec > 0 && this.fadingOut ? 0 : this.outputGain
       this.audio = fresh
     }
-    const load: AudioLoad = { autoplay, ready: true, pendingSeek: null }
-    this.audioLoad = load
-    if (url.toLowerCase().includes('.m3u8') && Hls.isSupported()) {
-      load.ready = false
+    const attachHls = (HlsClass: HlsConstructor) => {
+      if (this.audioLoad !== load) return
       if (options?.drm) {
         this.setEqMode('drm')
         // EME protected audio must never attach to MediaElementAudioSourceNode
@@ -1547,9 +1583,9 @@ class Engine {
       }
       const a = this.audio
       this.applyPlaybackRate(a)
-      const hls = new Hls({
+      const hls = new HlsClass({
         ...(options?.drm ? drmConfig(options.drm) : {}),
-        loader: isTauri() ? TauriLoader : Hls.DefaultConfig.loader,
+        loader: isTauri() ? TauriLoader : HlsClass.DefaultConfig.loader,
         enableWorker: true,
         startPosition: startAt > 0 ? startAt : -1,
         // A song is a few MB: keep it whole in both directions, so seeking is instant and the waveform fills in.
@@ -1562,13 +1598,13 @@ class Engine {
       this.hls = hls
       this.onSource?.({ url, rawUrl: options?.rawUrl, hls, getDuration: () => this.duration, ...options })
       if (!options?.drm) {
-        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+        hls.on(HlsClass.Events.MEDIA_ATTACHED, () => {
           if (this.hls === hls && this.audioLoad === load) {
             this.setEqMode('ready', attachAudioToEqualizer(a))
           }
         })
       }
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+      hls.on(HlsClass.Events.MANIFEST_PARSED, () => {
         if (this.hls !== hls || this.audioLoad !== load) return
         load.ready = true
         if (load.pendingSeek !== undefined && load.pendingSeek !== null) {
@@ -1581,15 +1617,15 @@ class Engine {
         }
         this.playAudio(load)
       })
-      hls.on(Hls.Events.BUFFER_EOS, () => {
+      hls.on(HlsClass.Events.BUFFER_EOS, () => {
         if (this.hls === hls) this.maybeEmitBuffered(true)
       })
-      hls.on(Hls.Events.FRAG_BUFFERED, () => {
+      hls.on(HlsClass.Events.FRAG_BUFFERED, () => {
         if (this.hls === hls) this.maybeEmitBuffered()
       })
-      hls.on(Hls.Events.ERROR, (_e, data: ErrorData) => {
+      hls.on(HlsClass.Events.ERROR, (_e, data: ErrorData) => {
         if (this.hls !== hls || !data.fatal) return
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !this.recovered) {
+        if (data.type === HlsClass.ErrorTypes.MEDIA_ERROR && !this.recovered) {
           this.recovered = true
           hls.recoverMediaError()
           return
@@ -1598,7 +1634,9 @@ class Engine {
       })
       hls.loadSource(url)
       hls.attachMedia(a)
-    } else {
+    }
+    const attachDirect = () => {
+      if (this.audioLoad !== load) return
       const raw = options?.rawUrl
       const blobUrl = isTauri()
         ? ((raw && raw !== url ? takePreloadedBlobUrl(raw) : null) ?? takePreloadedBlobUrl(url))
@@ -1627,6 +1665,31 @@ class Engine {
       if (startAt > 0) a.currentTime = startAt
       this.playAudio(load)
     }
+    const load: AudioLoad = { autoplay, ready: true, pendingSeek: null }
+    this.audioLoad = load
+    if (url.toLowerCase().includes('.m3u8')) {
+      if (hlsCtor) {
+        if (hlsCtor.isSupported()) {
+          load.ready = false
+          attachHls(hlsCtor)
+        } else {
+          attachDirect()
+        }
+      } else {
+        load.ready = false
+        void loadHls().then((HlsClass) => {
+          if (this.audioLoad !== load) return
+          if (HlsClass?.isSupported()) {
+            attachHls(HlsClass)
+          } else {
+            load.ready = true
+            attachDirect()
+          }
+        })
+      }
+    } else {
+      attachDirect()
+    }
     if (fadeSec > 0 && this.fadingOut) {
       this.scheduleCrossfadeWhenPlaying(fadeSec)
     }
@@ -1637,6 +1700,7 @@ class Engine {
     this.teardown()
     this.setEqMode('ready')
     clearWaveformCapture()
+    suspendEqualizerContext(0)
     this.emit('state')
   }
 
@@ -1752,6 +1816,7 @@ class Engine {
     }
     if (this.audioLoad) this.audioLoad.autoplay = false
     this.audio.pause()
+    suspendEqualizerContext(1500)
     this.emit('loading')
   }
 
@@ -1859,7 +1924,10 @@ class Engine {
       }
     }
     if (this.ytWebviewVideoId && isTauri()) {
-      void invoke('yt_player_control', { action: 'mute', value: this.isMuted }).catch(() => {})
+      if (this.ytWebviewLastMuted !== this.isMuted) {
+        this.ytWebviewLastMuted = this.isMuted
+        void invoke('yt_player_control', { action: 'mute', value: this.isMuted }).catch(() => {})
+      }
       const sendVolume = () => {
         this.ytWebviewVolumeTimer = null
         this.ytWebviewLastVolumeSentAt = Date.now()

@@ -23,7 +23,12 @@ export function clearDeletedOwnKeys() {
 }
 
 export function isInLibrary(t: Track): boolean {
-  if (serviceOf(t) === 'youtube') return t.liked || useYtLocal.getState().isLikedLocal(t.key)
+  if (serviceOf(t) === 'youtube') {
+    const local = useYtLocal.getState()
+    const override = local.getLikedOverride(t.key)
+    if (override !== undefined) return override
+    return t.liked || local.isLikedLocal(t.key)
+  }
   if (serviceOf(t) === 'sc' || serviceOf(t) === 'spotify') return t.liked
   if (deletedOwnKeys.has(t.key)) return false
   return t.liked || t.ownerId === vk.getMeId()
@@ -41,18 +46,49 @@ function markLiked(key: string, liked: boolean) {
   patchTrackInCache(key, { liked })
 }
 
+function pickExactReleaseMatch(items: Track[], t: Track): Track | null {
+  if (!t.releaseId) return null
+  return items.find((x) => x.releaseId === t.releaseId) ?? null
+}
+
+function pickLibraryMatch(items: Track[], t: Track): Track | null {
+  const exact = pickExactReleaseMatch(items, t)
+  if (exact) return exact
+  let best: Track | null = null
+  let bestScore = -1
+  let bestDiff = Infinity
+  for (const x of items) {
+    if (!sameSong(x, t)) continue
+    const albumMatch = t.album?.id && x.album?.id === t.album.id ? 2 : 0
+    const explicitMatch = x.explicit === t.explicit ? 1 : 0
+    const score = albumMatch + explicitMatch
+    const diff = Math.abs(x.duration - t.duration)
+    if (score > bestScore || (score === bestScore && diff < bestDiff)) {
+      best = x
+      bestScore = score
+      bestDiff = diff
+      if (score === 3 && diff === 0) break
+    }
+  }
+  return best
+}
+
 /** Finds the copy of `t` that lives in "Моя музыка" (owner = me). */
 async function findLibraryCopy(t: Track): Promise<Track | null> {
   const me = vk.getMeId()
   if (t.ownerId === me) return t
+  const cached: Track[] = []
   for (const [, data] of queryClient.getQueriesData<{ pages?: { items: Track[] }[] }>({ queryKey: ['tracks', me] })) {
-    for (const page of data?.pages ?? []) {
-      const hit = page.items.find((x) => sameSong(x, t))
-      if (hit) return hit
-    }
+    for (const page of data?.pages ?? []) cached.push(...page.items)
+  }
+  const exactCached = pickExactReleaseMatch(cached, t)
+  if (exactCached) return exactCached
+  if (!t.releaseId) {
+    const cachedHit = pickLibraryMatch(cached, t)
+    if (cachedHit && cachedHit.duration === t.duration && cachedHit.explicit === t.explicit) return cachedHit
   }
   const first = await vk.getTracks(me, 0, 1000)
-  return first.items.find((x) => sameSong(x, t)) ?? null
+  return pickLibraryMatch(first.items, t) ?? pickLibraryMatch(cached, t)
 }
 
 const inFlight = new Set<string>()
@@ -122,15 +158,18 @@ async function likeOnSpotify(t: Track) {
 async function likeOnYouTube(t: Track) {
   if (inFlight.has(t.key)) return
   inFlight.add(t.key)
-  const liked = !isInLibrary(t)
+  const prevLiked = isInLibrary(t)
+  const liked = !prevLiked
   markLiked(t.key, liked)
   try {
     await setYouTubeLiked(t, liked)
     void queryClient.invalidateQueries({ queryKey: ['yt-section', 'liked'] })
+    void queryClient.invalidateQueries({ queryKey: ['yt-entity', 'playlist-detail', 'LL'] })
+    void queryClient.invalidateQueries({ queryKey: ['yt-entity', 'playlist-detail', 'VLLL'] })
     void queryClient.invalidateQueries({ queryKey: ['yt-home'] })
     toast(liked ? 'Добавлено в «Понравившиеся» YouTube' : 'Убрано из «Понравившихся» YouTube', liked ? 'added' : 'removed')
   } catch (e) {
-    markLiked(t.key, !liked)
+    markLiked(t.key, prevLiked)
     toast(e instanceof Error ? e.message : 'Не удалось обновить лайк YouTube', 'error')
   } finally {
     inFlight.delete(t.key)

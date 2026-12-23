@@ -36,7 +36,7 @@ vi.mock('./engine', () => ({ engine: h.engine }))
 vi.mock('./waveform', () => ({ beginWaveform: () => {}, captureSource: () => {} }))
 vi.mock('../app/toast', () => ({ toast: () => {} }))
 vi.mock('../lib/journal', () => ({ journal: () => {} }))
-vi.mock('../lib/persist', () => ({ loadJSON: async () => null, saveJSON: async () => {}, debouncedSaver: () => ({ save: (d: unknown) => h.saves.push(d), flush() {} }) }))
+vi.mock('../lib/persist', () => ({ loadJSON: async () => null, saveJSON: async () => {}, registerBeforeUnload: () => () => {}, debouncedSaver: () => ({ save: (d: unknown) => h.saves.push(d), flush() {} }) }))
 vi.mock('../vk/api', () => ({ getByIds: async (ts: Track[]) => ts, getStreamMix: async () => [] }))
 
 const { usePlayer, setPlayerRemote, showRemote, initPlayer, livePosition } = await import('./store')
@@ -140,5 +140,20 @@ describe('the remote mode of the player', () => {
     showRemote({ ...VIEW, track: t(1), position: 12 })
     expect(livePosition()).toBe(12)
     h.engine.position = 0
+  })
+
+  test('toggleMute in remote mode mutes the steered device to 0 and restores previous volume on unmute', () => {
+    const { got, r } = remote()
+    setPlayerRemote(r)
+    showRemote({ ...VIEW, volume: 0.5 })
+    expect(usePlayer.getState()).toMatchObject({ volume: 0.5, muted: false })
+
+    usePlayer.getState().toggleMute()
+    expect(usePlayer.getState()).toMatchObject({ volume: 0, muted: true })
+    expect(got).toEqual(['volume:0'])
+
+    usePlayer.getState().toggleMute()
+    expect(usePlayer.getState()).toMatchObject({ volume: 0.5, muted: false })
+    expect(got).toEqual(['volume:0', 'volume:0.5'])
   })
 })

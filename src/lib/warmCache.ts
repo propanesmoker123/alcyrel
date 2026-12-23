@@ -1,4 +1,5 @@
 import type { QueryClient, QueryKey } from '@tanstack/react-query'
+import { clearSpotifySnapshotsOnly } from '../spotify/cache'
 import type { ScUser } from '../sc/normalize'
 import type { User } from '../vk/models'
 
@@ -6,6 +7,7 @@ const VK_SESSION_KEY = 'nocturne:vk-session:v1'
 const VK_SNAP_KEY = 'nocturne:vk-snap:v1'
 const SC_SESSION_KEY = 'nocturne:sc-session:v1'
 const SC_SNAP_KEY = 'nocturne:sc-snap:v1'
+const YT_SNAP_KEY = 'nocturne:yt-snap:v1'
 
 const SESSION_TTL_MS = 14 * 24 * 60 * 60 * 1000
 const SNAP_TTL_MS = 7 * 24 * 60 * 60 * 1000
@@ -34,6 +36,11 @@ const SC_SNAPSHOT_PREFIXES = new Set([
   'sc-playlist-likes',
   'sc-followings',
   'sc-playlist',
+])
+
+const YT_SNAPSHOT_PREFIXES = new Set([
+  'yt-home',
+  'yt-section',
 ])
 
 export interface VkSessionSnapshot {
@@ -80,6 +87,10 @@ export function isVkSnapshotKey(key: QueryKey): boolean {
 
 export function isScSnapshotKey(key: QueryKey): boolean {
   return Array.isArray(key) && typeof key[0] === 'string' && SC_SNAPSHOT_PREFIXES.has(key[0])
+}
+
+export function isYtSnapshotKey(key: QueryKey): boolean {
+  return Array.isArray(key) && typeof key[0] === 'string' && YT_SNAPSHOT_PREFIXES.has(key[0])
 }
 
 export function readVkSessionSnapshot(now = Date.now()): VkSessionSnapshot | null {
@@ -370,13 +381,74 @@ export function clearScCache(): void {
   } catch {}
 }
 
-/** Persists successful VK and SoundCloud queries in the background for instant next-launch warm hydration. */
+export function writeYtQuerySnapshot(key: QueryKey, data: unknown, opts?: { infinite?: boolean }): void {
+  writeQuerySnapshot(YT_SNAP_KEY, key, data, opts)
+}
+
+export function hydrateYtSnapshots(qc: QueryClient, now = Date.now()): number {
+  return hydrateSnapshots(YT_SNAP_KEY, qc, now)
+}
+
+export function clearYtCache(): void {
+  const t = flushTimers.get(YT_SNAP_KEY)
+  if (t !== undefined) {
+    clearTimeout(t)
+    flushTimers.delete(YT_SNAP_KEY)
+  }
+  dirtyKeys.delete(YT_SNAP_KEY)
+  const ls = storage()
+  resetMemoryIfStorageChanged(ls)
+  memStores.set(YT_SNAP_KEY, {})
+  if (!ls) return
+  try {
+    ls.removeItem(YT_SNAP_KEY)
+  } catch {}
+}
+
+export function clearCatalogSnapshotsOnly(): void {
+  for (const key of [VK_SNAP_KEY, SC_SNAP_KEY, YT_SNAP_KEY]) {
+    const t = flushTimers.get(key)
+    if (t !== undefined) {
+      clearTimeout(t)
+      flushTimers.delete(key)
+    }
+    dirtyKeys.delete(key)
+    memStores.set(key, {})
+  }
+  clearSpotifySnapshotsOnly()
+  const ls = storage()
+  if (!ls) return
+  for (const key of [VK_SNAP_KEY, SC_SNAP_KEY, YT_SNAP_KEY]) {
+    try {
+      ls.removeItem(key)
+    } catch {}
+  }
+}
+
+export function readCacheUsageBytes(): { catalogBytes: number; lyricsBytes: number; totalBytes: number } {
+  const ls = storage()
+  if (!ls) return { catalogBytes: 0, lyricsBytes: 0, totalBytes: 0 }
+  const sizeOf = (k: string) => {
+    try {
+      const v = ls.getItem(k)
+      return v ? v.length * 2 : 0
+    } catch {
+      return 0
+    }
+  }
+  const catalogBytes =
+    sizeOf(VK_SNAP_KEY) + sizeOf(SC_SNAP_KEY) + sizeOf(YT_SNAP_KEY) + sizeOf('nocturne:sp-snap:v1')
+  const lyricsBytes = sizeOf('nocturne:lyrics:v4')
+  return { catalogBytes, lyricsBytes, totalBytes: catalogBytes + lyricsBytes }
+}
+
+/** Persists successful VK, SoundCloud, and YouTube queries in the background for instant next-launch warm hydration. */
 export function installWarmCacheObserver(qc: QueryClient): () => void {
   const lastSavedAt = new Map<string, number>()
   // Seed from already-hydrated queries so startup hydration does not trigger redundant writes.
   for (const q of qc.getQueryCache().getAll()) {
     if (q.state.status === 'success' && q.state.dataUpdatedAt) {
-      if (isVkSnapshotKey(q.queryKey) || isScSnapshotKey(q.queryKey)) {
+      if (isVkSnapshotKey(q.queryKey) || isScSnapshotKey(q.queryKey) || isYtSnapshotKey(q.queryKey)) {
         lastSavedAt.set(serializeKey(q.queryKey), q.state.dataUpdatedAt)
       }
     }
@@ -388,13 +460,15 @@ export function installWarmCacheObserver(qc: QueryClient): () => void {
     const key = q.queryKey
     const isVk = isVkSnapshotKey(key)
     const isSc = !isVk && isScSnapshotKey(key)
-    if (!isVk && !isSc) return
+    const isYt = !isVk && !isSc && isYtSnapshotKey(key)
+    if (!isVk && !isSc && !isYt) return
     const updatedAt = q.state.dataUpdatedAt
     if (!updatedAt) return
     const id = serializeKey(key)
     if (lastSavedAt.get(id) === updatedAt) return
     lastSavedAt.set(id, updatedAt)
     if (isVk) writeVkQuerySnapshot(key, q.state.data)
-    else writeScQuerySnapshot(key, q.state.data)
+    else if (isSc) writeScQuerySnapshot(key, q.state.data)
+    else writeYtQuerySnapshot(key, q.state.data)
   })
 }

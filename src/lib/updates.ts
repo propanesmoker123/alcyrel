@@ -23,6 +23,8 @@ interface UpdateState {
   notes?: string
   progress: number
   error?: string
+  /** Last technical error captured during check/download/install (shown in Diagnostics). */
+  lastErrorDetail?: string
   /** `gap`: how long since the last check before an automatic one runs again. */
   check(manual?: boolean, gap?: number): Promise<void>
   /** Only hides the banner for this exact release, never the manual update action. */
@@ -89,11 +91,16 @@ export const useUpdates = create<UpdateState>((set, get) => ({
         const same = version === get().version
         if (!same) journal('update', 'available: ' + version)
         const dismissed = (same && get().dismissed) || releaseVersion(hidden) === version
-        set({ ...empty, phase: 'available', version, notes: update.body, dismissed })
-      } catch {
+        set({ ...empty, phase: 'available', version, notes: update.body, dismissed, lastErrorDetail: undefined })
+      } catch (err) {
         if (id !== revision) return
-        journal('update', 'check failed')
-        if (checkManual && !offered) set({ ...empty, phase: 'error', error: 'Не удалось проверить обновления. Повторите позже.' })
+        const detail = err instanceof Error ? err.message : String(err || 'unknown error')
+        journal('update', `check failed: ${detail}`)
+        if (checkManual && !offered) {
+          set({ ...empty, phase: 'error', error: 'Не удалось проверить обновления. Повторите позже.', lastErrorDetail: detail })
+        } else {
+          set({ lastErrorDetail: detail })
+        }
       } finally {
         await update?.close().catch(() => {})
         checking = null
@@ -103,8 +110,11 @@ export const useUpdates = create<UpdateState>((set, get) => ({
     return checking
   },
   async install() {
-    if (!isTauri() || get().phase !== 'available') return
+    const cur = get()
+    if (!isTauri() || (cur.phase !== 'available' && !(cur.phase === 'error' && cur.version))) return
     ++revision // A background response can no longer change the installation state.
+    const prevVersion = cur.version
+    const prevNotes = cur.notes
     set({ phase: 'downloading', progress: 0, dismissed: false, error: undefined })
     let update: Update | null = null
     let marked = false
@@ -113,7 +123,7 @@ export const useUpdates = create<UpdateState>((set, get) => ({
       // Never install a stale resource after a release has been withdrawn.
       update = await latest()
       if (!update) {
-        set({ ...empty, phase: 'none' })
+        set({ ...empty, phase: 'none', lastErrorDetail: undefined })
         return
       }
       const version = releaseVersion(update.version)!
@@ -134,13 +144,21 @@ export const useUpdates = create<UpdateState>((set, get) => ({
       installed = true
       const { relaunch } = await import('@tauri-apps/plugin-process')
       await relaunch()
-    } catch {
+    } catch (err) {
       if (marked && !installed) await rememberWhatsNew('', undefined).catch(() => {})
-      journal('update', installed ? 'restart failed' : 'install failed')
+      const detail = err instanceof Error ? err.message : String(err || 'unknown error')
+      journal('update', `${installed ? 'restart' : 'install'} failed: ${detail}`)
       const error = installed
         ? 'Обновление установлено. Перезапустите Alcyrel вручную.'
-        : 'Не удалось обновить Alcyrel. Проверьте обновления ещё раз.'
-      set({ ...empty, phase: 'error', error })
+        : 'Не удалось обновить Alcyrel. Нажмите «Повторить» или проверьте сеть.'
+      set({
+        ...empty,
+        version: get().version ?? prevVersion,
+        notes: get().notes ?? prevNotes,
+        phase: 'error',
+        error,
+        lastErrorDetail: detail,
+      })
     } finally {
       await update?.close().catch(() => {})
     }

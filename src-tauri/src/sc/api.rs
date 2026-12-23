@@ -58,10 +58,35 @@ pub fn api_url(path_and_query: &str, client_id: &str) -> Result<Url, ScError> {
     Ok(url)
 }
 
+/// Maximum JSON response body size accepted from SoundCloud API endpoints (16 MiB).
+pub(super) const MAX_API_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+
+pub(super) async fn read_bounded_bytes(mut resp: reqwest::Response) -> Result<Vec<u8>, ScError> {
+    if resp.content_length().is_some_and(|n| n > MAX_API_RESPONSE_BYTES as u64) {
+        return Err(invalid("SoundCloud response too large"));
+    }
+    let cap = resp
+        .content_length()
+        .map(|n| (n as usize).min(4 * 1024 * 1024))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| ScError::Network { message: e.without_url().to_string() })?
+    {
+        if buf.len().saturating_add(chunk.len()) > MAX_API_RESPONSE_BYTES {
+            return Err(invalid("SoundCloud response too large"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
 /// One request with the key. A 2xx without a body (a like) is `Value::Null`.
 pub async fn send(http: &Http, method: Method, url: Url, token: &str) -> Result<Value, ScError> {
     let resp = http
-        .client
+        .client_for_url(&url)
         .request(method, url)
         .header(reqwest::header::USER_AGENT, http.user_agent())
         .header(reqwest::header::ORIGIN, SITE_ORIGIN)
@@ -74,7 +99,7 @@ pub async fn send(http: &Http, method: Method, url: Url, token: &str) -> Result<
     if !status.is_success() {
         return Err(ScError::Http { status: status.as_u16() });
     }
-    let bytes = resp.bytes().await.map_err(|e| ScError::Network { message: e.without_url().to_string() })?;
+    let bytes = read_bounded_bytes(resp).await?;
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(Value::Null);
     }

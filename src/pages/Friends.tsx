@@ -6,6 +6,7 @@ import { useFriends } from '../app/friends'
 import { useRouter } from '../app/router'
 import { Carousel, EmptyState, PlaylistCard, Section, TrackListSkeleton } from '../components/cards'
 import { Button } from '../components/controls'
+import { ServiceImage } from '../components/Artwork'
 import { PageHeader } from '../components/PageHeader'
 import { TrackList } from '../components/TrackList'
 import { formatLongDuration, pluralRu } from '../lib/format'
@@ -39,7 +40,7 @@ export function Friends() {
               onClick={() => push({ name: 'friend', id: f.id, title: f.name })}
             >
               <span style={{ position: 'relative' }}>
-                {f.photo ? <img className={s.personPhoto} src={f.photo} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <span className={s.personPhoto} style={{ display: 'block' }} />}
+                {f.photo ? <ServiceImage className={s.personPhoto} src={f.photo} alt="" referrerPolicy="no-referrer" loading="lazy" /> : <span className={s.personPhoto} style={{ display: 'block' }} />}
                 {!f.canSeeAudio && (
                   <span className={s.lock}>
                     <Lock size={14} strokeWidth={2.2} />
@@ -70,7 +71,7 @@ export function FriendPage({ id, title }: { id: number; title?: string }) {
   return (
     <>
       <div className={s.profile}>
-        {friend?.photo ? <img className={s.profilePhoto} src={friend.photo} alt="" referrerPolicy="no-referrer" /> : <span className={s.profilePhoto} style={{ background: 'var(--fill-3)' }} />}
+        {friend?.photo ? <ServiceImage className={s.profilePhoto} src={friend.photo} alt="" referrerPolicy="no-referrer" /> : <span className={s.profilePhoto} style={{ background: 'var(--fill-3)' }} />}
         <div>
           <h1 style={{ font: 'var(--t-title2)', letterSpacing: 'var(--track-title)', margin: 0 }}>{name}</h1>
           {tracks.total > 0 && (

@@ -1,13 +1,59 @@
 //! Copies user-chosen wallpapers into `$APPDATA/wallpapers`, the only folder the asset
 //! protocol may serve. They stay there (a small gallery in Settings) until the user deletes them.
 
-use std::path::{Path, PathBuf};
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tauri::{AppHandle, Manager};
 
 pub const ALLOWED: &[&str] = &["mp4", "webm", "mov", "m4v", "gif", "jpg", "jpeg", "png", "webp", "avif"];
-const MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+const MAX_BYTES: u64 = 512 * 1024 * 1024;
+
+/// Rejects Windows UNC / SMB network paths and device namespaces before touching the filesystem
+/// to prevent unintended NTLM/SMB authentication leaks, while allowing local verbatim `\\?\C:\...`.
+pub fn is_unc_path(path: &Path) -> bool {
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        if matches!(
+            prefix.kind(),
+            Prefix::UNC(_, _) | Prefix::VerbatimUNC(_, _) | Prefix::DeviceNS(_)
+        ) {
+            return true;
+        }
+        if matches!(prefix.kind(), Prefix::VerbatimDisk(_)) {
+            return false;
+        }
+    }
+    let raw = path.to_string_lossy();
+    let trimmed = raw.trim_start();
+    if let Some(rest) = trimmed.strip_prefix(r"\\?\") {
+        let is_local_disk = rest.len() >= 2
+            && rest.as_bytes()[0].is_ascii_alphabetic()
+            && rest.as_bytes()[1] == b':';
+        return !is_local_disk;
+    }
+    trimmed.starts_with(r"\\") || trimmed.starts_with("//")
+}
+
+/// Checks file magic bytes against the claimed wallpaper extension.
+pub fn matches_media_signature(ext: &str, header: &[u8]) -> bool {
+    match ext {
+        "png" => header.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+        "jpg" | "jpeg" => header.len() >= 3 && header[0] == 0xFF && header[1] == 0xD8 && header[2] == 0xFF,
+        "gif" => header.starts_with(b"GIF87a") || header.starts_with(b"GIF89a"),
+        "webp" => header.len() >= 12 && &header[0..4] == b"RIFF" && &header[8..12] == b"WEBP",
+        "webm" => header.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]),
+        "mp4" | "m4v" | "mov" | "avif" => {
+            header.len() >= 12
+                && (&header[4..8] == b"ftyp"
+                    || &header[4..8] == b"moov"
+                    || &header[4..8] == b"mdat"
+                    || &header[4..8] == b"wide"
+                    || &header[4..8] == b"free")
+        }
+        _ => false,
+    }
+}
 
 /// Lower-cased extension if it is an allowed wallpaper type.
 pub fn allowed_extension(path: &Path) -> Option<String> {
@@ -20,23 +66,51 @@ fn wallpaper_dir_path(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn import_wallpaper_sync(src: &Path, dir: &Path) -> Result<PathBuf, String> {
+    if is_unc_path(src) {
+        return Err("Сетевые пути (UNC) не поддерживаются для обоев".into());
+    }
     let ext = allowed_extension(src).ok_or("Этот формат не подходит для обоев")?;
-    let meta = std::fs::metadata(src).map_err(|e| format!("Файл недоступен: {e}"))?;
-    if !meta.is_file() {
-        return Err("Это не файл".into());
+    let meta = std::fs::symlink_metadata(src).map_err(|e| format!("Файл недоступен: {e}"))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err("Это не обычный файл".into());
     }
     if meta.len() > MAX_BYTES {
-        return Err("Файл больше 2 ГБ".into());
+        return Err("Файл больше 512 МБ".into());
     }
+    // Open once and validate magic bytes directly from the handle to avoid TOCTOU double-open.
+    let mut file = std::fs::File::open(src).map_err(|e| format!("Файл недоступен: {e}"))?;
+    let mut header = [0u8; 32];
+    let head_len = file.read(&mut header).map_err(|e| format!("Файл недоступен: {e}"))?;
+    if !matches_media_signature(&ext, &header[..head_len]) {
+        return Err("Содержимое файла не соответствует формату изображения или видео".into());
+    }
+
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     let uid = uuid::Uuid::new_v4().simple().to_string();
     let short_uid = &uid[..8];
     let tmp = dir.join(format!("{uid}.tmp"));
     let dest = dir.join(format!("wallpaper-{stamp}-{short_uid}.{ext}"));
-    if let Err(e) = std::fs::copy(src, &tmp) {
+    let mut writer = std::fs::File::create(&tmp).map_err(|e| format!("Не удалось скопировать: {e}"))?;
+    if let Err(e) = writer.write_all(&header[..head_len]) {
+        drop(writer);
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("Не удалось скопировать: {e}"));
+    }
+    let remaining_limit = MAX_BYTES.saturating_sub(head_len as u64).saturating_add(1);
+    let mut rest = file.take(remaining_limit);
+    let copied_rest = match std::io::copy(&mut rest, &mut writer) {
+        Ok(n) => n,
+        Err(e) => {
+            drop(writer);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Не удалось скопировать: {e}"));
+        }
+    };
+    drop(writer);
+    if (head_len as u64).saturating_add(copied_rest) > MAX_BYTES {
+        let _ = std::fs::remove_file(&tmp);
+        return Err("Файл больше 512 МБ".into());
     }
     if let Err(e) = std::fs::rename(&tmp, &dest) {
         let _ = std::fs::remove_file(&tmp);
@@ -150,7 +224,7 @@ mod tests {
         let src = root.join("src.png");
         let outside = root.join("wallpaper-999.png");
         std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(&src, b"png-bytes").unwrap();
+        std::fs::write(&src, b"\x89PNG\r\n\x1a\npng-bytes").unwrap();
         std::fs::write(&outside, b"keep-me").unwrap();
 
         let p1 = import_wallpaper_sync(&src, &dir).unwrap();
@@ -180,6 +254,37 @@ mod tests {
         std::fs::create_dir(&fake_dir).unwrap();
         assert!(delete_wallpaper_sync(&fake_dir, &dir).is_err());
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_unc_paths_and_validates_media_signatures() {
+        assert!(is_unc_path(Path::new(r"\\evil-host\share\bg.png")));
+        assert!(is_unc_path(Path::new("//evil-host/share/bg.mp4")));
+        assert!(is_unc_path(Path::new(r"\\?\UNC\evil-host\share\bg.png")));
+        assert!(is_unc_path(Path::new(r"\\.\PhysicalDrive0\bg.png")));
+        assert!(!is_unc_path(Path::new(r"C:\Users\me\bg.png")));
+        assert!(!is_unc_path(Path::new(r"\\?\C:\Users\me\bg.png")));
+
+        let root = std::env::temp_dir().join(format!("nocturne-wp-unc-{}", uuid::Uuid::new_v4().simple()));
+        let dir = root.join("wallpapers");
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(import_wallpaper_sync(Path::new(r"\\evil-host\share\bg.png"), &dir).is_err());
+
+        // Spoofed executable disguised with .png extension must fail inside import_wallpaper_sync
+        let spoof = root.join("spoof.png");
+        std::fs::write(&spoof, b"MZ\x90\x00exe-spoof").unwrap();
+        assert!(import_wallpaper_sync(&spoof, &dir).is_err());
+
+        assert!(matches_media_signature("png", b"\x89PNG\r\n\x1a\nrest"));
+        assert!(!matches_media_signature("png", b"MZ\x90\x00exe-spoof"));
+        assert!(matches_media_signature("jpg", &[0xFF, 0xD8, 0xFF, 0xE0]));
+        assert!(matches_media_signature("gif", b"GIF89a......"));
+        assert!(matches_media_signature("webp", b"RIFF1234WEBP"));
+        assert!(matches_media_signature("webm", &[0x1A, 0x45, 0xDF, 0xA3, 0x9F]));
+        assert!(matches_media_signature("mp4", b"\x00\x00\x00\x18ftypmp42"));
+        assert!(matches_media_signature("avif", b"\x00\x00\x00\x1cftypavif"));
+        assert!(!matches_media_signature("mp4", b"<html>not video</html>"));
         let _ = std::fs::remove_dir_all(&root);
     }
 }

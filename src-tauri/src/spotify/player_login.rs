@@ -187,7 +187,8 @@ pub(super) fn open(app: &AppHandle, st: &SpotifyState) -> Result<(), String> {
     let popup_label = label.clone();
     let popup_dir = profile.clone();
     let popup_prefix_str = popup_prefix(&label);
-    let window = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url))
+    let builder = WebviewWindowBuilder::new(app, &label, WebviewUrl::External(url));
+    let window = crate::net_proxy::service_window(app, builder)
         .data_directory(profile)
         .title("Вход в Spotify — Alcyrel")
         .inner_size(600.0, 760.0)
@@ -228,7 +229,8 @@ pub(super) fn open(app: &AppHandle, st: &SpotifyState) -> Result<(), String> {
             let nested_app = popup_app.clone();
             let nested_parent_label = popup_label.clone();
             let nested_source_label = child_label.clone();
-            match WebviewWindowBuilder::new(&popup_app, child_label, WebviewUrl::External(blank))
+            let builder = WebviewWindowBuilder::new(&popup_app, child_label, WebviewUrl::External(blank));
+            match crate::net_proxy::service_window(&popup_app, builder)
                 .window_features(features)
                 .data_directory(popup_dir.clone())
                 .title("Вход — Spotify (Alcyrel)")

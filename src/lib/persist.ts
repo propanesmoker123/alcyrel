@@ -33,14 +33,25 @@ export async function loadJSON<T>(name: string): Promise<T | null> {
   }
 }
 
+const writeQueues = new Map<string, Promise<void>>()
+
 export async function writeJSON(name: string, data: unknown): Promise<void> {
-  if (isTauri()) {
+  if (!isTauri()) {
+    localStorage.setItem(`nocturne:${name}`, JSON.stringify(data))
+    return
+  }
+  const prev = writeQueues.get(name) ?? Promise.resolve()
+  const next = prev.catch(() => {}).then(async () => {
     const s = await store(name)
     await s.set('data', data)
     await s.save()
-    return
+  })
+  writeQueues.set(name, next)
+  try {
+    await next
+  } finally {
+    if (writeQueues.get(name) === next) writeQueues.delete(name)
   }
-  localStorage.setItem(`nocturne:${name}`, JSON.stringify(data))
 }
 
 export async function saveJSON(name: string, data: unknown): Promise<void> {
@@ -51,17 +62,38 @@ export async function saveJSON(name: string, data: unknown): Promise<void> {
   }
 }
 
+const beforeUnloadHooks = new Set<() => void>()
 const activeFlushers = new Set<() => void>()
 let unloadRegistered = false
+
+export function registerBeforeUnload(fn: () => void): () => void {
+  beforeUnloadHooks.add(fn)
+  ensureUnloadFlush()
+  return () => {
+    beforeUnloadHooks.delete(fn)
+  }
+}
+
+export function flushAllSync(): void {
+  for (const hook of beforeUnloadHooks) {
+    try { hook() } catch {}
+  }
+  for (const fn of activeFlushers) {
+    try { fn() } catch {}
+  }
+}
+
+/** Flushes all pending debounced savers and awaits every serialized disk write. */
+export async function flushAllPersisted(): Promise<void> {
+  flushAllSync()
+  await Promise.allSettled([...writeQueues.values()])
+}
 
 function ensureUnloadFlush() {
   if (unloadRegistered || typeof window === 'undefined') return
   unloadRegistered = true
-  const flushAll = () => {
-    for (const fn of activeFlushers) fn()
-  }
-  window.addEventListener('pagehide', flushAll)
-  window.addEventListener('beforeunload', flushAll)
+  window.addEventListener('pagehide', flushAllSync)
+  window.addEventListener('beforeunload', flushAllSync)
 }
 
 /** Debounced saver: coalesces bursts of writes into one, flushing on page unload. */

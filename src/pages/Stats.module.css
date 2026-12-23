@@ -308,6 +308,8 @@
 .top { grid-column: 1 / -1; container: ranks / inline-size; }
 .diversity { display: flex; gap: 9px; margin: 14px 0 10px; flex-wrap: wrap; }
 .diversity span { display: flex; gap: 7px; padding: 7px 10px; border-radius: 9px; background: #ffffff09; color: var(--stats-muted); font: 460 13px/17px var(--font); }
+.diversity span[data-tip] { cursor: help; transition: background var(--dur-1) var(--ease-out); }
+.diversity span[data-tip]:hover { background: #ffffff14; }
 .diversity b { color: #fff; font-weight: 620; }
 .ranking { margin-top: 10px; }
 .ranking button {
@@ -417,6 +419,35 @@
   box-shadow: inset 0 0 0 1px #ffffff24;
   font: 610 14px/18px var(--font-display);
   letter-spacing: -.025em;
+}
+.ranking .artistAvatar {
+  position: relative;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  overflow: hidden;
+  display: block;
+  box-shadow: 0 0 0 1px #ffffff24, 0 3px 8px #0005;
+  background: var(--fill-4);
+}
+.ranking .artistAvatar .artistMark {
+  width: 100%;
+  height: 100%;
+  box-shadow: none;
+}
+.ranking .artistAvatar > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  opacity: 0;
+  transition: opacity var(--dur-1) ease-out;
+}
+.ranking .artistAvatar > img[data-loaded] {
+  opacity: 1;
 }
 .ranking button:focus-visible { background: #ffffff0c; }
 .ranking button:hover .rankAction, .ranking button:focus-visible .rankAction { color: var(--stats-light); }
@@ -572,10 +603,11 @@
   }
   :global(html:not([data-low-power])) .rankTools { animation: enter-ranks .22s var(--ease-out); }
   :global(html:not([data-low-power])) .ranking button { transition: background-color .18s ease-out; }
-  :global(html:not([data-low-power])) .ranking :is(.rankAction,.rankCover,.artistMark),
+  :global(html:not([data-low-power])) .ranking .rankAction,
+  :global(html:not([data-low-power])) .ranking button > :is(.rankCover,.artistMark,.artistAvatar),
   :global(html:not([data-low-power])) .showAll svg { transition: transform .24s var(--ease-out); }
   :global(html:not([data-low-power])) .ranking button:hover .rankAction { transform: translateX(2px); }
-  :global(html:not([data-low-power])) .ranking button:hover :is(.rankCover,.artistMark) { transform: translateY(-1px) scale(1.035); }
+  :global(html:not([data-low-power])) .ranking button:hover > :is(.rankCover,.artistMark,.artistAvatar) { transform: translateY(-1px) scale(1.035); }
   :global(html:not([data-low-power])) .rankBar i { transition: transform .32s var(--ease-out); }
   @keyframes enter-ranks { from { opacity: .25; transform: translateY(-5px); } to { opacity: 1; transform: none; } }
 }

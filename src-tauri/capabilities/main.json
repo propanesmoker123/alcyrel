@@ -54,6 +54,9 @@
     "process:allow-restart",
     "allow-vk-api",
     "allow-proxy-fetch",
+    "allow-proxy-get-config",
+    "allow-proxy-set-config",
+    "allow-proxy-test",
     "allow-lyrics-fetch",
     "allow-session-status",
     "allow-session-login",
@@ -61,6 +64,7 @@
     "allow-session-browser-cancel",
     "allow-session-logout",
     "allow-deep-link-take-return",
+    "allow-deep-link-take-app-link",
     "allow-sc-status",
     "allow-sc-login",
     "allow-sc-browser-login",
@@ -105,6 +109,9 @@
     "allow-fetch-notifications",
     "allow-window-fullscreen",
     "allow-window-is-fullscreen",
-    "allow-app-quit"
+    "allow-app-quit",
+    "allow-app-quit-ready",
+    "allow-secret-store-get",
+    "allow-secret-store-set"
   ]
 }

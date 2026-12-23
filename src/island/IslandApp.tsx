@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useRef, useState, type WheelEvent } from 'react'
 import { Artwork } from '../components/Artwork'
 import { EqualizerBars, IconButton, PlaybackLoader } from '../components/controls'
+import { TooltipHost } from '../components/Hint'
 import { IconBackward, IconCheck, IconForward, IconPause, IconPlay, IconPlus, IconRepeat, IconShuffle, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
 import { WaveformScrubber } from '../components/Waveform'
@@ -444,6 +445,7 @@ export function IslandApp() {
           {shape === 'expanded' && <Expanded key="expanded" st={st} accent={accent} locked={settings.locked} moved={!!settings.position} waveColor={waveColor} visible={docVisible} reduced={reduced} />}
         </AnimatePresence>
       </motion.div>
+      <TooltipHost />
     </div>
   )
 }

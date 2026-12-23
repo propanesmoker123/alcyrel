@@ -49,7 +49,12 @@ export function Library() {
       />
       {q.isLoading && <TrackListSkeleton rows={10} />}
       {q.isError && q.items.length === 0 && (
-        <EmptyState icon={<LibraryBig size={26} />} title="Не удалось загрузить музыку" text={describeError(q.error)} />
+        <EmptyState
+          icon={<LibraryBig size={26} />}
+          title="Не удалось загрузить музыку"
+          text={describeError(q.error)}
+          action={<Button variant="tinted" onClick={() => void q.refetch()}>Повторить</Button>}
+        />
       )}
       {!q.isLoading && !q.isError && q.items.length === 0 && (
         <EmptyState icon={<LibraryBig size={26} />} title="Треков пока нет" />

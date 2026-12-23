@@ -206,7 +206,7 @@ export function hydrateSpotifySnapshots(qc: QueryClient, now = Date.now()): numb
   return hydrated
 }
 
-export function clearSpotifyCache(): void {
+export function clearSpotifySnapshotsOnly(): void {
   if (flushTimer !== null) {
     clearTimeout(flushTimer)
     flushTimer = null
@@ -217,7 +217,15 @@ export function clearSpotifyCache(): void {
   memStorage = ls
   if (!ls) return
   try {
-    ls.removeItem(SESSION_KEY)
     ls.removeItem(SNAP_KEY)
+  } catch {}
+}
+
+export function clearSpotifyCache(): void {
+  clearSpotifySnapshotsOnly()
+  const ls = storage()
+  if (!ls) return
+  try {
+    ls.removeItem(SESSION_KEY)
   } catch {}
 }

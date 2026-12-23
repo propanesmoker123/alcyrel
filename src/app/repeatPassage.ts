@@ -20,6 +20,22 @@ export interface PassageSource {
 export type PassageStop = 'unavailable' | 'outside' | 'missed'
 
 export const shortest = 1.5
+
+const activePassages = new Map<symbol, string>()
+
+/** Registers/clears an active A–B loop for a player instance so crossfade never interrupts it. */
+export function setActivePassage(token: symbol, trackKey: string | null): void {
+  if (trackKey) activePassages.set(token, trackKey)
+  else activePassages.delete(token)
+}
+
+export function hasActivePassage(trackKey?: string): boolean {
+  if (!trackKey) return activePassages.size > 0
+  for (const key of activePassages.values()) {
+    if (key === trackKey) return true
+  }
+  return false
+}
 // Leave room for the player to seek without racing its normal end-of-track path.
 export const passageLimit = (duration: number) => Number.isFinite(duration)
   ? Math.max(0, Math.floor((duration - 0.5) * 1000) / 1000) : 0

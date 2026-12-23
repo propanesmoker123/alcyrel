@@ -137,7 +137,7 @@ export function PlaylistEditor({ list, onClose }: EditorProps) {
             <p id={guide}>Весь плейлист на этом устройстве. Очередь не изменится.</p>
           </div>
           <button type="button" onClick={close} disabled={busy} aria-label={editing ? 'Закрыть редактор' : 'Назад к списку'}
-            title="Назад · Esc"><X size={18} aria-hidden /></button>
+            data-tip="Назад · Esc"><X size={18} aria-hidden /></button>
         </header>
         <div className={s.body} inert={!editing || busy}>
           <div className={s.fields}>
@@ -151,7 +151,7 @@ export function PlaylistEditor({ list, onClose }: EditorProps) {
               <div role="search" aria-label="Найти трек в редакторе" className={s.search}>
                 <Search size={16} aria-hidden />
                 <input ref={search} type="text" placeholder="Трек, артист или #номер" aria-label="Найти трек"
-                  title="Найти трек · Ctrl + F" aria-keyshortcuts="Control+f Meta+f"
+                  data-tip="Найти трек · Ctrl + F" aria-keyshortcuts="Control+f Meta+f"
                   value={query} onChange={event => setQuery(event.target.value)} autoComplete="off"
                   maxLength={128} spellCheck={false} onKeyDown={event => {
                     if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey) return
@@ -164,18 +164,18 @@ export function PlaylistEditor({ list, onClose }: EditorProps) {
                     }
                   }} />
                 {hasQuery && <span role="status" aria-atomic="true">{match}</span>}
-                {query && <button type="button" title="Очистить поиск" aria-label="Очистить поиск"
+                {query && <button type="button" data-tip="Очистить поиск" aria-label="Очистить поиск"
                   onClick={() => { setQuery(''); search.current?.focus() }}><X size={15} aria-hidden /></button>}
               </div>
               {find.size > 1 ? <>
-                <button type="button" title="Предыдущее совпадение · ↑" aria-label="Предыдущее совпадение"
+                <button type="button" data-tip="Предыдущее совпадение · ↑" aria-label="Предыдущее совпадение"
                   onClick={() => find.advance(-1)}><ChevronUp size={17} aria-hidden /></button>
-                <button type="button" title="Следующее совпадение · ↓" aria-label="Следующее совпадение"
+                <button type="button" data-tip="Следующее совпадение · ↓" aria-label="Следующее совпадение"
                   onClick={() => find.advance(1)}><ChevronDown size={17} aria-hidden /></button>
               </> : <>
-                <button type="button" title="Отменить действие · Ctrl + Z" aria-label="Отменить действие"
+                <button type="button" data-tip="Отменить действие · Ctrl + Z" aria-label="Отменить действие"
                   disabled={!state.past.length} onClick={() => apply({ type: 'undo' })}><Undo2 size={17} aria-hidden /></button>
-                <button type="button" title="Вернуть действие · Ctrl + Y" aria-label="Вернуть действие"
+                <button type="button" data-tip="Вернуть действие · Ctrl + Y" aria-label="Вернуть действие"
                   disabled={!state.future.length} onClick={() => apply({ type: 'redo' })}><Redo2 size={17} aria-hidden /></button>
               </>}
             </div>
@@ -183,9 +183,9 @@ export function PlaylistEditor({ list, onClose }: EditorProps) {
           <div className={s.pages}>
             <span className={s.tip}><ListOrdered size={16} aria-hidden /> Перетащите трек или нажмите на него</span>
             <span role="status">{start + 1}–{end} из {length}</span>
-            <button type="button" aria-disabled={!start} aria-label="Предыдущие треки" title="Предыдущие треки · Page Up"
+            <button type="button" aria-disabled={!start} aria-label="Предыдущие треки" data-tip="Предыдущие треки · Page Up"
               onClick={() => draft.page(-1)}><ChevronLeft size={17} aria-hidden /></button>
-            <button type="button" aria-disabled={end === length} aria-label="Следующие треки" title="Следующие треки · Page Down"
+            <button type="button" aria-disabled={end === length} aria-label="Следующие треки" data-tip="Следующие треки · Page Down"
               onClick={() => draft.page(1)}><ChevronRight size={17} aria-hidden /></button>
           </div>
           <PlaylistOrderRows draft={draft} relocate={relocate} />
@@ -206,7 +206,7 @@ export function PlaylistEditor({ list, onClose }: EditorProps) {
               <span role="status" data-warn={!!removed || !valid || undefined}>{valid ? note : 'Нужно название'}</span>
               <button type="button" onClick={close} disabled={busy}>Отмена</button>
               <button type="button" className={s.primary} disabled={!canSave} aria-keyshortcuts="Control+s Meta+s"
-                onClick={save} title="Сохранить · Ctrl + S"><Check size={16} aria-hidden />{busy ? 'Сохраняем…' : 'Сохранить'}</button>
+                onClick={save} data-tip="Сохранить · Ctrl + S"><Check size={16} aria-hidden />{busy ? 'Сохраняем…' : 'Сохранить'}</button>
             </>}
         </footer>
       </div>

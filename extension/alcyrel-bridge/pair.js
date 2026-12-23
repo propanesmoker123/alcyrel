@@ -261,15 +261,17 @@ document.getElementById('confirmBtn')?.addEventListener('click', () => {
       state.pairing = null
       const results = Array.isArray(resp.results) ? resp.results : []
       let connected = 0
+      let failed = 0
       for (const r of results) {
         state.outcomes[r.platform] = r
         if (r.status === 'connected') connected += 1
+        else failed += 1
       }
       if (pendingReload) {
         loadState(false)
         return
       }
-      if (connected > 0) {
+      if (connected > 0 && failed === 0) {
         state.closing = true
         render()
         setFeedback(`Готово! Подключено площадок: ${connected}. Окно закроется автоматически.`, true)
@@ -278,6 +280,9 @@ document.getElementById('confirmBtn')?.addEventListener('click', () => {
           autoCloseTimer = null
           window.close()
         }, 1400)
+      } else if (connected > 0 && failed > 0) {
+        render()
+        setFeedback(`Подключено: ${connected}, с ошибкой: ${failed}. Проверьте детали выше и повторите при необходимости.`)
       } else {
         render()
         setFeedback('Не найден активный вход ни на одной выбранной площадке. Войдите на сайте и повторите.')

@@ -353,10 +353,12 @@ describe('listening', () => {
 })
 
 describe('SoundCloud tracks', () => {
-  test('a SoundCloud track goes out as display-only, each by its own id', () => {
+  test('non-VK tracks go out as display-only with their service tag and own id', () => {
     const t = { service: 'sc', id: 402, ownerId: 501, key: 'sc_402', artist: 'Night Owl', title: 'midnight demo', duration: 201 } as Track
-    expect(toWire(t)).toEqual({ owner: 0, id: 402, title: 'midnight demo', artist: 'Night Owl', duration: 201 })
+    expect(toWire(t)).toEqual({ owner: 0, id: 402, service: 'sc', title: 'midnight demo', artist: 'Night Owl', duration: 201 })
     expect(toWire({ ...t, id: 403, key: 'sc_403' }).id).toBe(403)
+    expect(toWire({ ...t, service: 'spotify', key: 'sp_1' }).service).toBe('spotify')
+    expect(toWire({ ...t, service: 'youtube', key: 'yt_1' }).service).toBe('youtube')
   })
 
   test('a display-only track is never looked up in VK', async () => {

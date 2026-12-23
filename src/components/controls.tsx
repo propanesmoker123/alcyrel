@@ -11,6 +11,7 @@ export function IconButton({
   plain,
   active,
   label,
+  title,
   className,
   style,
   children,
@@ -20,7 +21,7 @@ export function IconButton({
     <button
       type="button"
       aria-label={label}
-      title={label}
+      data-tip={title ?? label}
       className={[s.iconButton, className].filter(Boolean).join(' ')}
       data-plain={plain || undefined}
       data-active={active || undefined}
@@ -52,12 +53,20 @@ export function ActionButton({ label, primary, children, className, title, ...pr
 export function Button({
   variant = 'gray',
   size,
+  title,
   className,
   children,
   ...rest
 }: Btn & { variant?: 'primary' | 'tinted' | 'gray' | 'danger'; size?: 'lg'; children: ReactNode }) {
   return (
-    <button type="button" className={[s.button, className].filter(Boolean).join(' ')} data-variant={variant} data-size={size} {...rest}>
+    <button
+      type="button"
+      data-tip={title || undefined}
+      className={[s.button, className].filter(Boolean).join(' ')}
+      data-variant={variant}
+      data-size={size}
+      {...rest}
+    >
       {children}
     </button>
   )

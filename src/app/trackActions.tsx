@@ -115,6 +115,16 @@ export function trackMenuItems(track: Track, ctx: TrackMenuContext = {}): MenuIt
       onSelect: () => player.playList(ctx.list ?? [track], ctx.index ?? 0, playSource ? { source: playSource } : undefined),
     })
   }
+  const service = serviceOf(track)
+  if (service !== 'youtube' && (service === 'spotify' ? !!track.spotifyId :
+    Number.isSafeInteger(track.id) && track.id > 0 && (service === 'sc' || (Number.isSafeInteger(track.ownerId) && track.ownerId !== 0)))) {
+    items.push({
+      label: 'Микс по треку',
+      icon: <Radio {...ic} />,
+      disabled: !track.playable,
+      onSelect: () => { void usePlayer.getState().playRadio(track) },
+    })
+  }
   const queuePos = ctx.queuePos
   if (queuePos === undefined) {
     items.push(
@@ -235,10 +245,17 @@ function youtubeTrackItems(track: Track, liked: boolean): MenuItem[] {
       label: inWatchLater ? 'Убрать из «Смотреть позже»' : 'Смотреть позже',
       icon: <Clock3 {...ic} />,
       onSelect: () => {
-        void toggleYouTubeWatchLater(track).then((added) => {
-          void queryClient.invalidateQueries({ queryKey: ['yt-section', 'watch-later'] })
-          toast(added ? 'Добавлено в «Смотреть позже»' : 'Убрано из «Смотреть позже»', added ? 'added' : 'removed')
-        })
+        void toggleYouTubeWatchLater(track).then(
+          (added) => {
+            void queryClient.invalidateQueries({ queryKey: ['yt-section', 'watch-later'] })
+            void queryClient.invalidateQueries({ queryKey: ['yt-entity', 'playlist-detail', 'WL'] })
+            void queryClient.invalidateQueries({ queryKey: ['yt-entity', 'playlist-detail', 'VLWL'] })
+            toast(added ? 'Добавлено в «Смотреть позже»' : 'Убрано из «Смотреть позже»', added ? 'added' : 'removed')
+          },
+          (e) => {
+            toast(e instanceof Error ? e.message : 'Не удалось обновить «Смотреть позже»', 'error')
+          },
+        )
       },
     },
     albumItem(track),
@@ -248,7 +265,6 @@ function youtubeTrackItems(track: Track, liked: boolean): MenuItem[] {
       onSelect: () => {
         void usePlayer.getState().playRadio(track)
         const ui = useUi.getState()
-        ui.setVideoTheater(true)
         ui.setTab('queue')
         ui.openNowPlaying()
       },
@@ -340,14 +356,6 @@ function spotifyTrackItems(track: Track, liked: boolean): MenuItem[] {
           }))
         },
       },
-      {
-        label: 'Включить радио по треку',
-        icon: <Radio {...ic} />,
-        onSelect: () => {
-          useUi.getState().closeNowPlaying()
-          void usePlayer.getState().playRadio(track)
-        },
-      },
     )
   }
   items.push(
@@ -391,7 +399,7 @@ export function openTrackMenu(e: MouseEvent, track: Track, ctx: TrackMenuContext
   showMenu(e, trackMenuItems(track, ctx))
 }
 
-async function loadPlaylistTracks(p: Playlist): Promise<Track[]> {
+export async function loadPlaylistTracks(p: Playlist): Promise<Track[]> {
   if (p.service === 'spotify' && p.spotifyId) {
     const kind = p.type === 'album' ? 'album' : 'playlist'
     const res = await queryClient.fetchQuery({
@@ -399,7 +407,29 @@ async function loadPlaylistTracks(p: Playlist): Promise<Track[]> {
       queryFn: () => spotify.getPlaylistOrAlbum(p.spotifyId!, kind),
       staleTime: 60_000,
     })
-    return res.tracks
+    const tracks = [...res.tracks]
+    const total = Math.max(res.playlist.count, p.count, tracks.length)
+    if (total > tracks.length) {
+      const cover = res.playlist.cover ? { s: res.playlist.cover, m: res.playlist.cover, l: res.playlist.cover } : undefined
+      const album: Track['album'] = kind === 'album' ? { id: res.playlist.id, ownerId: 0, title: res.playlist.title, spotifyId: p.spotifyId } : undefined
+      const seen = new Set(tracks.map((t) => `${t.key}:${t.spotifyUid ?? ''}`))
+      let offset = tracks.length
+      for (let i = 0; i < 50; i++) {
+        const page = await spotify.getPlaylistTracksPage(p.spotifyId, kind, offset, 100, { cover, album })
+        if (page.rawCount === 0) break
+        for (const t of page.tracks) {
+          const k = `${t.key}:${t.spotifyUid ?? ''}`
+          if (!seen.has(k)) {
+            seen.add(k)
+            tracks.push(t)
+          }
+        }
+        offset += page.rawCount
+        const pageTotal = Math.max(page.total, total)
+        if (offset >= pageTotal) break
+      }
+    }
+    return tracks
   }
   if (p.service === 'sc') {
     const res = await queryClient.fetchQuery({
@@ -409,16 +439,33 @@ async function loadPlaylistTracks(p: Playlist): Promise<Track[]> {
     })
     return res.tracks
   }
-  const page = await vk.getPlaylistTracks(p, 0, 500)
-  return page.items
+  const out: Track[] = []
+  const seen = new Set<string>()
+  let offset = 0
+  const pageSize = 500
+  for (let i = 0; i < 40; i++) {
+    const page = await vk.getPlaylistTracks(p, offset, pageSize)
+    if (!page.items.length) break
+    for (const t of page.items) {
+      if (!seen.has(t.key)) {
+        seen.add(t.key)
+        out.push(t)
+      }
+    }
+    offset += page.items.length
+    if (offset >= page.count) break
+  }
+  return out
 }
 
-function isSpotifySaved(p: Playlist): boolean {
+export function isSpotifySaved(p: Playlist): boolean {
   if (p.isFollowed) return true
   if (!p.spotifyId) return false
   if (p.type === 'album') {
     const albums = queryClient.getQueryData<{ items: Playlist[] }>(spKeys.albums())
     if (albums?.items?.some((a) => a.spotifyId === p.spotifyId)) return true
+    const paged = queryClient.getQueryData<{ pages?: { items: Playlist[] }[] }>(spKeys.albumsPages())
+    if (paged?.pages?.some((pg) => pg.items.some((a) => a.spotifyId === p.spotifyId))) return true
   } else {
     const mine = queryClient.getQueryData<Playlist[]>(spKeys.myPlaylists())
     if (mine?.some((m) => m.spotifyId === p.spotifyId)) return true
@@ -483,7 +530,12 @@ export function playlistMenuItems(p: Playlist, tracks: Track[] | undefined): Men
               const next = !saved
               if (isAlbum) await spotify.setAlbumSaved(id, next)
               else await spotify.setPlaylistSaved(id, next)
-              void queryClient.invalidateQueries({ queryKey: isAlbum ? spKeys.albums() : spKeys.myPlaylists() })
+              if (isAlbum) {
+                void queryClient.invalidateQueries({ queryKey: spKeys.albums() })
+                void queryClient.invalidateQueries({ queryKey: spKeys.albumsPages() })
+              } else {
+                void queryClient.invalidateQueries({ queryKey: spKeys.myPlaylists() })
+              }
               void queryClient.invalidateQueries({ queryKey: spKeys.playlist(id, isAlbum ? 'album' : 'playlist') })
               toast(next ? 'Добавлено в медиатеку Spotify' : 'Убрано из медиатеки Spotify', next ? 'added' : 'removed')
             } catch (e) {

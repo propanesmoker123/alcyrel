@@ -45,7 +45,7 @@ export function DrawerTransport({
   const detail = remote ? 'На другом устройстве' : track.artist
   return (
     <div className={s.dock} style={tint} role="group" aria-label="Управление воспроизведением" data-drawer-transport="">
-      <button type="button" className={s.track} onClick={close} title="Вернуться к плееру"
+      <button type="button" className={s.track} onClick={close} data-tip="Вернуться к плееру"
         aria-label={'Вернуться к плееру: ' + [title, detail].filter(Boolean).join(' — ')}>
         <Artwork src={cover} size={36} radius={9} seed={track.key} className={s.thumb} />
         <span className={s.description}>

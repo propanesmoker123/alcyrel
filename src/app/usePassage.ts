@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react'
-import { followPassage, passageLimit, passageWindow, shortest, validPassage, type Passage, type PassageSource } from './repeatPassage'
+import { followPassage, passageLimit, passageWindow, setActivePassage, shortest, validPassage, type Passage, type PassageSource } from './repeatPassage'
 
 interface Options {
   trackKey: string | undefined
@@ -17,10 +17,17 @@ export function usePassage({ trackKey, occurrence, length, pausedAt, source, dra
   const [draft, setDraft] = useState<Passage | null>(null)
   const [interrupted, setInterrupted] = useState(false)
   const live = useRef({ source, seek })
+  const token = useRef<symbol | null>(null)
+  if (!token.current) token.current = Symbol('passage')
   const enabled = !!trackKey && !!source && passageLimit(length) >= shortest
   const playing = source?.playing ?? false
   const usable = !!active && validPassage(active, length)
   useLayoutEffect(() => { live.current = { source, seek } }, [source, seek])
+  useLayoutEffect(() => {
+    const id = token.current!
+    setActivePassage(id, enabled && usable ? trackKey! : null)
+    return () => setActivePassage(id, null)
+  }, [enabled, usable, trackKey])
   useLayoutEffect(() => {
     setActive(null)
     setDraft(null)

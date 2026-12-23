@@ -141,7 +141,6 @@ pub fn valid_api_path(method: &str, path: &str) -> bool {
                 || split_entity_route(route, "/albums/").is_some_and(|(_, sub)| matches!(sub, None | Some("tracks")))
                 || split_entity_route(route, "/artists/").is_some_and(|(_, sub)| matches!(sub, None | Some("top-tracks" | "albums" | "related" | "related-artists")))
                 || split_entity_route(route, "/tracks/").is_some_and(|(_, sub)| matches!(sub, None | Some("lyrics" | "related")))
-                || route.strip_prefix("/audio-analysis/").is_some_and(valid_spotify_id)
         }
         "POST" => split_entity_route(route, "/playlists/").is_some_and(|(_, sub)| sub == Some("tracks")),
         "PUT" | "DELETE" => {
@@ -263,7 +262,6 @@ mod tests {
             ("GET", &format!("/artists/{id}/related-artists")),
             ("GET", &format!("/tracks/{id}/lyrics")),
             ("GET", &format!("/tracks/{id}/related")),
-            ("GET", &format!("/audio-analysis/{id}")),
             ("POST", &format!("/playlists/{id}/tracks?ids={id}")),
             ("PUT", &format!("/me/tracks?ids={id}")),
             ("DELETE", &format!("/me/albums?ids={id}")),

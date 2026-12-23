@@ -1,6 +1,6 @@
 import { ChevronDown, ChevronUp, CornerDownLeft, Search, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from 'react'
-import { firstAtOrAfter, runFind, type FindPlan } from '../lib/panelFind'
+import { firstAtOrAfter, isFindKey, runFind, type FindPlan } from '../lib/panelFind'
 import s from './PanelFind.module.css'
 
 export const OPEN_PANEL_FIND = 'alcyrel:open-panel-find'
@@ -43,7 +43,7 @@ export function usePanelFind(enabled: boolean, region?: RefObject<HTMLElement | 
     if (!player) return
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.isComposing || e.altKey || player.inert) return
-      const find = (e.ctrlKey || e.metaKey) && !e.shiftKey && e.code === 'KeyF'
+      const find = (e.ctrlKey || e.metaKey) && isFindKey(e)
       const dismiss = open && e.key === 'Escape' && !e.ctrlKey && !e.metaKey
       if (!find && !dismiss) return
       const target = e.target instanceof Element ? e.target : null
@@ -59,7 +59,7 @@ export function usePanelFind(enabled: boolean, region?: RefObject<HTMLElement | 
       }
       if (find) {
         e.preventDefault()
-        show()
+        if (!e.shiftKey) show()
       } else {
         e.preventDefault()
         e.stopPropagation()
@@ -116,7 +116,7 @@ type Controller = ReturnType<typeof usePanelFind>
 export function PanelFindButton({ finder, label }: { finder: Controller; label: string }) {
   return (
     <button ref={finder.trigger} type="button" data-player-command="find" className={s.trigger} aria-label={label}
-      title={label + ' · Ctrl + F'} aria-keyshortcuts="Control+f Meta+f" onClick={finder.show}>
+      data-tip={label + ' · Ctrl + F'} aria-keyshortcuts="Control+f Meta+f" onClick={finder.show}>
       <Search size={16} aria-hidden />
     </button>
   )
@@ -167,17 +167,17 @@ export function PanelFindBar({ finder, results, label, placeholder, hint, select
       </div>
       <span className={s.sr} id={instructions}>{hint}</span>
       <span className={s.sr} role="status" aria-atomic="true">{hasQuery && resultLabel}</span>
-      <button type="button" disabled={size < 2} aria-label="Предыдущее совпадение" title="Предыдущее совпадение · ↑"
+      <button type="button" disabled={size < 2} aria-label="Предыдущее совпадение" data-tip="Предыдущее совпадение · ↑"
         onClick={() => navigate(-1)}><ChevronUp size={17} aria-hidden /></button>
-      <button type="button" disabled={size < 2} aria-label="Следующее совпадение" title="Следующее совпадение · ↓"
+      <button type="button" disabled={size < 2} aria-label="Следующее совпадение" data-tip="Следующее совпадение · ↓"
         onClick={() => navigate(1)}><ChevronDown size={17} aria-hidden /></button>
       <button type="button" className={s.go} disabled={!size || actionDisabled}
         aria-label={actionLabel} aria-keyshortcuts={secondaryLabel ? 'Enter Shift+Enter' : 'Enter'}
-        title={actionLabel + ' · Enter' + (secondaryLabel ? '\n' + secondaryLabel + ' · Shift + Enter' : '')}
+        data-tip={actionLabel + ' · Enter' + (secondaryLabel ? '\n' + secondaryLabel + ' · Shift + Enter' : '')}
         onClick={e => activate(e.shiftKey)}>
         <CornerDownLeft size={15} aria-hidden />
       </button>
-      <button type="button" aria-label="Закрыть поиск" title="Закрыть поиск · Esc"
+      <button type="button" aria-label="Закрыть поиск" data-tip="Закрыть поиск · Esc"
         onClick={() => finder.close()}><X size={16} aria-hidden /></button>
     </div>
   )

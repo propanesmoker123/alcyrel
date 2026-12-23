@@ -39,7 +39,7 @@ export function AlbumPage({ id }: { id: string }) {
     () =>
       live.map((e) => {
         const svc = e.track?.service ?? 'vk'
-        const signedOut = svc === 'sc' ? scSignedOut : svc === 'spotify' ? spSignedOut : vkSignedOut
+        const signedOut = svc === 'sc' ? scSignedOut : svc === 'spotify' ? spSignedOut : svc === 'youtube' ? false : vkSignedOut
         const track = toTrack(e)
         return signedOut ? { ...track, playable: false } : track
       }),
@@ -144,7 +144,7 @@ export function AlbumPage({ id }: { id: string }) {
   return (
     <>
       <div className={s.hero}>
-        <button type="button" className={a.heroCover} title={hasCover ? 'Сменить обложку' : 'Загрузить обложку'} onClick={() => void chooseCover()}>
+        <button type="button" className={a.heroCover} data-tip={hasCover ? 'Сменить обложку' : 'Загрузить обложку'} onClick={() => void chooseCover()}>
           <Artwork className={s.heroArt} {...albumArt(doc)} size={232} radius={14} seed={name || id} />
           <span className={a.heroCoverHint} aria-hidden="true">
             <ImagePlus size={22} strokeWidth={1.9} />

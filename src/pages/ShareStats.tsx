@@ -104,7 +104,7 @@ export function ShareStats({ report, palette }: { report: Report; palette: Liste
             setTheme(choices[next])
           }}>
             {choices.map((p) => <button key={p.title} type="button" aria-pressed={p === theme} tabIndex={p === theme ? 0 : -1}
-              title={p.title} aria-label={p.title} onClick={() => setTheme(p)}>
+              data-tip={p.title} aria-label={p.title} onClick={() => setTheme(p)}>
               <span style={{ background: 'linear-gradient(135deg,' + p.start + ',' + p.end + ')' }} />
             </button>)}
           </div>

@@ -49,7 +49,10 @@ pub struct SubmittedReport {
 #[serde(rename_all = "camelCase")]
 struct ClientIdentity {
     client_id: String,
+    #[serde(default)]
     client_token: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    token_in_keyring: bool,
     #[serde(default)]
     submitted_reports: Vec<SubmittedReport>,
 }
@@ -215,8 +218,7 @@ fn identity_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(dir.join("feedback-client.json"))
 }
 
-fn load_or_create_identity_at(path: &Path) -> Result<ClientIdentity, String> {
-    let _guard = id_lock().lock().unwrap_or_else(|p| p.into_inner());
+fn load_or_create_identity_locked(path: &Path) -> Result<ClientIdentity, String> {
     match fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<ClientIdentity>(&raw) {
             Ok(parsed) if valid_id(&parsed.client_id) && valid_token(&parsed.client_token) => Ok(parsed),
@@ -247,6 +249,7 @@ fn load_or_create_identity_at(path: &Path) -> Result<ClientIdentity, String> {
             let identity = ClientIdentity {
                 client_id: uuid::Uuid::new_v4().to_string(),
                 client_token: random_hex_token()?,
+                token_in_keyring: false,
                 submitted_reports: Vec::new(),
             };
             save_identity_at(path, &identity)?;
@@ -254,6 +257,124 @@ fn load_or_create_identity_at(path: &Path) -> Result<ClientIdentity, String> {
         }
         Err(e) => Err(format!("Не удалось прочитать ключ устройства: {e}")),
     }
+}
+
+#[cfg(test)]
+fn load_or_create_identity_at(path: &Path) -> Result<ClientIdentity, String> {
+    let _guard = id_lock().lock().unwrap_or_else(|p| p.into_inner());
+    load_or_create_identity_locked(path)
+}
+
+/// Like `load_or_create_identity_locked`, but when the file exists on disk as a corrupt regular file
+/// (after `load_or_create_identity_locked` has already saved a `.corrupt-*.json` backup), regenerates
+/// a clean identity so notifications, release notes, and feedback recover automatically instead
+/// of staying permanently broken.
+fn load_or_recover_identity_locked(path: &Path) -> Result<ClientIdentity, String> {
+    match load_or_create_identity_locked(path) {
+        Ok(id) => Ok(id),
+        Err(err) => {
+            let is_corrupt_file = fs::symlink_metadata(path)
+                .ok()
+                .is_some_and(|m| m.is_file() && !m.file_type().is_symlink());
+            if !is_corrupt_file {
+                return Err(err);
+            }
+            let identity = ClientIdentity {
+                client_id: uuid::Uuid::new_v4().to_string(),
+                client_token: random_hex_token()?,
+                token_in_keyring: false,
+                submitted_reports: Vec::new(),
+            };
+            save_identity_at(path, &identity)?;
+            journal::write("app", "recovered corrupt feedback-client.json after backup");
+            Ok(identity)
+        }
+    }
+}
+
+#[cfg(test)]
+fn load_or_recover_identity_at(path: &Path) -> Result<ClientIdentity, String> {
+    let _guard = id_lock().lock().unwrap_or_else(|p| p.into_inner());
+    load_or_recover_identity_locked(path)
+}
+
+#[cfg(windows)]
+fn feedback_keyring_account(client_id: &str) -> String {
+    format!("feedback-token-{client_id}")
+}
+
+#[cfg(windows)]
+fn load_keyring_token(client_id: &str) -> Option<String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    keyring::Entry::new("Nocturne", &feedback_keyring_account(client_id))
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|t| valid_token(t))
+}
+
+#[cfg(windows)]
+fn save_keyring_token(client_id: &str, token: &str) -> bool {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    keyring::Entry::new("Nocturne", &feedback_keyring_account(client_id))
+        .and_then(|e| e.set_password(token))
+        .is_ok()
+}
+
+#[cfg(all(windows, test))]
+fn clear_keyring_token(client_id: &str) {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Ok(entry) = keyring::Entry::new("Nocturne", &feedback_keyring_account(client_id)) {
+        let _ = entry.delete_credential();
+    }
+}
+
+#[cfg(not(windows))]
+fn load_keyring_token(_client_id: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+fn save_keyring_token(_client_id: &str, _token: &str) -> bool {
+    false
+}
+
+/// Loads/recovers the app's feedback identity and transparently migrates `client_token` out of
+/// plaintext JSON into Windows Credential Manager when available. Holds `id_lock` across the
+/// entire check/migrate/write sequence so concurrent callers never race and corrupt the identity.
+fn load_app_identity_at(path: &Path) -> Result<ClientIdentity, String> {
+    let _guard = id_lock().lock().unwrap_or_else(|p| p.into_inner());
+    if let Ok(raw) = fs::read_to_string(path) {
+        if let Ok(mut parsed) = serde_json::from_str::<ClientIdentity>(&raw) {
+            if valid_id(&parsed.client_id) && parsed.token_in_keyring {
+                if let Some(tok) = load_keyring_token(&parsed.client_id) {
+                    parsed.client_token = tok;
+                    return Ok(parsed);
+                }
+                // Keyring entry was cleared externally while JSON marker remained: rotate cleanly.
+                let fresh = random_hex_token()?;
+                parsed.client_token = fresh.clone();
+                if save_keyring_token(&parsed.client_id, &fresh) {
+                    let mut disk = parsed.clone();
+                    disk.client_token.clear();
+                    disk.token_in_keyring = true;
+                    let _ = save_identity_at(path, &disk);
+                } else {
+                    parsed.token_in_keyring = false;
+                    let _ = save_identity_at(path, &parsed);
+                }
+                return Ok(parsed);
+            }
+        }
+    }
+    let identity = load_or_recover_identity_locked(path)?;
+    if save_keyring_token(&identity.client_id, &identity.client_token) {
+        let mut disk = identity.clone();
+        disk.client_token.clear();
+        disk.token_in_keyring = true;
+        let _ = save_identity_at(path, &disk);
+    }
+    Ok(identity)
 }
 
 fn save_identity_at(path: &Path, identity: &ClientIdentity) -> Result<(), String> {
@@ -344,7 +465,7 @@ pub async fn send_feedback(
     let id_path = identity_path(&app)?;
     let id_path_load = id_path.clone();
     let (identity, log) = tauri::async_runtime::spawn_blocking(move || -> Result<(ClientIdentity, String), String> {
-        let identity = load_or_create_identity_at(&id_path_load)?;
+        let identity = load_app_identity_at(&id_path_load)?;
         let log = if include_log { journal::tail() } else { String::new() };
         Ok((identity, log))
     })
@@ -364,8 +485,8 @@ pub async fn send_feedback(
     };
 
     let resp = http
-        .client
         .post(feedback_endpoint())
+        .map_err(|_| "Некорректный адрес сервера обратной связи")?
         .timeout(SEND_TIMEOUT)
         .header(reqwest::header::USER_AGENT, http.user_agent())
         .json(&payload)
@@ -411,34 +532,41 @@ pub async fn fetch_notifications(
     app: AppHandle,
     http: State<'_, Http>,
 ) -> Result<NotificationsPayload, String> {
-    let id_path = identity_path(&app)?;
-    let identity = tauri::async_runtime::spawn_blocking(move || load_or_create_identity_at(&id_path))
-        .await
-        .map_err(|e| e.to_string())??;
-
-    let inbox_req = http
-        .client
-        .get(inbox_endpoint())
-        .timeout(FETCH_TIMEOUT)
-        .header(reqwest::header::USER_AGENT, http.user_agent())
-        .header("X-Nocturne-Client", &identity.client_id)
-        .header("X-Nocturne-Token", &identity.client_token)
-        .send();
+    let identity = match identity_path(&app) {
+        Ok(id_path) => tauri::async_runtime::spawn_blocking(move || load_app_identity_at(&id_path))
+            .await
+            .ok()
+            .and_then(Result::ok),
+        Err(_) => None,
+    };
 
     let releases_req = http
-        .client
         .get(RELEASES_ENDPOINT)
+        .map_err(|_| "Некорректный адрес списка обновлений")?
         .timeout(FETCH_TIMEOUT)
         .header(reqwest::header::USER_AGENT, http.user_agent())
         .header(reqwest::header::ACCEPT, "application/vnd.github+json")
         .send();
 
-    let (inbox_res, releases_res) = tokio::join!(inbox_req, releases_req);
+    let (inbox_res, releases_res) = if let Some(ref id) = identity {
+        let inbox_req = http
+            .get(inbox_endpoint())
+            .map_err(|_| "Некорректный адрес сервера обратной связи")?
+            .timeout(FETCH_TIMEOUT)
+            .header(reqwest::header::USER_AGENT, http.user_agent())
+            .header("X-Nocturne-Client", &id.client_id)
+            .header("X-Nocturne-Token", &id.client_token)
+            .send();
+        let (i, r) = tokio::join!(inbox_req, releases_req);
+        (Some(i), r)
+    } else {
+        (None, releases_req.await)
+    };
 
     let mut inbox_ok = false;
     let mut replies = Vec::new();
     let mut announcements = Vec::new();
-    if let Ok(resp) = inbox_res {
+    if let Some(Ok(resp)) = inbox_res {
         if resp.status().is_success() {
             if let Ok(text) = read_text_bounded(resp, MAX_RESPONSE_BYTES).await {
                 if let Ok((r, a)) = parse_inbox_response(&text) {
@@ -474,7 +602,7 @@ pub async fn fetch_notifications(
         replies,
         announcements,
         releases,
-        sent_reports: identity.submitted_reports,
+        sent_reports: identity.map(|i| i.submitted_reports).unwrap_or_default(),
     })
 }
 
@@ -569,6 +697,51 @@ mod tests {
         fs::create_dir(&as_dir).unwrap();
         assert!(load_or_create_identity_at(&as_dir).is_err());
 
+        // Recovery helper regenerates a valid identity from corrupt JSON while keeping backup intact.
+        let recovered = load_or_recover_identity_at(&corrupt).expect("corrupt identity should recover");
+        assert!(valid_id(&recovered.client_id));
+        assert!(valid_token(&recovered.client_token));
+        let reloaded = load_or_create_identity_at(&corrupt).expect("recovered file should load cleanly");
+        assert_eq!(reloaded.client_id, recovered.client_id);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_keyring_migration_preserves_client_id_and_token_without_corrupt_backup() {
+        let dir = std::env::temp_dir().join(format!("nocturne_fb_mig_{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("feedback-client.json");
+        let legacy = load_or_create_identity_at(&path).unwrap();
+
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                let p = path.clone();
+                let b = std::sync::Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    b.wait();
+                    load_app_identity_at(&p).unwrap()
+                })
+            })
+            .collect();
+        for h in handles {
+            let res = h.join().unwrap();
+            assert_eq!(res.client_id, legacy.client_id);
+            assert_eq!(res.client_token, legacy.client_token);
+        }
+        let disk = fs::read_to_string(&path).unwrap();
+        assert!(disk.contains("\"tokenInKeyring\": true"));
+        assert!(!disk.contains(&legacy.client_token));
+        let backups: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("corrupt-"))
+            .collect();
+        assert!(backups.is_empty(), "migration must never create corrupt backups");
+
+        clear_keyring_token(&legacy.client_id);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -595,8 +768,8 @@ mod tests {
     async fn relay_tls_live() {
         let http = Http::new();
         let resp = http
-            .client
             .post(feedback_endpoint())
+            .unwrap()
             .timeout(SEND_TIMEOUT)
             .header(reqwest::header::USER_AGENT, http.user_agent())
             .json(&serde_json::json!({ "kind": "bug", "message": "" }))

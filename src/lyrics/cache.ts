@@ -181,3 +181,17 @@ export function clearCachedLyrics(key: string): void {
   delete store[key]
   scheduleFlush()
 }
+
+export function clearAllLyricsCache(): void {
+  if (flushTimer !== null) {
+    clearTimeout(flushTimer)
+    flushTimer = null
+  }
+  dirty = false
+  memStore = {}
+  const ls = storage()
+  if (!ls) return
+  try {
+    ls.removeItem(STORAGE_KEY)
+  } catch {}
+}

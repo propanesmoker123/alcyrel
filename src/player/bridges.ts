@@ -1,4 +1,6 @@
 import { artworkAccent, toCss } from '../lib/color'
+import { resolveArtworkSrc } from '../lib/artworkProxy'
+import { useNetworkProxy } from '../lib/networkProxy'
 import { EV, type IslandWave, type PlayerCommand, type PlayerSnapshot } from '../lib/events'
 import { useSettings, type IslandSettings } from '../lib/settings'
 import { emitTo, invoke, isTauri, listen } from '../lib/tauri'
@@ -86,6 +88,10 @@ export function startBridges(actions: BridgeActions) {
   const pushState = (includeTray = true) => {
     clearTimeout(pending)
     const snap = snapshot(usePlayer.getState())
+    if (snap.track) {
+      snap.track.cover = resolveArtworkSrc(snap.track.cover)
+      snap.track.coverLarge = resolveArtworkSrc(snap.track.coverLarge)
+    }
     snap.lowPower = useSettings.getState().lowPower
     lastEmit = Date.now()
     if (useSettings.getState().island.enabled) {
@@ -145,13 +151,13 @@ export function startBridges(actions: BridgeActions) {
     const sp = useSpotify.getState()
     if (sp.owner && sp.track) {
       const t = sp.track
-      navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: t.coverLarge ? [{ src: t.coverLarge }] : [] })
+      navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.artist, album: t.album, artwork: t.coverLarge ? [{ src: resolveArtworkSrc(t.coverLarge) }] : [] })
       navigator.mediaSession.playbackState = sp.playing ? 'playing' : 'paused'
       return
     }
     const t = s.current
     navigator.mediaSession.metadata = t
-      ? new MediaMetadata({ title: t.title, artist: t.artist, album: t.album?.title ?? '', artwork: t.cover ? [{ src: t.cover.l, sizes: '600x600' }] : [] })
+      ? new MediaMetadata({ title: t.title, artist: t.artist, album: t.album?.title ?? '', artwork: t.cover ? [{ src: resolveArtworkSrc(t.cover.l), sizes: '600x600' }] : [] })
       : null
     navigator.mediaSession.playbackState = s.isPlaying ? 'playing' : 'paused'
   }
@@ -164,6 +170,11 @@ export function startBridges(actions: BridgeActions) {
     ms.setActionHandler('previoustrack', () => runCommand({ type: 'prev' }, actions))
     ms.setActionHandler('seekto', (d) => d.seekTime !== undefined && runCommand({ type: 'seek', value: d.seekTime }, actions))
   }
+
+  useNetworkProxy.subscribe(() => {
+    pushIsland()
+    pushMediaSession(usePlayer.getState())
+  })
 
   usePlayer.subscribe((s, prev) => {
     const key = s.current?.key ?? ''

@@ -141,37 +141,37 @@ fn save_cookies_for(base: &str, cookies: &[SessionCookie]) -> Result<(), String>
         return Err("too many cookie chunks".into());
     }
     if chunks.len() <= 1 {
-        save_in(base, &serialized)?;
+        save_in_unlocked(base, &serialized)?;
         for idx in 1..=MAX_CHUNKS {
-            clear_in(&chunk_account(base, idx));
+            clear_in_unlocked(&chunk_account(base, idx));
         }
         return Ok(());
     }
     for (i, part) in chunks.iter().enumerate() {
-        save_in(&chunk_account(base, i + 1), part)?;
+        save_in_unlocked(&chunk_account(base, i + 1), part)?;
     }
     let manifest = serde_json::to_string(&ChunkManifest {
         v: 1,
         chunks: chunks.len(),
     })
     .map_err(|e| e.to_string())?;
-    save_in(base, &manifest)?;
+    save_in_unlocked(base, &manifest)?;
     for idx in (chunks.len() + 1)..=MAX_CHUNKS {
-        clear_in(&chunk_account(base, idx));
+        clear_in_unlocked(&chunk_account(base, idx));
     }
     Ok(())
 }
 
 fn load_cookies_for(base: &str) -> Option<Vec<SessionCookie>> {
     let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let raw = load_in(base)?;
+    let raw = load_in_unlocked(base)?;
     let payload = if let Ok(manifest) = serde_json::from_str::<ChunkManifest>(&raw) {
         if manifest.v != 1 || manifest.chunks == 0 || manifest.chunks > MAX_CHUNKS {
             return None;
         }
         let mut joined = String::with_capacity(manifest.chunks * MAX_CHUNK_BYTES);
         for idx in 1..=manifest.chunks {
-            joined.push_str(&load_in(&chunk_account(base, idx))?);
+            joined.push_str(&load_in_unlocked(&chunk_account(base, idx))?);
         }
         joined
     } else {
@@ -184,9 +184,9 @@ fn load_cookies_for(base: &str) -> Option<Vec<SessionCookie>> {
 
 fn clear_cookies_for(base: &str) {
     let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    clear_in(base);
+    clear_in_unlocked(base);
     for idx in 1..=MAX_CHUNKS {
-        clear_in(&chunk_account(base, idx));
+        clear_in_unlocked(&chunk_account(base, idx));
     }
 }
 
@@ -203,21 +203,58 @@ pub fn clear_cookies() {
 }
 
 #[cfg(windows)]
-fn load_in(account: &str) -> Option<String> {
-    keyring::Entry::new(SERVICE, account).ok()?.get_password().ok().filter(|t| !t.is_empty())
+fn load_in_unlocked(account: &str) -> Option<String> {
+    keyring::Entry::new(SERVICE, account)
+        .ok()?
+        .get_password()
+        .ok()
+        .filter(|t| !t.is_empty())
 }
 
 #[cfg(windows)]
-fn save_in(account: &str, t: &str) -> Result<(), String> {
-    keyring::Entry::new(SERVICE, account).and_then(|e| e.set_password(t)).map_err(|e| e.to_string())
+fn save_in_unlocked(account: &str, t: &str) -> Result<(), String> {
+    keyring::Entry::new(SERVICE, account)
+        .and_then(|e| e.set_password(t))
+        .map_err(|e| e.to_string())
 }
 
 #[cfg(windows)]
-fn clear_in(account: &str) {
+fn clear_in_unlocked(account: &str) {
     if let Ok(e) = keyring::Entry::new(SERVICE, account) {
         let _ = e.delete_credential();
     }
 }
+
+#[cfg(windows)]
+fn load_in(account: &str) -> Option<String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    load_in_unlocked(account)
+}
+
+#[cfg(windows)]
+fn save_in(account: &str, t: &str) -> Result<(), String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    save_in_unlocked(account, t)
+}
+
+#[cfg(windows)]
+fn clear_in(account: &str) {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    clear_in_unlocked(account);
+}
+
+#[cfg(not(windows))]
+fn load_in_unlocked(_account: &str) -> Option<String> {
+    None
+}
+
+#[cfg(not(windows))]
+fn save_in_unlocked(_account: &str, _t: &str) -> Result<(), String> {
+    Ok(())
+}
+
+#[cfg(not(windows))]
+fn clear_in_unlocked(_account: &str) {}
 
 #[cfg(not(windows))]
 fn load_in(_account: &str) -> Option<String> {
@@ -277,5 +314,28 @@ mod tests {
 
         clear_cookies_for(TEST_COOKIES);
         assert!(load_cookies_for(TEST_COOKIES).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn concurrent_keyring_reads_and_writes_do_not_race_or_deadlock() {
+        let handles: Vec<_> = (0..4)
+            .map(|worker| {
+                std::thread::spawn(move || {
+                    let key = format!("soundcloud-race-test-{worker}");
+                    clear_in(&key);
+                    for i in 0..5 {
+                        let val = format!("v-{worker}-{i}");
+                        save_in(&key, &val).expect("save_in under lock");
+                        assert_eq!(load_in(&key), Some(val));
+                    }
+                    clear_in(&key);
+                    assert_eq!(load_in(&key), None);
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
     }
 }

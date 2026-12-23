@@ -224,6 +224,7 @@ fn keyring_entry() -> Result<keyring::Entry, keyring::Error> {
 
 #[cfg(windows)]
 fn load_credential() -> Option<String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     keyring_entry()
         .ok()?
         .get_password()
@@ -233,6 +234,7 @@ fn load_credential() -> Option<String> {
 
 #[cfg(windows)]
 fn save_credential(value: &str) -> Result<(), String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     keyring_entry()
         .and_then(|e| e.set_password(value))
         .map_err(|e| e.to_string())
@@ -240,6 +242,7 @@ fn save_credential(value: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 pub(crate) fn clear_credential() {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Ok(entry) = keyring_entry() {
         let _ = entry.delete_credential();
     }
@@ -467,8 +470,8 @@ async fn exchange_code(
     state: &str,
 ) -> Result<BrowserGrant, ExchangeError> {
     let resp = http
-        .client
         .post(TOKEN_URL)
+        .map_err(|_| ExchangeError::Unreachable)?
         .timeout(HTTP_LIMIT)
         .form(&[
             ("grant_type", "authorization_code"),
@@ -501,8 +504,8 @@ pub(crate) async fn refresh_grant(
 ) -> Result<BrowserGrant, ExchangeError> {
     let state = random_value().map_err(|_| ExchangeError::Unreachable)?;
     let resp = http
-        .client
         .post(TOKEN_URL)
+        .map_err(|_| ExchangeError::Unreachable)?
         .timeout(HTTP_LIMIT)
         .form(&[
             ("grant_type", "refresh_token"),
@@ -536,8 +539,8 @@ async fn fetch_user_info(
     access_token: &str,
 ) -> Result<VkUserProfile, ExchangeError> {
     let resp = http
-        .client
         .post(USER_INFO_URL)
+        .map_err(|_| ExchangeError::Unreachable)?
         .timeout(HTTP_LIMIT)
         .form(&[
             ("client_id", config.client_id.as_str()),
@@ -558,9 +561,8 @@ async fn fetch_user_info(
 }
 
 pub(crate) async fn revoke(http: &Http, config: &Config, access_token: &str) {
-    let _ = http
-        .client
-        .post(LOGOUT_URL)
+    let Ok(request) = http.post(LOGOUT_URL) else { return };
+    let _ = request
         .timeout(Duration::from_secs(6))
         .form(&[
             ("client_id", config.client_id.as_str()),

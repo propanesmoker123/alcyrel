@@ -23,8 +23,12 @@ function persistTab(tab: NowPlayingTab): void {
   }
 }
 
-function loadInitialVideoTheater(): boolean {
-  return true
+export function loadInitialVideoTheater(): boolean {
+  try {
+    return typeof localStorage === 'undefined' || localStorage.getItem(VIDEO_THEATER_STORAGE_KEY) !== '0'
+  } catch {
+    return true
+  }
 }
 
 function persistVideoTheater(enabled: boolean): void {
@@ -119,10 +123,13 @@ export const useUi = create<UiState>((set, get) => ({
     if (tab) persistTab(nextTab)
     set({ nowPlaying: true, tab: nextTab, sideOpen: Boolean(tab) })
   },
-  closeNowPlaying: () => set({ nowPlaying: false, sideOpen: false }),
+  closeNowPlaying: () => {
+    if (get().fullscreen) void get().setFullscreen(false)
+    set({ nowPlaying: false, sideOpen: false })
+  },
   toggleNowPlaying: (tab) => {
     const { nowPlaying, tab: cur } = get()
-    if (nowPlaying && (!tab || tab === cur)) set({ nowPlaying: false, sideOpen: false })
+    if (nowPlaying && (!tab || tab === cur)) get().closeNowPlaying()
     else {
       const nextTab = tab ?? cur
       if (tab) persistTab(nextTab)

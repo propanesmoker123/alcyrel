@@ -1,8 +1,10 @@
 import { motion, MotionConfig, useReducedMotion } from 'motion/react'
+import { WifiOff } from 'lucide-react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type UIEvent } from 'react'
 import { Spinner } from '../components/controls'
 import { EqualizerPopover } from '../components/EqualizerPopover'
 import { ErrorBoundary } from '../components/ErrorBoundary'
+import { TooltipHost } from '../components/Hint'
 import { ServiceSignIn } from '../components/ServiceSignIn'
 import { Wallpaper } from '../components/Wallpaper'
 import { useSettings } from '../lib/settings'
@@ -15,6 +17,7 @@ import s from './App.module.css'
 import { useChrome } from './chrome'
 import { ContextMenu } from './ContextMenu'
 import { MiniPlayer } from './MiniPlayer'
+import { queryClient } from './queryClient'
 import { routeService, useRouter, type Route } from './router'
 import { ScrollerContext } from './scroller'
 import { ServiceRail } from './ServiceRail'
@@ -159,6 +162,33 @@ function VkPendingGate({ busy }: { busy: boolean }) {
   )
 }
 
+function OfflineBanner() {
+  const [offline, setOffline] = useState(() => (typeof navigator !== 'undefined' ? !navigator.onLine : false))
+  useEffect(() => {
+    const goOffline = () => setOffline(true)
+    const goOnline = () => {
+      setOffline(false)
+      void queryClient.refetchQueries({ type: 'active' })
+    }
+    window.addEventListener('offline', goOffline)
+    window.addEventListener('online', goOnline)
+    return () => {
+      window.removeEventListener('offline', goOffline)
+      window.removeEventListener('online', goOnline)
+    }
+  }, [])
+  if (!offline) return null
+  return (
+    <div className={s.offlineBanner} role="status" aria-live="polite">
+      <WifiOff size={15} aria-hidden />
+      <span>Нет подключения к интернету</span>
+      <button type="button" className={s.offlineRetry} onClick={() => void queryClient.refetchQueries({ type: 'active' })}>
+        Повторить
+      </button>
+    </div>
+  )
+}
+
 function Shell() {
   const route = useRouter((r) => r.route)
   const navIndex = useRouter((r) => r.index)
@@ -276,6 +306,7 @@ function Shell() {
             </motion.div>
           </div>
           <Titlebar />
+          <OfflineBanner />
           {spotifyPlaying ? (
             <Suspense fallback={<MiniPlayer />}>
               <SpotifyMiniPlayer />
@@ -314,6 +345,7 @@ export function App() {
       <Sheets />
       <EqualizerPopover />
       <ExtensionOnboardingModal />
+      <TooltipHost />
     </MotionConfig>
   )
 }

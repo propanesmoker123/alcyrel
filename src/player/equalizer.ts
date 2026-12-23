@@ -313,7 +313,9 @@ export const useEqualizer = create<EqualizerState>((set, get) => {
 
 type EqGraph = ReturnType<typeof createEqGraph<AudioContext>>
 let graph: EqGraph | null = null
-const capturedElements = new WeakSet<HTMLAudioElement>()
+const capturedSources = new WeakMap<HTMLAudioElement, MediaElementAudioSourceNode>()
+const everCapturedElements = new WeakSet<HTMLAudioElement>()
+let suspendTimer: ReturnType<typeof setTimeout> | null = null
 
 function ensureGraph(): EqGraph | null {
   if (graph) return graph
@@ -385,16 +387,20 @@ function syncDspFromState(st: EqualizerState): void {
  * Only invoke for CORS-clean streams (`hls.js` MSE blobs, `blob:` URLs, or `ytstream.localhost` range proxy).
  */
 export function attachAudioToEqualizer(audio: HTMLAudioElement): boolean {
-  if (capturedElements.has(audio)) {
+  if (capturedSources.has(audio)) {
     resumeEqualizerContext()
     return true
+  }
+  if (everCapturedElements.has(audio)) {
+    return false
   }
   const g = ensureGraph()
   if (!g || typeof g.ctx.createMediaElementSource !== 'function') return false
   try {
     const src = g.ctx.createMediaElementSource(audio)
     src.connect(g.inputNode)
-    capturedElements.add(audio)
+    capturedSources.set(audio, src)
+    everCapturedElements.add(audio)
     resumeEqualizerContext()
     return true
   } catch (err) {
@@ -403,14 +409,50 @@ export function attachAudioToEqualizer(audio: HTMLAudioElement): boolean {
   }
 }
 
+/** Disconnects a retired HTMLAudioElement's MediaElementAudioSourceNode from the AudioContext graph. */
+export function detachAudioFromEqualizer(audio: HTMLAudioElement): void {
+  const src = capturedSources.get(audio)
+  if (!src) return
+  capturedSources.delete(audio)
+  try {
+    src.disconnect()
+  } catch {
+    // node may already be disconnected
+  }
+}
+
 export function isAudioCapturedByEq(audio: HTMLAudioElement): boolean {
-  return capturedElements.has(audio)
+  return everCapturedElements.has(audio)
 }
 
 export function resumeEqualizerContext(): void {
+  if (suspendTimer !== null) {
+    clearTimeout(suspendTimer)
+    suspendTimer = null
+  }
   if (!graph) return
   if (graph.ctx.state === 'suspended') {
     void graph.ctx.resume().catch(() => {})
+  }
+}
+
+/** Suspends the AudioContext after a short grace period when playback is paused/stopped to save CPU. */
+export function suspendEqualizerContext(delayMs = 1500): void {
+  if (suspendTimer !== null) {
+    clearTimeout(suspendTimer)
+    suspendTimer = null
+  }
+  if (!graph || typeof graph.ctx.suspend !== 'function') return
+  const run = () => {
+    suspendTimer = null
+    if (graph && graph.ctx.state === 'running') {
+      void graph.ctx.suspend().catch(() => {})
+    }
+  }
+  if (delayMs <= 0) {
+    run()
+  } else {
+    suspendTimer = setTimeout(run, delayMs)
   }
 }
 
@@ -453,4 +495,76 @@ export async function initEqualizer(): Promise<void> {
     reverb: clampReverb(Number(saved.reverb ?? 0)),
   })
   syncDspFromState(useEqualizer.getState())
+}
+
+export interface YtEqDockLayout {
+  panelWidth: number
+  rightMargin: number
+  gap: number
+  reserveRight: number
+  panelLeft: number
+  compact: boolean
+}
+
+/**
+ * Side-by-side non-overlapping geometry used when EqualizerPopover opens alongside
+ * YouTube's native child WebView2 player (`yt-player`). Guarantees >= 16px separation
+ * between the video viewport and the Equalizer dialog so `yt-player` never parks
+ * offscreen or freezes on the static poster.
+ */
+export function computeYtEqDockLayout(viewportWidth: number): YtEqDockLayout {
+  const vw = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1240
+  const rightMargin = 16
+  const gap = 16
+  const ideal = Math.round(vw * 0.42)
+  const maxAllowed = Math.max(300, vw - 320 - rightMargin - gap)
+  const panelWidth = Math.max(300, Math.min(620, Math.max(380, ideal), maxAllowed))
+  const panelLeft = Math.max(rightMargin, vw - panelWidth - rightMargin)
+  const reserveRight = panelWidth + rightMargin + gap
+  return {
+    panelWidth,
+    rightMargin,
+    gap,
+    reserveRight,
+    panelLeft,
+    compact: panelWidth < 530,
+  }
+}
+
+export function isYtWebviewEqDocked(opts: {
+  eqOpen: boolean
+  nowPlaying: boolean
+  audioOnly: boolean
+  currentService?: string | null
+  currentUrl?: string | null
+  metaAudioUrl?: string | null
+  wasWebviewFallback?: boolean
+  isLoading?: boolean
+}): boolean {
+  const directWebview = Boolean(
+    opts.currentUrl?.startsWith('yt-webview:') || opts.metaAudioUrl?.startsWith('yt-webview:'),
+  )
+  const isWebview =
+    directWebview ||
+    Boolean(opts.isLoading && !opts.currentUrl && !opts.metaAudioUrl && opts.wasWebviewFallback)
+  return Boolean(
+    opts.eqOpen &&
+      opts.nowPlaying &&
+      !opts.audioOnly &&
+      opts.currentService === 'youtube' &&
+      isWebview,
+  )
+}
+
+let lastOutsideDismissAt = -Infinity
+
+export function markEqualizerOutsideDismiss(now = typeof performance !== 'undefined' ? performance.now() : Date.now()): void {
+  lastOutsideDismissAt = now
+}
+
+export function wasEqualizerJustDismissed(
+  now = typeof performance !== 'undefined' ? performance.now() : Date.now(),
+  windowMs = 350,
+): boolean {
+  return now >= lastOutsideDismissAt && now - lastOutsideDismissAt <= windowMs
 }

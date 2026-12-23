@@ -1,6 +1,6 @@
 [package]
 name = "alcyrel"
-version = "0.4.2"
+version = "0.4.3"
 description = "Alcyrel — desktop music player for VK Music, YouTube, SoundCloud, and Spotify"
 authors = ["propanesmoker123"]
 edition = "2021"
@@ -31,7 +31,10 @@ tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "json", "socks"] }
+httparse = "1"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "io-util"] }
 url = "2"
 urlencoding = "2"

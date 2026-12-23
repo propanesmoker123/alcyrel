@@ -3,7 +3,7 @@
   height: 100%;
   display: grid;
   grid-template-columns: var(--rail-w) var(--sidebar-w) minmax(0, 1fr);
-  overflow: hidden;
+  overflow: clip;
   isolation: isolate;
 }
 
@@ -117,6 +117,37 @@
   place-items: center;
   color: var(--label-2);
   transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out);
+}
+
+.offlineBanner {
+  position: absolute;
+  top: calc(var(--titlebar-h) + 6px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 25;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(28, 22, 26, 0.94);
+  border: 1px solid rgba(255, 118, 92, 0.32);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+  color: #ffd7cf;
+  font: 500 12.5px/16px var(--font);
+  white-space: nowrap;
+}
+.offlineRetry {
+  margin-left: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+  font: 550 11.5px/14px var(--font);
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+.offlineRetry:hover {
+  background: rgba(255, 255, 255, 0.22);
 }
 .winBtn:hover {
   background: var(--fill-3);

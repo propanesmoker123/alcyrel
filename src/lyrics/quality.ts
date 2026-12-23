@@ -30,7 +30,8 @@ export function checkedLyrics(value: Lyrics | null | undefined, seconds = 0): Ly
   if (!lines.some(l => /[\p{L}\p{N}]/u.test(l.text))) {
     return value.instrumental ? { ...value, synced: false, lines: [] } : null
   }
-  const limit = seconds > 0 ? seconds * 1000 + 1200 : Infinity
+  const slackMs = Math.min(5000, Math.max(2000, Math.round(seconds * 30)))
+  const limit = seconds > 0 ? seconds * 1000 + slackMs : Infinity
   if (!value.synced || !lines.every((line, i) => valid(line.begin) && line.begin < limit &&
     (i === 0 || line.begin > lines[i - 1].begin!))) {
     return { ...value, synced: false, lines: lines.map(({ text }) => ({ text })) }

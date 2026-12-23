@@ -383,9 +383,12 @@ pub struct SessionState {
     page_finished_seq: AtomicU64,
     last_refresh: tokio::sync::Mutex<Option<Instant>>,
     interaction: tokio::sync::Mutex<()>,
+    idle_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     cancel_patient: Arc<Notify>,
     cancel_offline: Arc<Notify>,
 }
+
+const VK_SESSION_IDLE_UNLOAD: Duration = Duration::from_secs(90);
 
 impl SessionState {
     pub fn new() -> Self {
@@ -407,9 +410,50 @@ impl SessionState {
             page_finished_seq: AtomicU64::new(0),
             last_refresh: tokio::sync::Mutex::new(None),
             interaction: tokio::sync::Mutex::new(()),
+            idle_task: Mutex::new(None),
             cancel_patient: Arc::new(Notify::new()),
             cancel_offline: Arc::new(Notify::new()),
         }
+    }
+
+    pub(crate) fn cancel_idle_unload(&self) {
+        if let Some(task) = self.idle_task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            task.abort();
+        }
+    }
+
+    pub(crate) fn arm_idle_unload(&self, app: &AppHandle) {
+        let mut slot = self.idle_task.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = slot.take() {
+            prev.abort();
+        }
+        let app_clone = app.clone();
+        *slot = Some(tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(VK_SESSION_IDLE_UNLOAD).await;
+            let st = app_clone.state::<SessionState>();
+            let Ok(_interaction) = st.interaction.try_lock() else { return };
+            let can_unload = {
+                let Ok(g) = st.inner.lock() else { return };
+                !g.cookie_handoff
+                    && !g.logging_out
+                    && g.phase != Phase::Pending
+                    && (g.browser_grant.is_some()
+                        || g.phase == Phase::None
+                        || g.token
+                            .as_ref()
+                            .is_some_and(|t| t.expires - now_secs() > 180))
+            };
+            if !can_unload {
+                return;
+            }
+            if let Some(w) = app_clone.get_webview_window(SESSION_LABEL) {
+                if w.is_visible().unwrap_or(false) {
+                    return;
+                }
+                let _ = w.destroy();
+                trace!("unloaded idle vk-session webview to reclaim memory");
+            }
+        }));
     }
 
     pub(crate) fn record_page_load_started(&self) -> u64 {
@@ -928,10 +972,26 @@ fn cleanup_script(nonce: &str) -> String {
     )
 }
 
-/// Creates the hidden session window. Called once from setup.
+pub fn ensure_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
+    if let Some(w) = app.get_webview_window(SESSION_LABEL) {
+        return Ok(w);
+    }
+    create_window(app)
+}
+
+/// Creates the hidden session window. Called once from setup or lazily on demand.
 pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     let load_app = app.clone();
-    WebviewWindowBuilder::new(app, SESSION_LABEL, WebviewUrl::External(IDLE_URL.parse().expect("idle url")))
+    let builder = WebviewWindowBuilder::new(app, SESSION_LABEL, WebviewUrl::External(IDLE_URL.parse().expect("idle url")));
+    // Only isolate VK into its own proxy WebView2 profile when VK proxy is actually enabled,
+    // so enabling custom proxy for Spotify/SoundCloud/YouTube (VK=off) preserves the user's VK login.
+    let builder = match crate::net_proxy::vk_browser_args(app) {
+        Some(args) => builder
+            .data_directory(app.path().app_local_data_dir()?.join("vk-proxy-webview"))
+            .additional_browser_args(&args),
+        None => builder,
+    };
+    builder
         .title("Вход в VK — Alcyrel")
         .inner_size(480.0, 760.0)
         .resizable(true)
@@ -995,6 +1055,16 @@ fn is_vk_allowed_navigation(url: &Url) -> bool {
 
 fn clear_idle_storage(w: &WebviewWindow) {
     if w.url().ok().is_some_and(|u| is_idle_url(&u)) {
+        let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
+    }
+}
+
+fn is_vk_storage_clearable(url: &Url) -> bool {
+    is_vk_allowed_navigation(url) && url.as_str() != "about:blank"
+}
+
+fn clear_vk_web_storage(w: &WebviewWindow) {
+    if w.url().ok().is_some_and(|u| is_vk_storage_clearable(&u)) {
         let _ = w.eval("try { window.localStorage.clear(); window.sessionStorage.clear(); } catch {}");
     }
 }
@@ -1319,12 +1389,14 @@ fn on_page_loaded(app: &AppHandle, window: &WebviewWindow, url: &Url) {
         match result {
             Ok(_) => {
                 finish_visible_login_window(&app, start_epoch).await;
+                st.arm_idle_unload(&app);
             }
             Err(e) if still_hidden && is_signed_out(&e) => {
                 trace!("no VK session, showing the login screen");
                 if st.set_signed_out_if_epoch(start_epoch) {
                     let _ = app.emit_to("main", "session:logged-out", ());
                 }
+                st.arm_idle_unload(&app);
             }
             // a patient loop is already waiting for VK: this check leaves it to that one
             Err(_) if still_hidden => trace!("still waiting for VK"),
@@ -1416,7 +1488,22 @@ async fn refresh(app: &AppHandle, start_epoch: u64) -> Result<WebToken, String> 
     }
     *last = Some(Instant::now());
 
-    let window = app.get_webview_window(SESSION_LABEL).ok_or("session window missing")?;
+    st.cancel_idle_unload();
+    let (window, created) = if let Some(w) = app.get_webview_window(SESSION_LABEL) {
+        (w, false)
+    } else {
+        let before = st.page_started_seq();
+        let w = create_window(app).map_err(|_| "session window missing".to_string())?;
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < deadline && !st.has_navigation_finished_after(before) {
+            if st.epoch() != start_epoch {
+                return Err("session changed".to_string());
+            }
+            tokio::time::sleep(Duration::from_millis(60)).await;
+        }
+        (w, true)
+    };
+    let _ = created;
     let current_url = window.url().map_err(|_| "session window url unavailable".to_string())?;
     if !is_vk_page(&current_url) {
         return Err("session window off vk origin".to_string());
@@ -1484,6 +1571,7 @@ async fn refresh(app: &AppHandle, start_epoch: u64) -> Result<WebToken, String> 
                     if !was_ready {
                         let _ = app.emit_to("main", "session:ready", serde_json::json!({ "userId": tok.user_id }));
                     }
+                    st.arm_idle_unload(app);
                     Ok(tok)
                 }
                 None => {
@@ -1555,7 +1643,8 @@ pub async fn session_login(app: AppHandle) -> Result<(), String> {
     {
         return Err("Завершите текущий вход VK.".into());
     }
-    let w = app.get_webview_window(SESSION_LABEL).ok_or("session window missing")?;
+    st.cancel_idle_unload();
+    let w = ensure_window(&app).map_err(|_| "session window missing".to_string())?;
     if w.is_visible().unwrap_or(false) || w.is_minimized().unwrap_or(false) {
         let _ = w.unminimize();
         return w.set_focus().map_err(|e| e.to_string());
@@ -1628,14 +1717,7 @@ impl Drop for CookieHandoffGuard<'_> {
     }
 }
 
-const VK_COOKIE_URLS: &[&str] = &[
-    "https://vk.ru/",
-    "https://login.vk.ru/",
-    "https://id.vk.ru/",
-    "https://vk.com/",
-    "https://login.vk.com/",
-    "https://id.vk.com/",
-];
+const VK_COOKIE_DOMAINS: &[&str] = &["vk.ru", "vk.com", "vk.me"];
 
 pub(crate) async fn login_via_browser(app: &AppHandle) -> Result<SessionStatus, String> {
     let st = app.state::<SessionState>();
@@ -1690,19 +1772,20 @@ pub(crate) async fn login_via_browser(app: &AppHandle) -> Result<SessionStatus, 
                         return HandoffOutcome::Failed("Вход VK отменён.".into());
                     }
                     crate::vk_oauth::clear_credential();
+                    st.cancel_idle_unload();
                     let epoch = st.begin_cookie_handoff();
                     let handoff_guard = CookieHandoffGuard(&st, epoch);
                     wrote_cookies.store(true, Ordering::Release);
-                    let Some(w) = app.get_webview_window(SESSION_LABEL) else {
+                    let Ok(w) = ensure_window(&app) else {
                         return HandoffOutcome::Failed("Не удалось открыть сессию VK.".into());
                     };
                     let _ = w.hide();
                     crate::stop_webview(w.as_ref()).await;
                     // Delete only VK cookies (never ClearBrowsingDataAll, which would wipe main's
                     // shared WebView2 localStorage caches for SoundCloud, Spotify, and Lyrics).
-                    let _ = crate::session_cookies::clear_for_urls(
+                    let _ = crate::session_cookies::clear_for_domains(
                         w.as_ref(),
-                        VK_COOKIE_URLS,
+                        VK_COOKIE_DOMAINS,
                         "Не удалось очистить прежние cookies VK.",
                     )
                     .await;
@@ -1787,9 +1870,9 @@ pub(crate) async fn login_via_browser(app: &AppHandle) -> Result<SessionStatus, 
         if st.status().state != Phase::Ready {
             if let Some(w) = app.get_webview_window(SESSION_LABEL) {
                 crate::stop_webview(w.as_ref()).await;
-                let _ = crate::session_cookies::clear_for_urls(
+                let _ = crate::session_cookies::clear_for_domains(
                     w.as_ref(),
-                    VK_COOKIE_URLS,
+                    VK_COOKIE_DOMAINS,
                     "Не удалось очистить прежние cookies VK.",
                 )
                 .await;
@@ -1817,16 +1900,17 @@ pub(crate) async fn apply_extension_cookies(
     let (epoch, started_before, handoff_guard) = {
         let _interaction = st.interaction.lock().await;
         crate::vk_oauth::clear_credential();
+        st.cancel_idle_unload();
         let epoch = st.begin_cookie_handoff();
         let handoff_guard = CookieHandoffGuard(&st, epoch);
-        let Some(w) = app.get_webview_window(SESSION_LABEL) else {
+        let Ok(w) = ensure_window(app) else {
             return Err("Не удалось открыть сессию VK.".into());
         };
         let _ = w.hide();
         crate::stop_webview(w.as_ref()).await;
-        let _ = crate::session_cookies::clear_for_urls(
+        let _ = crate::session_cookies::clear_for_domains(
             w.as_ref(),
-            VK_COOKIE_URLS,
+            VK_COOKIE_DOMAINS,
             "Не удалось очистить прежние cookies VK.",
         )
         .await;
@@ -1890,9 +1974,9 @@ pub(crate) async fn apply_extension_cookies(
             if st.status().state != Phase::Ready {
                 if let Some(w) = app.get_webview_window(SESSION_LABEL) {
                     crate::stop_webview(w.as_ref()).await;
-                    let _ = crate::session_cookies::clear_for_urls(
+                    let _ = crate::session_cookies::clear_for_domains(
                         w.as_ref(),
-                        VK_COOKIE_URLS,
+                        VK_COOKIE_DOMAINS,
                         "Не удалось очистить прежние cookies VK.",
                     )
                     .await;
@@ -1915,6 +1999,7 @@ pub async fn session_logout(app: AppHandle) -> Result<(), String> {
         .cancel_and_wait(crate::deep_link::AuthService::Vk)
         .await;
     let st = app.state::<SessionState>();
+    st.cancel_idle_unload();
     let _interaction = st.interaction.lock().await;
     let prev_browser = st.browser_grant().map(|grant| grant.access_token);
     let browser_config = st.browser.config.clone();
@@ -1923,13 +2008,30 @@ pub async fn session_logout(app: AppHandle) -> Result<(), String> {
     crate::vk_oauth::clear_credential();
     LOGIN_WATCHER_GEN.fetch_add(1, Ordering::SeqCst);
     st.reset_gate();
-    if let (Some(config), Some(access_token)) = (browser_config, prev_browser) {
-        crate::vk_oauth::revoke(&app.state::<crate::http::Http>(), &config, &access_token).await;
+    if let (Some(config), Some(access_token)) = (browser_config, prev_browser.as_deref()) {
+        crate::vk_oauth::revoke(&app.state::<crate::http::Http>(), &config, access_token).await;
     }
-    let result = if let Some(w) = app.get_webview_window(SESSION_LABEL) {
+    let session_win = app.get_webview_window(SESSION_LABEL).or_else(|| {
+        if prev_browser.is_none() {
+            ensure_window(&app).ok()
+        } else {
+            None
+        }
+    });
+    let result = if let Some(w) = session_win {
         let _ = w.hide();
-        let cleared = crate::clear_webview_profile(w.as_ref()).await;
+        crate::stop_webview(w.as_ref()).await;
+        clear_vk_web_storage(&w);
+        // Delete only VK cookies (never ClearBrowsingDataAll, which would wipe main's
+        // shared WebView2 localStorage caches for SoundCloud, Spotify, and Lyrics).
+        let cleared = crate::session_cookies::clear_for_domains(
+            w.as_ref(),
+            VK_COOKIE_DOMAINS,
+            "Не удалось очистить cookies VK.",
+        )
+        .await;
         let _ = w.navigate(IDLE_URL.parse().expect("idle url"));
+        st.arm_idle_unload(&app);
         cleared
     } else {
         Ok(())
@@ -2505,5 +2607,55 @@ mod tests {
         assert!(!st.has_navigation_finished_after(started_before));
         assert_eq!(st.record_page_load_finished(), 3);
         assert!(st.has_navigation_finished_after(started_before));
+    }
+
+    #[test]
+    fn vk_logout_cleanup_scopes_cookies_and_storage_strictly_to_vk_origins() {
+        for raw in [
+            "https://vk.ru/",
+            "https://login.vk.ru/",
+            "https://id.vk.ru/",
+            "https://m.vk.ru/",
+            "https://oauth.vk.ru/",
+            "https://vk.com/",
+            "https://login.vk.com/",
+            "https://id.vk.com/",
+            "https://m.vk.com/",
+            "https://oauth.vk.com/",
+        ] {
+            let parsed = Url::parse(raw).expect("valid VK cookie url");
+            assert!(is_vk_storage_clearable(&parsed), "expected VK origin: {raw}");
+        }
+        assert!(crate::session_cookies::cookie_domain_matches("api.vk.com", VK_COOKIE_DOMAINS));
+        assert!(crate::session_cookies::cookie_domain_matches("api.vk.ru", VK_COOKIE_DOMAINS));
+        assert!(crate::session_cookies::cookie_domain_matches("vk.me", VK_COOKIE_DOMAINS));
+        assert!(!crate::session_cookies::cookie_domain_matches("open.spotify.com", VK_COOKIE_DOMAINS));
+        assert!(!crate::session_cookies::cookie_domain_matches("tauri.localhost", VK_COOKIE_DOMAINS));
+        for foreign in [
+            "about:blank",
+            "http://tauri.localhost/",
+            "tauri://localhost/",
+            "https://open.spotify.com/",
+            "https://soundcloud.com/",
+            "https://www.youtube.com/",
+        ] {
+            let parsed = Url::parse(foreign).expect("valid url");
+            assert!(!is_vk_storage_clearable(&parsed), "must never clear foreign origin: {foreign}");
+        }
+        // Guard against regressions back to ClearBrowsingDataAll on the shared main WebView2 profile.
+        let src = include_str!("session.rs");
+        let logout_fn = src
+            .split("pub async fn session_logout")
+            .nth(1)
+            .and_then(|s| s.split("#[cfg(test)]").next())
+            .expect("session_logout body");
+        assert!(
+            !logout_fn.contains("clear_webview_profile"),
+            "session_logout must clear only VK cookies/storage, never ClearBrowsingDataAll"
+        );
+        assert!(
+            logout_fn.contains("clear_for_domains"),
+            "session_logout must wipe cookies across all VK subdomains via clear_for_domains"
+        );
     }
 }

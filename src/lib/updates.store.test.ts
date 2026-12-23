@@ -152,4 +152,19 @@ describe('authoritative feed and transitions', () => {
     expect(useUpdates.getState().phase).toBe('error')
     expect(useUpdates.getState().error).toBeTruthy()
   })
+
+  test('failed install retains version/notes and allows direct retry without hiding the card', async () => {
+    await useUpdates.getState().check(true)
+    counters.failDownload = true
+    await useUpdates.getState().install()
+    expect(useUpdates.getState()).toMatchObject({
+      phase: 'error',
+      version: '0.2.10',
+      notes: 'notes 0.2.10',
+      lastErrorDetail: 'Rejected by the updater',
+    })
+    counters.failDownload = false
+    await useUpdates.getState().install()
+    expect(installed).toEqual(['0.2.10'])
+  })
 })

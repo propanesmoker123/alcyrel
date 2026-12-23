@@ -59,21 +59,28 @@ async function rebuild() {
   store.watch([...routes.keys()])
 }
 
-async function onRecord(r: StoredRecord) {
+async function onRecord(r: StoredRecord): Promise<boolean> {
   const route = routes.get(r.d)
-  if (!route) return
+  if (!route) return false
   const data = await openRecord(route.key, r.content)
   // read while the device left (or the album went): not taken in after all
-  if (!routes.has(r.d)) return
+  if (!routes.has(r.d)) return false
   if (route.kind === 'list') {
     const list = data === null ? null : parseList(data)
-    if (!list) return journal('albums', 'ignored record')
+    if (!list) {
+      journal('albums', 'ignored record')
+      return false
+    }
     useAlbums.getState().applyList(list.albums)
-    return
+    return true
   }
   const rec = data === null ? null : parseRecord(data, serverNow())
-  if (!rec || rec.id !== route.id) return journal('albums', 'ignored record')
+  if (!rec || rec.id !== route.id) {
+    journal('albums', 'ignored record')
+    return false
+  }
   useAlbums.getState().applyRemote(rec.id, applyRecord(null, rec))
+  return true
 }
 
 async function publishAlbum(id: string) {

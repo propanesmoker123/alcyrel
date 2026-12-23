@@ -3,6 +3,7 @@ import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardE
 import { IconPassage } from '../components/Icons'
 import { cycleDialogFocus } from '../components/useModalFocus'
 import { formatTime } from '../lib/format'
+import { isFindKey } from '../lib/panelFind'
 import { resample } from '../player/peaks'
 import { useWaveform } from '../player/waveformStore'
 import { passageLimit, passagePoint, passageTime, shortest, validPassage, type Passage, type PassageSource } from './repeatPassage'
@@ -82,6 +83,10 @@ function PassageDialog({ trackKey, model, source, duration, position, initial }:
   const onKey = (event: KeyboardEvent<HTMLDialogElement>) => {
     event.stopPropagation()
     if (event.nativeEvent.isComposing || event.defaultPrevented) return
+    if ((event.ctrlKey || event.metaKey) && !event.altKey && isFindKey(event)) {
+      event.preventDefault()
+      return
+    }
     if (event.key === 'Escape') {
       event.preventDefault()
       if (!event.repeat) model.cancel()
@@ -120,7 +125,7 @@ function PassageDialog({ trackKey, model, source, duration, position, initial }:
             }} />
         </label>
         <button type="button" className={s.capture} aria-label={name + ' в текущей позиции'}
-          title={'Взять ' + name.toLowerCase() + ' в текущей позиции'} onClick={capture}>
+          data-tip={'Взять ' + name.toLowerCase() + ' в текущей позиции'} onClick={capture}>
           <Crosshair size={16} aria-hidden /><span>Сейчас</span>
         </button>
       </div>
@@ -132,7 +137,7 @@ function PassageDialog({ trackKey, model, source, duration, position, initial }:
       <header className={s.header}>
         <IconPassage size={26} />
         <h2 id={title}>Повтор фрагмента</h2>
-        <button type="button" aria-label="Закрыть настройку повтора" title="Закрыть · Esc"
+        <button type="button" aria-label="Закрыть настройку повтора" data-tip="Закрыть · Esc"
           onClick={model.cancel}><X size={18} aria-hidden /></button>
       </header>
       <p className={s.guide} id={guide}>Повтор выключится, если закрыть плеер или перемотать за границы фрагмента.</p>
@@ -153,7 +158,7 @@ function PassageDialog({ trackKey, model, source, duration, position, initial }:
       </div>
       <div className={s.presets} role="group" aria-label="Длительность от начала фрагмента">
         {[5, 10, 20, 30].map(seconds => (
-          <button type="button" key={seconds} title={'Выбрать ' + seconds + ' с от точки A'}
+          <button type="button" key={seconds} data-tip={'Выбрать ' + seconds + ' с от точки A'}
             aria-pressed={valid && Math.abs(span - seconds) < 0.0001}
             disabled={from === null || from + seconds > limit + 1e-8}
             onClick={() => { if (from !== null) setB(passageTime(from + seconds)) }}>
@@ -196,11 +201,11 @@ export function PassagePicker(props: EditorProps & { dragging: boolean }) {
   return (
     <div className={s.group} data-active={!!active || undefined} data-interrupted={interrupted || undefined}>
       <button ref={trigger} type="button" data-player-command="passage" aria-haspopup="dialog" disabled={dragging}
-        aria-expanded={!!draft} aria-label={label} title={interrupted ? 'Повтор остановлен. Проверьте позицию и попробуйте снова.' : label}
+        aria-expanded={!!draft} aria-label={label} data-tip={interrupted ? 'Повтор остановлен. Проверьте позицию и попробуйте снова.' : label}
         onClick={model.open}>
         <IconPassage size={18} />
       </button>
-      {active && <button type="button" className={s.stop} title="Выключить повтор фрагмента"
+      {active && <button type="button" className={s.stop} data-tip="Выключить повтор фрагмента"
         aria-label="Выключить повтор фрагмента"
         onClick={() => { model.stop(); trigger.current?.focus({ preventScroll: true }) }}><X size={14} aria-hidden /></button>}
       <span className={s.sr} role="status">{interrupted ? 'Повтор остановлен. Проверьте позицию трека.'

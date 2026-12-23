@@ -130,12 +130,24 @@ export function parseLrc(raw: string): LyricsLine[] {
   }
 
   if (offsetMs !== 0) {
+    let lastBegin = -1
     for (const entry of entries) {
-      if (entry.begin !== undefined) entry.begin = Math.max(0, entry.begin - offsetMs)
+      if (entry.begin !== undefined) {
+        let shifted = entry.begin - offsetMs
+        if (shifted < 0) shifted = lastBegin >= 0 ? lastBegin + 1 : 0
+        else if (shifted <= lastBegin && entry.begin > 0) shifted = lastBegin + 1
+        entry.begin = shifted
+        lastBegin = shifted
+      }
       if (entry.words) {
+        let lastWord = entry.begin !== undefined ? entry.begin - 1 : -1
         for (const w of entry.words) {
-          w.begin = Math.max(0, w.begin - offsetMs)
-          if (w.end !== undefined) w.end = Math.max(w.begin, w.end - offsetMs)
+          let wShifted = w.begin - offsetMs
+          if (wShifted < (entry.begin ?? 0)) wShifted = Math.max(entry.begin ?? 0, lastWord + 1)
+          else if (wShifted <= lastWord) wShifted = lastWord + 1
+          w.begin = wShifted
+          lastWord = wShifted
+          if (w.end !== undefined) w.end = Math.max(w.begin + 1, w.end - offsetMs)
         }
       }
     }
@@ -541,7 +553,7 @@ export function spotifyLines(raw: SpotifyRawLyrics): { synced: boolean; lines: L
 
 const NETEASE_META_RE = /^(?:制作人|作词|作曲|编曲|混音|母带|录音|监制|出品|统筹|和声|吉他|贝斯|鼓|弦乐)\s*[:：]/i
 const YRC_LINE_RE = /^\[(\d+),(\d+)\](.*)$/
-const YRC_WORD_RE = /\((\d+),(\d+),\d+\)([^()]*)/g
+const YRC_WORD_RE = /\((\d+),(\d+),\d+\)([\s\S]*?)(?=\(\d+,\d+,\d+\)|$)/g
 
 export function isMetadataCreditLine(text: string): boolean {
   const t = text.trim()
@@ -551,6 +563,7 @@ export function isMetadataCreditLine(text: string): boolean {
 }
 
 const YRC_ATTACH_PREV_RE = /^(?:[,.;:!?)}\]…]+|['’](?:s|t|m|re|ve|ll|d))$/i
+const CJK_CHAR_RE = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af]/
 
 /**
  * Parses NetEase Cloud Music word-synced YRC format:
@@ -568,26 +581,65 @@ export function parseNeteaseYrc(raw: string): LyricsLine[] {
     if (!Number.isFinite(begin) || begin < 0) continue
 
     const body = lineMatch[3] ?? ''
+    const matches = Array.from(body.matchAll(YRC_WORD_RE))
+    const hasBoundarySpaces = matches.some((m) => {
+      const seg = m[3] ?? ''
+      return seg.trim().length > 0 && (/^\s/.test(seg) || /\s$/.test(seg))
+    })
     const words: LyricsWord[] = []
-    const textParts: string[] = []
-    for (const m of body.matchAll(YRC_WORD_RE)) {
+    let lineText = ''
+    let prevRawHadTrailingSpace = false
+    let prevLastChar = ''
+    for (const m of matches) {
       const wBegin = Number(m[1])
       const wDur = Number(m[2])
-      const wordText = (m[3] ?? '').trim()
+      const rawSeg = m[3] ?? ''
+      const wordText = rawSeg.trim()
       if (!wordText || !Number.isFinite(wBegin)) continue
       const end = Number.isFinite(wDur) && wDur > 0 ? wBegin + wDur : undefined
+      const leadingSpace = /^\s/.test(rawSeg)
+      const trailingSpace = /\s$/.test(rawSeg)
       if (words.length > 0 && YRC_ATTACH_PREV_RE.test(wordText)) {
         const prev = words[words.length - 1]
         prev.text += wordText
         if (end !== undefined && (prev.end === undefined || end > prev.end)) prev.end = end
-        textParts[textParts.length - 1] += wordText
+        lineText += wordText
+        prevRawHadTrailingSpace = trailingSpace
+        prevLastChar = wordText[wordText.length - 1] ?? ''
         continue
       }
+      if (words.length > 0) {
+        const curFirstChar = wordText[0] ?? ''
+        const bothCjk = CJK_CHAR_RE.test(prevLastChar) && CJK_CHAR_RE.test(curFirstChar)
+        const hyphenJoin = prevLastChar === '-'
+        const parenBoundary =
+          (prevLastChar === ')' && !/^[.,;:!?)\]}…]$/.test(curFirstChar)) ||
+          (curFirstChar === '(' && prevLastChar !== '(')
+        const separatedBySpace = prevRawHadTrailingSpace || leadingSpace
+        const prev = words[words.length - 1]
+        const mergeSyllable =
+          !separatedBySpace &&
+          !bothCjk &&
+          !parenBoundary &&
+          (hyphenJoin || (hasBoundarySpaces && !/\s/.test(prev.text) && !/\s/.test(wordText)))
+        if (mergeSyllable) {
+          prev.text += wordText
+          if (end !== undefined && (prev.end === undefined || end > prev.end)) prev.end = end
+          lineText += wordText
+          prevRawHadTrailingSpace = trailingSpace
+          prevLastChar = wordText[wordText.length - 1] ?? ''
+          continue
+        }
+        const needsSpace = separatedBySpace || parenBoundary || (!bothCjk && !hyphenJoin)
+        if (needsSpace) lineText += ' '
+      }
       words.push(end !== undefined ? { text: wordText, begin: wBegin, end } : { text: wordText, begin: wBegin })
-      textParts.push(wordText)
+      lineText += wordText
+      prevRawHadTrailingSpace = trailingSpace
+      prevLastChar = wordText[wordText.length - 1] ?? ''
     }
 
-    const text = textParts.join(' ').trim()
+    const text = lineText.trim()
     if (isMetadataCreditLine(text) && text) continue
     const lineEnd = Number.isFinite(dur) && dur > 0 ? begin + dur : undefined
     const entry: LyricsLine = {

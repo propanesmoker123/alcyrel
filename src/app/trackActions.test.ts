@@ -5,16 +5,19 @@ const h = vi.hoisted(() => ({
   queue: null as { order: number[]; pos: number } | null,
   remove: vi.fn(),
   next: vi.fn(),
+  radio: vi.fn(),
   played: [] as Track[][],
   playNext: [] as Track[][],
   addToQueue: [] as Track[][],
   spPlaylistTracks: [] as Track[],
+  vkPages: [] as { items: Track[]; count: number }[],
 }))
 
 vi.mock('../player/store', () => ({
   usePlayer: {
     getState: () => ({
       queue: h.queue,
+      playRadio: h.radio,
       removeFromQueue: h.remove,
       playNextFromQueue: h.next,
       playList: (tracks: Track[]) => void h.played.push(tracks),
@@ -28,10 +31,20 @@ vi.mock('../spotify/api', () => ({
   setPlaylistSaved: async () => {},
   setAlbumSaved: async () => {},
 }))
+vi.mock('../vk/api', async (orig) => {
+  const actual = await orig<typeof import('../vk/api')>()
+  return {
+    ...actual,
+    getPlaylistTracks: async (_p: Playlist, offset = 0) => {
+      const idx = Math.floor(offset / 500)
+      return h.vkPages[idx] ?? { items: [], count: 0 }
+    },
+  }
+})
 
 const { queryClient } = await import('./queryClient')
 const { spKeys } = await import('../spotify/queries')
-const { playlistMenuItems, trackMenuItems } = await import('./trackActions')
+const { isSpotifySaved, loadPlaylistTracks, playlistMenuItems, trackMenuItems } = await import('./trackActions')
 
 beforeEach(() => {
   queryClient.clear()
@@ -42,6 +55,7 @@ beforeEach(() => {
   h.playNext.length = 0
   h.addToQueue.length = 0
   h.spPlaylistTracks = []
+  h.vkPages = []
 })
 
 test('an old queue menu cannot remove the now-playing track or edit a replacement queue', () => {
@@ -121,4 +135,73 @@ test('playlistMenuItems enables on-demand playback for cards (tracks=undefined) 
   queryClient.setQueryData(spKeys.myPlaylists(), [spPlaylist])
   const menuSaved = playlistMenuItems(spPlaylist, undefined)
   expect(menuSaved.some((i) => 'label' in i && i.label === 'Убрать из медиатеки')).toBe(true)
+})
+
+test('YouTube track menu has exactly one Watch Later entry', () => {
+  const ytTrack = {
+    service: 'youtube',
+    youtubeId: 'dQw4w9WgXcQ',
+    id: 1,
+    ownerId: 0,
+    key: 'yt_dQw4w9WgXcQ',
+    artist: 'Channel',
+    title: 'Video',
+    duration: 200,
+    urlFetchedAt: 0,
+    explicit: false,
+    artists: [{ name: 'Channel' }],
+    playable: true,
+    hasLyrics: false,
+    liked: false,
+  } as Track
+  const items = trackMenuItems(ytTrack)
+  const wlItems = items.filter((i) => 'label' in i && i.label && /Смотреть позже/i.test(i.label))
+  expect(wlItems).toHaveLength(1)
+})
+
+test('loadPlaylistTracks paginates VK playlists beyond 500 tracks', async () => {
+  const mk = (n: number) => ({ id: n, ownerId: 1, key: `1_${n}`, artist: 'A', title: `T${n}`, duration: 100, urlFetchedAt: 0, explicit: false, artists: [], playable: true, hasLyrics: false, liked: false }) as Track
+  h.vkPages = [
+    { items: Array.from({ length: 500 }, (_, i) => mk(i + 1)), count: 525 },
+    { items: Array.from({ length: 25 }, (_, i) => mk(501 + i)), count: 525 },
+  ]
+  const pl: Playlist = { id: 10, ownerId: 1, title: 'Big VK', count: 525, covers: [], isOwn: true, isFollowed: false, canEdit: true, type: 'playlist' }
+  const loaded = await loadPlaylistTracks(pl)
+  expect(loaded).toHaveLength(525)
+  expect(loaded[0].key).toBe('1_1')
+  expect(loaded[524].key).toBe('1_525')
+})
+
+test('isSpotifySaved recognizes albums cached in paginated spKeys.albumsPages beyond the first 50', () => {
+  const album55: Playlist = {
+    service: 'spotify',
+    spotifyId: '55thAlbumId12345678901',
+    id: 55,
+    ownerId: 0,
+    title: 'Deep Album',
+    count: 10,
+    covers: [],
+    isOwn: false,
+    isFollowed: false,
+    canEdit: false,
+    type: 'album',
+  }
+  expect(isSpotifySaved(album55)).toBe(false)
+  queryClient.setQueryData(spKeys.albumsPages(), {
+    pages: [{ items: [] }, { items: [album55] }],
+    pageParams: [0, 50],
+  })
+  expect(isSpotifySaved(album55)).toBe(true)
+})
+
+test('track mix uses the selected VK, SoundCloud or Spotify track, not its surrounding list', () => {
+  const song = { id: 21, ownerId: -7, key: '-7_21', artists: [], playable: true, title: 'Selected' } as unknown as Track
+  for (const t of [song, { ...song, service: 'sc' as const }, { ...song, service: 'spotify' as const, spotifyId: '4cOdK2wGLETKBW3PvgPWqT' }]) {
+    const found = trackMenuItems(t, { list: [song, t], index: 1 }).filter(i => i.label === 'Микс по треку')
+    expect(found).toHaveLength(1)
+    found[0].onSelect!()
+    expect(h.radio).toHaveBeenLastCalledWith(t)
+    expect(trackMenuItems({ ...t, playable: false }).find(i => i.label === 'Микс по треку')?.disabled).toBe(true)
+  }
+  expect(labels({ ...song, service: 'spotify' })).not.toContain('Микс по треку')
 })

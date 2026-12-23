@@ -3,8 +3,11 @@ import { AlertCircle, Check, ChevronLeft, ChevronRight, Gauge, Headphones, Slide
 import { useReducedMotion } from 'motion/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { useUi } from '../app/ui'
+import { useSheet } from '../app/sheetStore'
+import { chapterAt, chapterMarkers, orderedChapters } from '../app/timeline'
 import { speakerLevel } from '../app/MiniPlayer'
 import { IconButton, PlaybackLoader } from '../components/controls'
+import { ServiceImage } from '../components/Artwork'
 import { IconBackward, IconEqualizer, IconForward, IconPause, IconPlay, IconSpeaker } from '../components/Icons'
 import { Slider } from '../components/Slider'
 import { artworkPalette, toCss } from '../lib/color'
@@ -14,11 +17,13 @@ import { useSettings } from '../lib/settings'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { sampleBeatAt, sampleVocalEnvelopeAt, stepBeatEnvelope } from '../lyrics/beats'
 import { engine, type YtWebviewMeta } from '../player/engine'
-import { isEqualizerActive, useEqualizer } from '../player/equalizer'
+import { computeYtEqDockLayout, isEqualizerActive, useEqualizer, wasEqualizerJustDismissed } from '../player/equalizer'
 import { usePlayer } from '../player/store'
 import { useWaveform } from '../player/waveformStore'
 import type { Track } from '../vk/models'
-import { extractVideoId, fetchYouTubeCaptionLines } from './api'
+import { extractVideoId, fetchYouTubeCaptionLines, pickCaptionTrack } from './api'
+import type { YtCaptionLine, YtChapter } from './types'
+import { queryClient } from '../app/queryClient'
 import { useYtLocal } from './localStore'
 import { useYtStreamMeta } from './streamCache'
 import {
@@ -32,7 +37,6 @@ import s from './YouTubeVideoStage.module.css'
 
 const QUALITY_STORAGE_KEY = 'nocturne:yt-quality'
 const CAPTIONS_ON_STORAGE_KEY = 'nocturne:yt-captions-on'
-const CAPTIONS_LANG_STORAGE_KEY = 'nocturne:yt-captions-lang'
 const ZOOM_FILL_STORAGE_KEY = 'nocturne:yt-zoom-fill'
 
 function loadSavedQualityPref(): YtQualityPreference {
@@ -68,22 +72,6 @@ function loadBoolStorage(key: string, fallback = false): boolean {
 function saveBoolStorage(key: string, val: boolean) {
   try {
     if (typeof localStorage !== 'undefined') localStorage.setItem(key, val ? '1' : '0')
-  } catch {
-    /* ignore */
-  }
-}
-
-function loadSavedCaptionLang(): string | null {
-  try {
-    return typeof localStorage !== 'undefined' ? localStorage.getItem(CAPTIONS_LANG_STORAGE_KEY) : null
-  } catch {
-    return null
-  }
-}
-
-function saveCaptionLang(lang: string) {
-  try {
-    if (typeof localStorage !== 'undefined') localStorage.setItem(CAPTIONS_LANG_STORAGE_KEY, lang)
   } catch {
     /* ignore */
   }
@@ -258,11 +246,12 @@ function rectsOverlap(a: DOMRect, b: DOMRect): boolean {
   )
 }
 
-function hasBlockingOverlay(stageEl: HTMLElement | null, viewportEl: HTMLElement | null): boolean {
+export function hasBlockingOverlay(stageEl: HTMLElement | null, viewportEl: HTMLElement | null): boolean {
   if (typeof document === 'undefined' || !viewportEl) return false
   const vr = viewportEl.getBoundingClientRect()
   if (vr.width < 10 || vr.height < 10) return false
   const ownSheet = stageEl?.closest('[aria-modal="true"]') ?? null
+  const eqOpenNow = useEqualizer.getState().popoverOpen
   const nodes = document.querySelectorAll(
     '[aria-modal="true"], [role="dialog"], [role="menu"], [role="listbox"], aside[data-forced="true"]',
   )
@@ -270,11 +259,115 @@ function hasBlockingOverlay(stageEl: HTMLElement | null, viewportEl: HTMLElement
     if (node === ownSheet) continue
     if (!(node instanceof HTMLElement)) continue
     if (node.inert || node.hidden) continue
+    if (!eqOpenNow && node.closest('[data-eq-popover="true"]')) continue
     const style = window.getComputedStyle(node)
-    if (style.display === 'none' || style.visibility === 'hidden' || (style.opacity === '0' && style.pointerEvents === 'none')) continue
+    if (style.display === 'none' || style.visibility === 'hidden' || style.pointerEvents === 'none') continue
     if (rectsOverlap(node.getBoundingClientRect(), vr)) return true
   }
   return false
+}
+
+function YouTubeCaptionOverlay({ lines, fullscreen }: { lines: YtCaptionLine[]; fullscreen: boolean }) {
+  const position = usePlayer((p) => p.position)
+  const text = useMemo(() => {
+    const posMs = position * 1000
+    let lo = 0
+    let hi = lines.length - 1
+    let idx = -1
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1
+      if (lines[mid]!.startMs <= posMs + 60) {
+        idx = mid
+        lo = mid + 1
+      } else {
+        hi = mid - 1
+      }
+    }
+    if (idx < 0) return null
+    const candidate = lines[idx]!
+    return posMs <= candidate.endMs + 120 ? candidate.text : null
+  }, [lines, position])
+
+  if (!text) return null
+  return (
+    <div className={s.captionWrap} data-fullscreen={fullscreen || undefined}>
+      <span className={s.captionBox}>{text}</span>
+    </div>
+  )
+}
+
+function YouTubeCinemaTimeline({
+  duration,
+  chapters,
+  seek,
+  onDragChange,
+}: {
+  duration: number
+  chapters: readonly YtChapter[] | undefined
+  seek: (sec: number) => void
+  onDragChange: (sec: number | null) => void
+}) {
+  const position = usePlayer((p) => p.position)
+  const buffered = usePlayer((p) => p.buffered)
+  const [dragFraction, setDragFraction] = useState<number | null>(null)
+  const cues = useMemo(() => orderedChapters(chapters, duration), [chapters, duration])
+  const marks = useMemo(() => chapterMarkers(cues, duration, 1000), [cues, duration])
+  const value = dragFraction ?? (duration > 0 ? Math.min(1, position / duration) : 0)
+  const bufferedFrac = duration > 0 ? Math.min(1, buffered / duration) : 0
+
+  return (
+    <div className={s.cinemaSliderWrap}>
+      <Slider
+        size="sm"
+        label="Позиция видео"
+        value={value}
+        buffered={bufferedFrac}
+        valueText={(v) => formatTime(v * duration)}
+        onChange={(v) => {
+          setDragFraction(v)
+          onDragChange(v * duration)
+        }}
+        onCommit={(v) => {
+          setDragFraction(null)
+          onDragChange(null)
+          seek(v * duration)
+        }}
+        onCancel={() => {
+          setDragFraction(null)
+          onDragChange(null)
+        }}
+      />
+      {marks.length > 0 && (
+        <div className={s.cinemaChapters} aria-hidden="true">
+          {marks.map((ratio, idx) => (
+            <span key={idx} className={s.cinemaChapterTick} style={{ left: `${ratio * 100}%` }} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function YouTubeCinemaTime({
+  duration,
+  chapters,
+  dragSec,
+}: {
+  duration: number
+  chapters: readonly YtChapter[] | undefined
+  dragSec: number | null
+}) {
+  const position = usePlayer((p) => p.position)
+  const shown = dragSec ?? position
+  const cues = useMemo(() => orderedChapters(chapters, duration), [chapters, duration])
+  const chapterIdx = useMemo(() => chapterAt(cues, shown), [cues, shown])
+  const chapterTitle = chapterIdx >= 0 ? cues[chapterIdx]?.title : ''
+  return (
+    <span className={s.cinemaTime}>
+      {formatTime(shown)} / {formatTime(duration)}
+      {chapterTitle && <span className={s.cinemaChapterLabel}> · {chapterTitle}</span>}
+    </span>
+  )
 }
 
 export function YouTubeVideoStage({ track, playing }: { track: Track; playing: boolean }) {
@@ -323,11 +416,12 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   const fullscreen = useUi((u) => u.fullscreen)
   const videoTheater = useUi((u) => u.videoTheater)
   const sideOpen = useUi((u) => u.sideOpen)
-  const position = usePlayer((p) => p.position)
+  const sheetOpen = useSheet((st) => Boolean(st.sheet))
   const duration = usePlayer((p) => p.duration || track.duration || 0)
   const volume = usePlayer((p) => p.volume)
   const muted = usePlayer((p) => p.muted)
   const { toggle, next, prev, seek, setVolume, toggleMute } = usePlayer.getState()
+  const [cinemaDragSec, setCinemaDragSec] = useState<number | null>(null)
 
   const ambientBg = useSettings((st) => st.lyrics.ambientBg)
   const lowPower = useSettings((st) => st.lowPower)
@@ -339,7 +433,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   const [qualityPref, setQualityPref] = useState<YtQualityPreference>(loadSavedQualityPref)
   const [playbackRate, setPlaybackRateState] = useState<number>(() => engine.playbackRate)
   const [captionsOn, setCaptionsOn] = useState<boolean>(() => loadBoolStorage(CAPTIONS_ON_STORAGE_KEY, false))
-  const [preferredCaptionLang, setPreferredCaptionLang] = useState<string | null>(loadSavedCaptionLang)
+  const preferredCaptionLang = useYtLocal((x) => x.captionLang)
   const [zoomFill, setZoomFill] = useState<boolean>(() => loadBoolStorage(ZOOM_FILL_STORAGE_KEY, false))
   const [naturalAspect, setNaturalAspect] = useState<number>(16 / 9)
 
@@ -381,14 +475,10 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       ? `https://i.ytimg.com/vi/${videoId}/maxresdefault.jpg`
       : track.cover?.l || track.cover?.m
 
-  const activeCaptionTrack = useMemo(() => {
-    if (!captionTracks.length) return null
-    if (preferredCaptionLang) {
-      const exact = captionTracks.find((c) => c.languageCode === preferredCaptionLang)
-      if (exact) return exact
-    }
-    return captionTracks[0] ?? null
-  }, [captionTracks, preferredCaptionLang])
+  const activeCaptionTrack = useMemo(
+    () => pickCaptionTrack(captionTracks, preferredCaptionLang),
+    [captionTracks, preferredCaptionLang],
+  )
 
   const captionsQuery = useQuery({
     queryKey: ['yt-stage-captions', videoId, activeCaptionTrack?.baseUrl],
@@ -402,28 +492,6 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     ),
     staleTime: Infinity,
   })
-
-  const activeCaptionText = useMemo(() => {
-    if (!captionsOn || !captionsQuery.data?.length) return null
-    const posMs = position * 1000
-    const lines = captionsQuery.data
-    // Binary search for latest line whose startMs <= posMs + 60
-    let lo = 0
-    let hi = lines.length - 1
-    let idx = -1
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1
-      if (lines[mid]!.startMs <= posMs + 60) {
-        idx = mid
-        lo = mid + 1
-      } else {
-        hi = mid - 1
-      }
-    }
-    if (idx < 0) return null
-    const candidate = lines[idx]!
-    return posMs <= candidate.endMs + 120 ? candidate.text : null
-  }, [captionsOn, captionsQuery.data, position])
 
   const stageRef = useRef<HTMLDivElement>(null)
   const viewportRef = useRef<HTMLDivElement>(null)
@@ -772,22 +840,31 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       setOverlayBlocking(false)
       return
     }
-    const check = () => setOverlayBlocking(hasBlockingOverlay(stageRef.current, viewportRef.current))
-    check()
-    const obs = new MutationObserver(check)
+    let raf = 0
+    const runCheck = () => {
+      raf = 0
+      setOverlayBlocking(hasBlockingOverlay(stageRef.current, viewportRef.current))
+    }
+    const scheduleCheck = () => {
+      if (raf) return
+      raf = requestAnimationFrame(runCheck)
+    }
+    runCheck()
+    const obs = new MutationObserver(scheduleCheck)
     obs.observe(document.body, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['aria-modal', 'role', 'hidden', 'inert', 'style', 'class', 'data-forced'],
+      attributeFilter: ['aria-modal', 'role', 'hidden', 'inert', 'data-forced'],
     })
-    window.addEventListener('resize', check)
+    window.addEventListener('resize', scheduleCheck)
     return () => {
+      if (raf) cancelAnimationFrame(raf)
       obs.disconnect()
-      window.removeEventListener('resize', check)
+      window.removeEventListener('resize', scheduleCheck)
       setOverlayBlocking(false)
     }
-  }, [isWebviewFallback, activeVisible, audioOnly, sideOpen, fullscreen, videoTheater, menuOpen, eqOpen])
+  }, [isWebviewFallback, activeVisible, audioOnly, sideOpen, fullscreen, videoTheater, menuOpen, eqOpen, sheetOpen])
 
   const webviewFrameReady = Boolean(
     isWebviewFallback &&
@@ -996,10 +1073,23 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
   ])
 
   const effectiveAspect = zoomFill ? Math.max(naturalAspect, 2.35) : naturalAspect
+  const ytEqDocked = Boolean(isWebviewFallback && activeVisible && !audioOnly && eqOpen)
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1240))
+  useEffect(() => {
+    if (!ytEqDocked || !fullscreen || typeof window === 'undefined') return
+    const onResize = () => setViewportWidth(window.innerWidth)
+    onResize()
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [ytEqDocked, fullscreen])
 
   const stageStyle = useMemo(() => {
     const vars: Record<string, string> = {
       '--vid-ar': effectiveAspect.toFixed(4),
+    }
+    if (ytEqDocked && fullscreen) {
+      const vw = typeof window !== 'undefined' ? window.innerWidth : viewportWidth
+      vars['--yt-eq-reserve'] = `${computeYtEqDockLayout(vw).reserveRight}px`
     }
     if (colors) {
       vars['--yt-c1'] = colors[0]
@@ -1007,7 +1097,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       vars['--yt-c3'] = colors[2]
     }
     return vars as CSSProperties
-  }, [colors, effectiveAspect])
+  }, [colors, effectiveAspect, ytEqDocked, fullscreen, viewportWidth])
 
   const hasCaptions = captionTracks.length > 0
   const theaterLabel = videoTheater && !fullscreen ? 'Обычный режим' : 'Широкий экран'
@@ -1219,8 +1309,8 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
                 className={s.menuOption}
                 data-selected={selected || undefined}
                 onClick={() => {
-                  setPreferredCaptionLang(ct.languageCode)
-                  saveCaptionLang(ct.languageCode)
+                  useYtLocal.getState().setCaptionLang(ct.languageCode)
+                  void queryClient.invalidateQueries({ queryKey: ['yt-captions', track.key] })
                   setCaptionsOn(true)
                   saveBoolStorage(CAPTIONS_ON_STORAGE_KEY, true)
                   setMenuOpen(false)
@@ -1361,8 +1451,9 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       className={s.mediaViewport}
       data-zoom-fill={zoomFill || undefined}
       data-audio-only={audioOnly || undefined}
+      data-yt-native-viewport={(isWebviewFallback && activeVisible && !audioOnly && !overlayBlocking) || undefined}
     >
-      <img
+      <ServiceImage
         className={s.poster}
         src={posterSrc}
         alt=""
@@ -1378,7 +1469,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
         <button
           type="button"
           className={s.audioOnlyBadge}
-          title="Видеопоток отключён для экономии ресурсов — нажмите, чтобы включить видео"
+          data-tip="Видеопоток отключён для экономии ресурсов — нажмите, чтобы включить видео"
           onClick={(e) => {
             e.stopPropagation()
             useYtLocal.getState().setAudioOnly(false)
@@ -1458,6 +1549,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       data-reactive={ambientBg && !lowPower && !fullscreen ? 'true' : 'false'}
       data-theater={(!fullscreen && videoTheater) || undefined}
       data-fullscreen={fullscreen || undefined}
+      data-yt-eq-dock={ytEqDocked || undefined}
       data-menu-open={menuOpen || undefined}
     >
       <div className={s.ambilight} aria-hidden="true" />
@@ -1469,7 +1561,10 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
         data-menu-open={menuOpen || undefined}
         onPointerMove={fullscreen ? bumpActivity : undefined}
         onPointerDown={fullscreen ? bumpActivity : undefined}
-        onClick={toggle}
+        onClick={() => {
+          if (wasEqualizerJustDismissed()) return
+          toggle()
+        }}
         onDoubleClick={(e) => {
           e.stopPropagation()
           toggleCinemaFullscreen()
@@ -1477,10 +1572,8 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
       >
         {videoContent}
 
-        {activeCaptionText && (
-          <div className={s.captionWrap} data-fullscreen={fullscreen || undefined}>
-            <span className={s.captionBox}>{activeCaptionText}</span>
-          </div>
+        {activeVisible && captionsOn && captionsQuery.data && captionsQuery.data.length > 0 && (
+          <YouTubeCaptionOverlay lines={captionsQuery.data} fullscreen={fullscreen} />
         )}
 
         {fullscreen ? (
@@ -1494,12 +1587,11 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
             </div>
 
             <div className={s.cinemaBar} onClick={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
-              <Slider
-                size="sm"
-                label="Позиция видео"
-                value={duration > 0 ? Math.min(1, position / duration) : 0}
-                onChange={(v) => seek(v * duration)}
-                onCommit={(v) => seek(v * duration)}
+              <YouTubeCinemaTimeline
+                duration={duration}
+                chapters={meta?.chapters}
+                seek={seek}
+                onDragChange={setCinemaDragSec}
               />
               <div className={s.cinemaBottomRow}>
                 <div className={s.cinemaTransport}>
@@ -1545,9 +1637,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
                     </div>
                   </div>
 
-                  <span className={s.cinemaTime}>
-                    {formatTime(position)} / {formatTime(duration)}
-                  </span>
+                  <YouTubeCinemaTime duration={duration} chapters={meta?.chapters} dragSec={cinemaDragSec} />
                 </div>
                 {rightModeButtons}
               </div>

@@ -19,6 +19,17 @@ describe('sameSong', () => {
     expect(sameSong(t('1_1', 'Ёлка', 'Кино'), t('2_2', 'Ёлка', 'Кино', { duration: 260 }))).toBe(false)
     expect(sameSong(t('1_1', 'A', 'B', { releaseId: 'r' }), t('2_2', 'Other', 'X', { releaseId: 'r' }))).toBe(true)
   })
+
+  test('does not equate distinct VK releases or different subtitles even with near-equal length', () => {
+    expect(sameSong(
+      t('1_1', 'Song', 'Artist', { duration: 101, releaseId: 'rel_1' }),
+      t('2_2', 'Song', 'Artist', { duration: 100, releaseId: 'rel_2' }),
+    )).toBe(false)
+    expect(sameSong(
+      t('1_1', 'Song', 'Artist', { duration: 100, subtitle: 'Live' }),
+      t('2_2', 'Song', 'Artist', { duration: 100 }),
+    )).toBe(false)
+  })
 })
 
 describe('splitOwnFirst', () => {

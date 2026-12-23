@@ -1183,13 +1183,14 @@ describe('bounded Spotify ad experiment', () => {
     ])
   })
 
-  test('routes DELETE playlist tracks, PUT/DELETE playlist followers via Rootlist, PUT/DELETE /me/tracks & /me/albums via addToLibrary/removeFromLibrary, and /artists/{id}/related-artists', async () => {
+  test('routes DELETE playlist tracks, PUT/DELETE playlist followers via Rootlist, PUT/DELETE /me/tracks & /me/albums without duplicate APQ hashes, and /artists/{id}/related-artists', async () => {
     const authHeaders = {
       authorization: 'Bearer ' + 't'.repeat(40),
       'client-token': 'c'.repeat(30),
     }
     const seenPf: Array<{ op: string; vars: Record<string, unknown> }> = []
     const seenRootlist: Array<{ url: string; method: string; body: Record<string, unknown> }> = []
+    const seenDirect: Array<{ url: string; method: string; body: Record<string, unknown> }> = []
     const { win } = fixture({}, undefined, undefined, {
       fetch: async (input: unknown, init?: RequestInit) => {
         const url = typeof input === 'string' ? input : input instanceof URL ? input.href : (input as Request).url
@@ -1217,6 +1218,13 @@ describe('bounded Spotify ad experiment', () => {
         if (url.includes('spclient.wg.spotify.com/playlist/v2/user/') && url.includes('/rootlist/changes')) {
           seenRootlist.push({ url, method: (init?.method || 'GET').toUpperCase(), body })
           return new Response(JSON.stringify({ revision: 'rev1' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+        }
+        if (
+          url.includes('spclient.wg.spotify.com/playlist/v2/playlist/') ||
+          url.includes('api.spotify.com/v1/me/library')
+        ) {
+          seenDirect.push({ url, method: (init?.method || 'GET').toUpperCase(), body })
+          return new Response(JSON.stringify({ revision: 'rev2' }), { status: 200, headers: { 'Content-Type': 'application/json' } })
         }
         return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } })
       },
@@ -1253,13 +1261,43 @@ describe('bounded Spotify ad experiment', () => {
     expect(rel.ok).toBe(true)
     expect((rel.data?.items as Array<{ profile?: { name?: string } }>)[0]?.profile?.name).toBe('Peer Artist')
 
+    // Before live removeFromPlaylist/removeFromLibrary hashes are captured, removals must bypass Pathfinder
+    // (never sending addToPlaylist/addToLibrary hashes) and hit spclient/Web API directly.
     expect(seenPf).toEqual([
-      { op: 'removeFromPlaylist', vars: { playlistUri: 'spotify:playlist:1111111111111111111111', uids: ['uidA', 'uidB'] } },
       { op: 'profileAttributes', vars: {} },
       { op: 'addToLibrary', vars: { libraryItemUris: ['spotify:track:3333333333333333333333'], interactionId: null } },
-      { op: 'removeFromLibrary', vars: { libraryItemUris: ['spotify:track:3333333333333333333333'] } },
       { op: 'addToLibrary', vars: { libraryItemUris: ['spotify:album:4444444444444444444444'], interactionId: null } },
       { op: 'queryArtistRelated', vars: { uri: 'spotify:artist:2222222222222222222222' } },
+    ])
+    expect(seenDirect).toHaveLength(2)
+    expect(seenDirect[0].url).toBe('https://spclient.wg.spotify.com/playlist/v2/playlist/1111111111111111111111/changes')
+    expect(seenDirect[0].method).toBe('POST')
+    expect(seenDirect[1].method).toBe('DELETE')
+    expect(seenDirect[1].url).toContain('spotify%3Atrack%3A3333333333333333333333')
+
+    // Once distinct live hashes are observed from Spotify Web Player, Pathfinder is used for removals too.
+    await win.fetch('https://api-partner.spotify.com/pathfinder/v2/query', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        operationName: 'removeFromLibrary',
+        extensions: { persistedQuery: { sha256Hash: '1'.repeat(64) } },
+      }),
+    })
+    await win.fetch('https://api-partner.spotify.com/pathfinder/v2/query', {
+      method: 'POST',
+      headers: authHeaders,
+      body: JSON.stringify({
+        operationName: 'removeFromPlaylist',
+        extensions: { persistedQuery: { sha256Hash: '2'.repeat(64) } },
+      }),
+    })
+    seenPf.length = 0
+    expect((await run('del-track-pf', 'DELETE', '/playlists/1111111111111111111111/tracks?uids=uidC')).ok).toBe(true)
+    expect((await run('del-lib-pf', 'DELETE', '/me/tracks?ids=5555555555555555555555')).ok).toBe(true)
+    expect(seenPf).toEqual([
+      { op: 'removeFromPlaylist', vars: { playlistUri: 'spotify:playlist:1111111111111111111111', uids: ['uidC'] } },
+      { op: 'removeFromLibrary', vars: { libraryItemUris: ['spotify:track:5555555555555555555555'] } },
     ])
     expect(seenRootlist).toHaveLength(2)
     expect(seenRootlist[0].url).toBe('https://spclient.wg.spotify.com/playlist/v2/user/tester123/rootlist/changes')

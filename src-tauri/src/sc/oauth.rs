@@ -191,7 +191,7 @@ async fn exchange(
 ) -> Result<Grant, ExchangeError> {
     let started = Instant::now();
     let resp = http
-        .client
+        .client_for_url(&config.endpoint)
         .post(config.endpoint.clone())
         .timeout(HTTP_LIMIT)
         .json(&body)
@@ -724,9 +724,10 @@ pub(super) async fn access(
 
 pub(super) async fn disconnect(app: &AppHandle, grant: Grant) -> Result<(), String> {
     let http = app.state::<Http>();
+    let url = Url::parse("https://api.soundcloud.com/disconnect").map_err(|_| RETRY)?;
     let send = |token: &str| {
-        http.client
-            .post("https://api.soundcloud.com/disconnect")
+        http.client_for_url(&url)
+            .post(url.clone())
             .timeout(HTTP_LIMIT)
             .header(reqwest::header::AUTHORIZATION, format!("OAuth {token}"))
             .send()

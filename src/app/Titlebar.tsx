@@ -2,6 +2,7 @@ import { ChevronLeft, ChevronRight, Copy, Expand, Minus, Shrink, Square, X } fro
 import { useEffect, useState } from 'react'
 import { IconButton } from '../components/controls'
 import { invoke, isNativeWindow } from '../lib/tauri'
+import { usePlayer } from '../player/store'
 import s from './App.module.css'
 import { useChrome } from './chrome'
 import { useRouter } from './router'
@@ -58,7 +59,7 @@ export function WindowControls() {
         type="button"
         className={s.winBtn}
         aria-label={fullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
-        title={fullscreen ? 'Выйти из полноэкранного режима (F11)' : 'На весь экран (F11)'}
+        data-tip={fullscreen ? 'Выйти из полноэкранного режима (F11)' : 'На весь экран (F11)'}
         onClick={() => void toggleFullscreen()}
       >
         {fullscreen ? <Shrink size={14} strokeWidth={1.8} /> : <Expand size={14} strokeWidth={1.8} />}
@@ -104,7 +105,8 @@ export function Titlebar() {
   const title = useChrome((c) => c.title)
   const scrolled = useChrome((c) => c.scrolled)
   const fullscreen = useUi(u => u.fullscreen)
-  const overlay = useUi((u) => u.nowPlaying)
+  const hasCurrent = usePlayer((p) => Boolean(p.current))
+  const overlay = useUi((u) => u.nowPlaying) && hasCurrent
   return (
     <header className={s.titlebar} data-scrolled={scrolled || undefined} data-overlay={overlay || undefined} data-tauri-drag-region={fullscreen ? undefined : true}>
       <div className={s.nav} data-tauri-drag-region={fullscreen ? undefined : true}>

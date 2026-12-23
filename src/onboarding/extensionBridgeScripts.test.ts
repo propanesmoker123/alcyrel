@@ -8,13 +8,20 @@ const EXT_ID = 'jlpjgmlhbphfaicpehpkeonpemkkdjih'
 
 type Listener = (...args: any[]) => any
 
-function createBackgroundHarness(options?: { cookiesByUrl?: Record<string, any[]> }) {
+function createBackgroundHarness(options?: {
+  cookiesByUrl?: Record<string, any[]>
+  sessionStorage?: Map<string, any>
+  localStorage?: Map<string, any>
+  now?: () => number
+}) {
   const portMessageListeners: Listener[] = []
   const portDisconnectListeners: Listener[] = []
   const runtimeMessageListeners: Listener[] = []
   const winRemovedListeners: Listener[] = []
   const tabRemovedListeners: Listener[] = []
-  const storage = new Map<string, any>()
+  const alarmListeners: Listener[] = []
+  const storage = options?.localStorage ?? new Map<string, any>()
+  const sessionStore = options?.sessionStorage
   const postedToNative: any[] = []
   const createdWindows: any[] = []
   const updatedWindows: any[] = []
@@ -60,12 +67,26 @@ function createBackgroundHarness(options?: { cookiesByUrl?: Record<string, any[]
           for (const k of Array.isArray(keys) ? keys : [keys]) storage.delete(k)
         }),
       },
+      ...(sessionStore
+        ? {
+            session: {
+              get: vi.fn(async (keys: string[]) => {
+                const out: Record<string, any> = {}
+                for (const k of keys) if (sessionStore.has(k)) out[k] = sessionStore.get(k)
+                return out
+              }),
+              set: vi.fn(async (obj: Record<string, any>) => {
+                for (const [k, v] of Object.entries(obj)) sessionStore.set(k, v)
+              }),
+            },
+          }
+        : {}),
     },
     alarms: {
       get: vi.fn(async () => null),
       create: vi.fn(),
       clear: vi.fn(async () => true),
-      onAlarm: { addListener: () => {} },
+      onAlarm: { addListener: (fn: Listener) => alarmListeners.push(fn) },
     },
     windows: {
       create: vi.fn(async (opts: any) => {
@@ -91,11 +112,15 @@ function createBackgroundHarness(options?: { cookiesByUrl?: Record<string, any[]
   }
 
   const code = readFileSync(resolve(EXT_DIR, 'background.js'), 'utf8')
-  const ctx = vm.createContext({ chrome, URL, Set, Map, Promise, setTimeout, clearTimeout, Date, console })
+  const FakeDate = options?.now ? { now: options.now } : Date
+  const ctx = vm.createContext({ chrome, URL, Set, Map, Promise, setTimeout, clearTimeout, Date: FakeDate, console })
   vm.runInContext(code, ctx)
 
   const emitNative = (msg: any) => {
     for (const fn of portMessageListeners) fn(msg)
+  }
+  const emitAlarm = (name: string) => {
+    for (const fn of alarmListeners) fn({ name })
   }
   const sendRuntimeMessage = (msg: any, sender: any) =>
     new Promise<any>((resolveResp) => {
@@ -119,6 +144,7 @@ function createBackgroundHarness(options?: { cookiesByUrl?: Record<string, any[]
     removedWindows,
     isPortDisconnected: () => portDisconnected,
     emitNative,
+    emitAlarm,
     sendRuntimeMessage,
     emitWindowRemoved,
     emitTabRemoved,
@@ -737,5 +763,99 @@ describe('Alcyrel Мост Chrome extension scripts', () => {
     expect(css).not.toMatch(/font\s*:[^;]+\binherit\b/)
     expect(css).toContain(':focus-visible')
     expect(css).not.toContain('--accent2')
+  })
+
+  test('background.js recognizes modern SoundCloud secure.soundcloud.com web sessions', async () => {
+    const h = createBackgroundHarness({
+      cookiesByUrl: {
+        'https://secure.soundcloud.com/': [
+          { name: 'sc_session', value: 'opaque-modern-val', domain: 'secure.soundcloud.com', path: '/', secure: true, httpOnly: true },
+        ],
+      },
+    })
+    const reqPromise = h.sendRuntimeMessage(
+      { type: 'ALCYREL_GET_UI_STATE' },
+      { id: EXT_ID, url: `chrome-extension://${EXT_ID}/popup.html` },
+    )
+    await new Promise((r) => setTimeout(r, 10))
+    const getStateReq = h.postedToNative.find((m) => m.type === 'get_state')
+    expect(getStateReq).toBeDefined()
+    h.emitNative({ type: 'state', reqId: getStateReq.reqId, ok: true, pairing: null, alreadyConnected: [], syncActive: false })
+    const resp = await reqPromise
+    expect(resp.ok).toBe(true)
+    expect(resp.sessions.sc).toBe(true)
+  })
+
+  test('pair.js stays open on partial connect so user can inspect failures instead of auto-closing', () => {
+    const h = createPairDomHarness((msg, cb) => {
+      if (msg.type === 'ALCYREL_GET_UI_STATE') {
+        cb({
+          ok: true,
+          appOnline: true,
+          sessions: { youtube: true, spotify: true, vk: false, sc: false },
+          alreadyConnected: [],
+          pairing: { pairId: 9, platforms: ['youtube', 'spotify'] },
+        })
+      } else if (msg.type === 'ALCYREL_SUBMIT_PAIRING') {
+        cb({
+          ok: true,
+          results: [
+            { platform: 'youtube', status: 'connected', accountName: 'YT' },
+            { platform: 'spotify', status: 'error', error: 'Требуется VPN' },
+          ],
+        })
+      }
+    })
+    h.els.get('confirmBtn')!.click()
+    h.runTimers()
+    expect(h.isClosed()).toBe(false)
+    expect(h.els.get('feedback')!.textContent).toContain('с ошибкой: 1')
+  })
+
+  test('background.js restores pairWindowId and pendingPair from chrome.storage.session after MV3 SW sleep', async () => {
+    const sharedSession = new Map<string, any>()
+    // 1. First SW instance receives open_pair and opens popup window
+    const h1 = createBackgroundHarness({ sessionStorage: sharedSession })
+    await new Promise((r) => setTimeout(r, 10))
+    h1.emitNative({ type: 'open_pair', pairId: 77, platforms: ['youtube'], alreadyConnected: [] })
+    await new Promise((r) => setTimeout(r, 15))
+    expect(h1.createdWindows).toHaveLength(1)
+    const winId = h1.createdWindows[0].id
+
+    // 2. Simulate MV3 SW termination + cold wakeup with the same chrome.storage.session
+    const h2 = createBackgroundHarness({ sessionStorage: sharedSession })
+    await new Promise((r) => setTimeout(r, 10))
+    // User closes the popup window after SW slept — h2 must hydrate pairWindowId/pendingPair and send pair_cancel!
+    h2.emitWindowRemoved(winId)
+    await new Promise((r) => setTimeout(r, 15))
+    expect(h2.postedToNative.find((m) => m.type === 'pair_cancel')).toMatchObject({
+      type: 'pair_cancel',
+      pairId: 77,
+    })
+  })
+
+  test('background.js backs off while Alcyrel is closed and recovers once cooldown expires (even without YT sync)', async () => {
+    let now = 1_000_000
+    const sharedSession = new Map<string, any>()
+    const h = createBackgroundHarness({ sessionStorage: sharedSession, now: () => now })
+    await new Promise((r) => setTimeout(r, 10))
+    expect(h.chrome.runtime.connectNative).toHaveBeenCalledTimes(1)
+
+    // Alcyrel is closed -> app_offline triggers 5-min backoff when sync is disabled
+    h.emitNative({ type: 'app_offline' })
+    await new Promise((r) => setTimeout(r, 10))
+    const callsAfterOffline = h.chrome.runtime.connectNative.mock.calls.length
+
+    // 1-minute alarm fires during cooldown -> must NOT spawn Alcyrel.exe
+    now += 60_000
+    h.emitAlarm('alcyrel-native-heartbeat')
+    await new Promise((r) => setTimeout(r, 10))
+    expect(h.chrome.runtime.connectNative).toHaveBeenCalledTimes(callsAfterOffline)
+
+    // After 5-minute cooldown expires -> heartbeat probes again so pairing is never permanently dead
+    now += 5 * 60_000
+    h.emitAlarm('alcyrel-native-heartbeat')
+    await new Promise((r) => setTimeout(r, 10))
+    expect(h.chrome.runtime.connectNative).toHaveBeenCalledTimes(callsAfterOffline + 1)
   })
 })

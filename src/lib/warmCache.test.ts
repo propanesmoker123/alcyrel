@@ -1,18 +1,24 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
+  clearCatalogSnapshotsOnly,
   clearScCache,
   clearVkCache,
+  clearYtCache,
   hydrateScSnapshots,
   hydrateVkSnapshots,
+  hydrateYtSnapshots,
   installWarmCacheObserver,
+  readCacheUsageBytes,
   readScSessionSnapshot,
   readVkSessionSnapshot,
   writeScQuerySnapshot,
   writeScSessionSnapshot,
   writeVkQuerySnapshot,
   writeVkSessionSnapshot,
+  writeYtQuerySnapshot,
 } from './warmCache'
+import { flushSpotifyCache, hydrateSpotifySnapshots, readSpotifySessionSnapshot, writeSpotifyQuerySnapshot, writeSpotifySessionSnapshot } from '../spotify/cache'
 
 function createMemStorage(): Storage {
   const data = new Map<string, string>()
@@ -120,5 +126,33 @@ describe('warmCache for VK and SoundCloud', () => {
     expect(hydrateScSnapshots(qc)).toBe(1)
     expect(qc.getQueryData(['playlist-tracks', 1, 2])).toEqual({ pages: [{ count: 1, items: [] }], pageParams: [undefined] })
     expect(qc.getQueryData(['sc-likes', 7])).toEqual({ pages: [{ items: [] }], pageParams: [undefined] })
+  })
+
+  test('persists, hydrates, reports usage, and clears YouTube query snapshots', () => {
+    const ytHome = { pages: [{ items: [{ key: 'yt_dQw4w9WgXcQ', title: 'Video' }], shelves: [], chips: [] }], pageParams: [undefined] }
+    writeYtQuerySnapshot(['yt-home', 'guest', 'music', ''], ytHome, { infinite: true })
+    vi.advanceTimersByTime(700)
+
+    expect(readCacheUsageBytes().catalogBytes).toBeGreaterThan(0)
+    const qc = new QueryClient()
+    expect(hydrateYtSnapshots(qc)).toBe(1)
+    expect(qc.getQueryData(['yt-home', 'guest', 'music', ''])).toEqual(ytHome)
+
+    clearYtCache()
+    const qc2 = new QueryClient()
+    expect(hydrateYtSnapshots(qc2)).toBe(0)
+  })
+
+  test('clearCatalogSnapshotsOnly clears Spotify in-memory snapshots too without erasing Spotify session', () => {
+    writeSpotifySessionSnapshot(true, { id: 'sp1', name: 'Tester' })
+    writeSpotifyQuerySnapshot(['sp-home'], { sections: [] })
+    clearCatalogSnapshotsOnly()
+    // Even if flush fires afterwards, cleared Spotify snapshots must never resurrect
+    flushSpotifyCache()
+    vi.advanceTimersByTime(1000)
+
+    const qc = new QueryClient()
+    expect(hydrateSpotifySnapshots(qc)).toBe(0)
+    expect(readSpotifySessionSnapshot()?.user?.id).toBe('sp1')
   })
 })

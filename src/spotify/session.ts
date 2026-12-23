@@ -12,6 +12,7 @@ import {
   readSpotifySessionSnapshot,
   writeSpotifySessionSnapshot,
 } from './cache'
+import { resetSpotifyMixSession } from './mix'
 import { DEFAULT_SPOTIFY_RUNTIME, isSpotifySignedOut, readSpotifyStatus, SPOTIFY_FILTER_KEY } from './status'
 
 export type SpotifyPhase = 'checking' | 'signed-in' | 'signed-out'
@@ -58,6 +59,7 @@ const realProfile = (user: SpotifyUser | null | undefined) => user && user.id !=
 
 function clearSpotifySessionData() {
   clearSpotifyCache()
+  resetSpotifyMixSession()
   queryClient.removeQueries(SPOTIFY_QUERIES)
 }
 

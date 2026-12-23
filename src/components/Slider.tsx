@@ -94,6 +94,8 @@ export function Slider({
 
   const onWheel = (e: WheelEvent<HTMLDivElement>) => {
     if (!wheelStep || disabled) return
+    e.preventDefault()
+    e.stopPropagation()
     onCommit?.(clamp(value + (e.deltaY < 0 ? wheelStep : -wheelStep)))
   }
 

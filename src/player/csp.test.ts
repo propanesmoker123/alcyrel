@@ -11,6 +11,15 @@ const directive = (name: string) =>
     ?.slice(1) ?? []
 
 describe('the release content policy', () => {
+  test('allows the artwork protocol without permitting other HTTP image hosts', () => {
+    const images = directive('img-src')
+    expect(images).toContain('http://ytstream.localhost')
+    expect(images).toContain('ytstream:')
+    expect(images).not.toContain('http:')
+    expect(images).not.toContain('*')
+    expect(images).not.toContain('http://127.0.0.1:*')
+  })
+
   test("VK's own mp3 links may play, and no other outside address", () => {
     const media = directive('media-src')
     for (const host of ['https://*.vkuseraudio.ru', 'https://*.vkuseraudio.net', 'https://*.vkuseraudio.com', 'https://*.okcdn.ru', 'https://*.mycdn.me']) expect(media).toContain(host)

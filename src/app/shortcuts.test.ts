@@ -5,13 +5,16 @@ const h = vi.hoisted(() => ({
   back: vi.fn(),
   forward: vi.fn(),
   push: vi.fn(),
+  toggleNowPlaying: vi.fn(),
+  nowPlaying: false,
+  current: null as unknown,
 }))
 
 vi.mock('../player/commands', () => ({ runCommand: h.runCommand }))
-vi.mock('../player/store', () => ({ usePlayer: { getState: () => ({ current: null }) } }))
+vi.mock('../player/store', () => ({ usePlayer: { getState: () => ({ current: h.current }) } }))
 vi.mock('./library', () => ({ toggleLibrary: vi.fn() }))
 vi.mock('./router', () => ({ useRouter: { getState: () => ({ back: h.back, forward: h.forward, push: h.push }) } }))
-vi.mock('./ui', () => ({ useUi: { getState: () => ({ toggleFullscreen: vi.fn() }) } }))
+vi.mock('./ui', () => ({ useUi: { getState: () => ({ nowPlaying: h.nowPlaying, toggleFullscreen: vi.fn(), toggleNowPlaying: h.toggleNowPlaying }) } }))
 
 class FakeElement {
   matchesSet: Set<string>
@@ -39,6 +42,9 @@ beforeEach(() => {
   h.back.mockClear()
   h.forward.mockClear()
   h.push.mockClear()
+  h.toggleNowPlaying.mockClear()
+  h.nowPlaying = false
+  h.current = null
 })
 
 import { handleShortcutKeydown, shouldIgnorePlaybackShortcut } from './shortcuts'
@@ -135,5 +141,59 @@ describe('in-window shortcuts target isolation', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+
+  test('Ctrl+F suppresses native find even with missing code, Russian layout, or open Now Playing', () => {
+    const bodyEl = new FakeElement([])
+    const focus = vi.fn()
+    vi.stubGlobal('document', {
+      querySelectorAll: () => [],
+      getElementById: (id: string) => (id === 'global-search' ? { focus } : null),
+    })
+    try {
+      // Synthetic automation event with empty code and key='f'
+      const autoF = keyEvent('', 'f', bodyEl, { ctrlKey: true })
+      handleShortcutKeydown(autoF)
+      expect(autoF.preventDefault).toHaveBeenCalled()
+      expect(focus).toHaveBeenCalledTimes(1)
+
+      // Russian layout 'а'
+      const ruF = keyEvent('', 'а', bodyEl, { ctrlKey: true })
+      handleShortcutKeydown(ruF)
+      expect(ruF.preventDefault).toHaveBeenCalled()
+      expect(focus).toHaveBeenCalledTimes(2)
+
+      // Synthetic Windows VK_F (keyCode 70) with empty code and control key value
+      const vkF = Object.assign(keyEvent('', '\x06', bodyEl, { ctrlKey: true }), { keyCode: 70 })
+      handleShortcutKeydown(vkF)
+      expect(vkF.preventDefault).toHaveBeenCalled()
+      expect(focus).toHaveBeenCalledTimes(3)
+
+      // While Now Playing is open, still calls preventDefault so WebView2 find bar cannot appear
+      h.nowPlaying = true
+      const inNp = keyEvent('KeyF', 'f', bodyEl, { ctrlKey: true })
+      handleShortcutKeydown(inNp)
+      expect(inNp.preventDefault).toHaveBeenCalled()
+      expect(focus).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+
+  test('Q and L do nothing when no track is selected, and toggle panels once a track exists', () => {
+    const bodyEl = new FakeElement([])
+    const qEmpty = keyEvent('KeyQ', 'q', bodyEl)
+    const lEmpty = keyEvent('KeyL', 'l', bodyEl)
+    handleShortcutKeydown(qEmpty)
+    handleShortcutKeydown(lEmpty)
+    expect(qEmpty.preventDefault).not.toHaveBeenCalled()
+    expect(lEmpty.preventDefault).not.toHaveBeenCalled()
+    expect(h.toggleNowPlaying).not.toHaveBeenCalled()
+
+    h.current = { key: '1_1' }
+    const qLive = keyEvent('KeyQ', 'q', bodyEl)
+    handleShortcutKeydown(qLive)
+    expect(qLive.preventDefault).toHaveBeenCalled()
+    expect(h.toggleNowPlaying).toHaveBeenCalledWith('queue')
   })
 })

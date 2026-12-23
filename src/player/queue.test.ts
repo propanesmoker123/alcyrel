@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import { allInOrder, append, around, createQueue, current, hasUpcoming, insertNext, move, movedPosition, moveNext, next, prev, removeAt, setShuffle, upcoming } from './queue'
+import { allInOrder, append, around, clearUpcoming, createQueue, current, dedupeUpcoming, hasUpcoming, insertNext, move, movedPosition, moveNext, next, prev, removeAt, setShuffle, shuffleUpcoming, upcoming } from './queue'
 
 const ok = () => true
 
@@ -227,5 +227,32 @@ describe('allInOrder', () => {
   test('follows the shuffled order, not the list order', () => {
     const q = { items: ['a', 'b', 'c'], order: [2, 0, 1], pos: 0, shuffle: true, repeat: 'off' as const }
     expect(allInOrder(q).map((r) => r.item)).toEqual(['c', 'a', 'b'])
+  })
+})
+
+describe('upcoming queue management', () => {
+  test('clearUpcoming drops only tracks after current and preserves history', () => {
+    const q = { ...createQueue(['a', 'b', 'c', 'd'], 0, false, 'off'), pos: 1 }
+    const cleared = clearUpcoming(q)
+    expect(current(cleared)).toBe('b')
+    expect(allInOrder(cleared).map((r) => r.item)).toEqual(['a', 'b'])
+    expect(clearUpcoming(cleared)).toBe(cleared)
+  })
+
+  test('shuffleUpcoming shuffles only upcoming tracks without touching played or current', () => {
+    const q = { ...createQueue(['a', 'b', 'c', 'd', 'e'], 0, false, 'off'), pos: 1 }
+    const shuf = shuffleUpcoming(q, () => 0)
+    expect(allInOrder(shuf).slice(0, 2).map((r) => r.item)).toEqual(['a', 'b'])
+    expect(upcoming(shuf).sort()).toEqual(['c', 'd', 'e'])
+    expect(upcoming(shuf)).not.toEqual(['c', 'd', 'e'])
+  })
+
+  test('dedupeUpcoming removes upcoming duplicates of current or earlier upcoming items', () => {
+    const q = { ...createQueue(['a', 'b', 'c', 'b', 'd', 'c', 'e'], 0, false, 'off'), pos: 1 }
+    const { queue: deduped, removed } = dedupeUpcoming(q, (x) => x)
+    expect(removed).toBe(2)
+    expect(current(deduped)).toBe('b')
+    expect(allInOrder(deduped).map((r) => r.item)).toEqual(['a', 'b', 'c', 'd', 'e'])
+    expect(dedupeUpcoming(deduped, (x) => x)).toEqual({ queue: deduped, removed: 0 })
   })
 })

@@ -3,6 +3,7 @@ import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useModalFocus } from '../components/useModalFocus'
 import { useSession } from '../app/session'
 import { IconButton, Spinner } from '../components/controls'
+import { ServiceImage } from '../components/Artwork'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { SignInArtwork } from '../components/ServiceSignIn'
 import signIn from '../components/ServiceSignIn.module.css'
@@ -134,7 +135,7 @@ export function ExtensionOnboardingModal() {
                 const showSite = !acc.connected && outcome?.status === 'not-signed-in'
                 const statusId = acc.connected || showSite || outcome?.status === 'error' ? `${inputId}-status` : undefined
                 return (
-                  <div key={id} className={s.platformCard} title={acc.connected ? acc.name : undefined}>
+                  <div key={id} className={s.platformCard} data-tip={acc.connected ? acc.name : undefined}>
                     <span className={s.logo} aria-hidden="true">
                       {id === 'spotify' ? (
                         <ServiceLogo id={id} size={30} shape="circle" />
@@ -142,7 +143,7 @@ export function ExtensionOnboardingModal() {
                         <ServiceLogo id={id} size={38} tone="dark" />
                       )}
                       {acc.connected && acc.avatar && (
-                        <img className={s.avatar} src={acc.avatar} alt="" referrerPolicy="no-referrer" />
+                        <ServiceImage className={s.avatar} src={acc.avatar} alt="" referrerPolicy="no-referrer" />
                       )}
                     </span>
                     <div className={s.platformMeta}>
@@ -160,7 +161,7 @@ export function ExtensionOnboardingModal() {
                             type="button"
                             className={s.siteBtn}
                             aria-label={`Открыть сайт ${name}`}
-                            title={`Открыть сайт ${name}`}
+                            data-tip={`Открыть сайт ${name}`}
                             onClick={() => void openPlatformSite(id)}
                           >
                             <ArrowUpRight size={15} aria-hidden="true" />

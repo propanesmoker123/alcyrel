@@ -319,6 +319,15 @@ export async function mockCall(method: string, params: Record<string, unknown>):
       const q = String(params.q ?? '').toLowerCase()
       return page([...CATALOG, ...MY].filter((a) => `${a.artist} ${a.title}`.toLowerCase().includes(q)).map(withUrl), params)
     }
+    case 'audio.getRecommendations': {
+      const key = String(params.target_audio)
+      const seed = [...MY, ...CATALOG].find(a => `${a.owner_id}_${a.id}` === key)
+      if (!seed) return { count: 0, items: [] }
+      const start = Math.abs(seed.id) % CATALOG.length
+      const rotated = [...CATALOG.slice(start), ...CATALOG.slice(0, start)].filter(a => `${a.owner_id}_${a.id}` !== key)
+      const related = rotated.sort((a, b) => Number(b.artist === seed.artist) - Number(a.artist === seed.artist))
+      return page(related.map(withUrl), params)
+    }
     case 'audio.getStreamMixAudios':
       return CATALOG.slice(0, Number(params.count ?? 20))
         .map((a, i) => CATALOG[(i * 7 + Math.floor(Math.random() * 48)) % 48] ?? a)

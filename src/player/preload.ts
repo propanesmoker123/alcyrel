@@ -2,6 +2,7 @@ import { queryClient } from '../app/queryClient'
 import { prefetchLyrics } from '../app/lyrics'
 import { lyricsQueryKey } from '../lyrics/cache'
 import { useSettings } from '../lib/settings'
+import { resolveArtworkSrc } from '../lib/artworkProxy'
 import { invoke, isTauri } from '../lib/tauri'
 import * as vk from '../vk/api'
 import * as sc from '../sc/api'
@@ -136,7 +137,7 @@ function fetchPreloadBytes(gen: number, url: string): Promise<ArrayBuffer> {
 
 function warmCoverImages(t: Track) {
   if (typeof Image === 'undefined' || !t.cover) return
-  for (const src of [t.cover.m, t.cover.l]) if (src) new Image().src = src
+  for (const src of [t.cover.m, t.cover.l]) if (src) new Image().src = resolveArtworkSrc(src)
 }
 
 async function preloadHlsStream(gen: number, manifestUrl: string, loadVariants = true, fetchGen = fetchGeneration) {

@@ -61,7 +61,7 @@ function UpdateNotice() {
       </button>
       {phase === 'available' && (
         <button type="button" aria-label={'Скрыть уведомление о версии ' + version}
-          title="Скрыть эту версию. Обновить можно в настройках" onClick={() => void dismissUpdateBanner()}>
+          data-tip="Скрыть эту версию. Обновить можно в настройках" onClick={() => void dismissUpdateBanner()}>
           <X size={15} aria-hidden="true" />
         </button>
       )}

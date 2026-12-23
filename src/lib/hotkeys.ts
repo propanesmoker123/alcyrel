@@ -37,7 +37,7 @@ export const HOTKEY_LABELS: Record<HotkeyAction, string> = {
   prev: 'Предыдущий трек',
   volUp: 'Громче',
   volDown: 'Тише',
-  toggleLike: 'В мои аудио / убрать',
+  toggleLike: 'Нравится / убрать',
   seekFwd: 'Перемотка вперёд на 10 с',
   seekBack: 'Перемотка назад на 10 с',
   shuffle: 'Перемешать',

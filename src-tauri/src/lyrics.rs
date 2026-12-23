@@ -9,13 +9,30 @@ const MAX_REDIRECT_HOPS: usize = 5;
 const FETCH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(12);
 const LYRICS_UA: &str = concat!("Alcyrel/", env!("CARGO_PKG_VERSION"), " (lyrics)");
 
-fn has_encoded_traversal(s: &str) -> bool {
+fn has_forbidden_path_chars(s: &str, allow_encoded_slash: bool) -> bool {
     let lower = s.to_ascii_lowercase();
-    lower.contains("..")
-        || lower.contains('\\')
-        || lower.contains("%2e")
-        || lower.contains("%2f")
-        || lower.contains("%5c")
+    if lower.contains('\\') || lower.contains("%5c") || lower.contains('\0') || lower.contains("%00") {
+        return true;
+    }
+    if !allow_encoded_slash && lower.contains("%2f") {
+        return true;
+    }
+    // Check each path segment (and subsegments split on `%2f` when allowed) for `.` or `..`
+    // traversal, while allowing harmless dots inside titles like `Wait...` or `Mr. Brightside`.
+    for raw_seg in lower.split('/') {
+        let sub_segments: Vec<&str> = if allow_encoded_slash {
+            raw_seg.split("%2f").collect()
+        } else {
+            vec![raw_seg]
+        };
+        for sub in sub_segments {
+            let decoded_dots = sub.replace("%2e", ".");
+            if decoded_dots == "." || decoded_dots == ".." {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn raw_path_part(url: &str) -> &str {
@@ -36,7 +53,7 @@ pub fn lyrics_url_allowed(url: &str) -> bool {
         .trim()
         .split_once("://")
         .is_some_and(|(_, rest)| rest.split(['/', '?', '#']).next().unwrap_or("").contains('@'));
-    if authority_has_at || has_encoded_traversal(raw_path_part(url)) {
+    if authority_has_at {
         return false;
     }
     let Ok(u) = url::Url::parse(url) else {
@@ -48,10 +65,13 @@ pub fn lyrics_url_allowed(url: &str) -> bool {
     let Some(host) = u.host_str().map(str::to_ascii_lowercase) else {
         return false;
     };
-    let path = u.path();
-    if has_encoded_traversal(path) {
+    let allow_encoded_slash = host == "api.lyrics.ovh";
+    if has_forbidden_path_chars(raw_path_part(url), allow_encoded_slash)
+        || has_forbidden_path_chars(u.path(), allow_encoded_slash)
+    {
         return false;
     }
+    let path = u.path();
     match host.as_str() {
         "lrclib.net" => path == "/api/get" || path == "/api/search",
         "genius.com" => {
@@ -163,5 +183,14 @@ mod tests {
         assert!(!lyrics_url_allowed("https://genius.com/foo%2Fbar-lyrics"));
         assert!(!lyrics_url_allowed("https://genius.com/foo%5cbar-lyrics"));
         assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v1/a%5Cb"));
+
+        // Artists/titles with encoded slashes or internal/trailing ellipses must work on api.lyrics.ovh,
+        // while true traversal segments remain blocked.
+        assert!(lyrics_url_allowed("https://api.lyrics.ovh/v1/AC%2FDC/Thunderstruck"));
+        assert!(lyrics_url_allowed("https://api.lyrics.ovh/v1/M83/Wait..."));
+        assert!(lyrics_url_allowed("https://api.lyrics.ovh/v1/S.O.A.D./Wait%2e%2e%2e"));
+        assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v1/AC%2F..%2FDC/Song"));
+        assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v1/artist/../secret"));
+        assert!(!lyrics_url_allowed("https://api.lyrics.ovh/v1/./secret"));
     }
 }

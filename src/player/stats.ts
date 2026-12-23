@@ -16,6 +16,9 @@ const services: ServiceId[] = ['vk', 'sc', 'spotify', 'youtube']
 const storage = 'listening-days'
 const saver = debouncedSaver(storage, 15_000)
 let lastFlush = 0
+const BATCH_INTERVAL_MS = 4000
+let lastCommitAt = 0
+let hasUncommittedDelta = false
 
 // Map the local calendar date to a day number, including days with a clock change.
 export function localDay(date = new Date()) {
@@ -92,14 +95,63 @@ export function recordListening(id: ServiceId, elapsed: number, counted: boolean
   const next = index < 0 ? [updated, ...days.filter((d) => d.day > day - 365)] : days.slice()
   if (index >= 0) next[index] = updated
   useListening.setState({ days: next })
+  hasUncommittedDelta = false
+  lastCommitAt = Date.now()
   saver.save(next)
-  if (Date.now() - lastFlush >= 15_000) {
-    lastFlush = Date.now()
+  if (lastCommitAt - lastFlush >= 15_000) {
+    lastFlush = lastCommitAt
+    saver.flush()
+  }
+}
+
+/**
+ * High-frequency playback tick entry point (4-5x/sec): updates today's in-place seconds/hours
+ * with zero allocations and commits Zustand state + persistence at most every ~4s (or
+ * immediately on counted plays, new day/service, or explicit `flushBufferedListening()`).
+ */
+export function bufferListening(
+  id: ServiceId,
+  elapsed: number,
+  counted: boolean,
+  track?: Pick<Track, 'title' | 'artist' | 'subtitle'>,
+) {
+  if (elapsed <= 0 && !counted) return
+  const now = new Date()
+  const day = localDay(now)
+  const hour = now.getHours()
+  const { days } = useListening.getState()
+  const existing = days[0]?.day === day ? days[0] : days.find((d) => d.day === day)
+  const serviceTotals = existing?.services[id]
+  if (!counted && existing && serviceTotals && existing.hours) {
+    serviceTotals.seconds += elapsed
+    existing.hours[hour] += elapsed
+    hasUncommittedDelta = true
+    const nowMs = now.getTime()
+    if (nowMs - lastCommitAt >= BATCH_INTERVAL_MS) {
+      flushBufferedListening()
+    }
+    return
+  }
+  recordListening(id, elapsed, counted, day, track, hour)
+}
+
+export function flushBufferedListening() {
+  if (!hasUncommittedDelta) return
+  hasUncommittedDelta = false
+  const nowMs = Date.now()
+  lastCommitAt = nowMs
+  const next = useListening.getState().days.slice()
+  useListening.setState({ days: next })
+  saver.save(next)
+  if (nowMs - lastFlush >= 15_000) {
+    lastFlush = nowMs
     saver.flush()
   }
 }
 
 export function clearStats() {
+  hasUncommittedDelta = false
+  lastCommitAt = 0
   useListening.setState({ days: [] })
   saver.save([])
   saver.flush()

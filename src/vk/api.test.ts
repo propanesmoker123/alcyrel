@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from 'vitest'
-import { addToPlaylist, audioAttachment, call, getMe, removeFromPlaylist, sendTrack, setBroadcast, setCaptchaHandler, setTransport } from './api'
+import { addToPlaylist, audioAttachment, call, getMe, getTrackRecommendations, removeFromPlaylist, sendTrack, setBroadcast, setCaptchaHandler, setTransport } from './api'
 import { VkError } from './errors'
 import type { Playlist, Track } from './models'
 
@@ -124,5 +124,33 @@ describe('the VK status', () => {
       ['audio.setBroadcast', {}],
       ['audio.setBroadcast', { audio: '2_5' }],
     ])
+  })
+})
+
+describe('VK track-based recommendations', () => {
+  const seed = { id: 8, ownerId: -7, key: '-7_8', title: 'T', artist: 'A', artists: [{ id: 'a', name: 'A' }] } as Track
+  const raw = { id: 42, owner_id: 1, title: 'Related', artist: 'B', duration: 90, url: 'https://example.test/related' }
+  test.each([{ items: [raw], count: 1 }, [raw]])('normalizes native results and passes the real owner/track pair', async (result) => {
+    setTransport(async (method, params) => {
+      expect(method).toBe('audio.getRecommendations')
+      expect(params).toEqual({ target_audio: '-7_8', count: 30 })
+      return result
+    })
+    expect((await getTrackRecommendations(seed)).map(t => t.key)).toEqual(['1_42'])
+  })
+  test('when the method is unavailable the fallback is scoped to the seed artist, not the home mix', async () => {
+    const methods: string[] = []
+    setTransport(async (method, params) => {
+      methods.push(method)
+      if (method === 'audio.getRecommendations') throw { kind: 'vk', code: 3, message: 'Unknown method' }
+      expect(params.artist_id).toBe('a')
+      return { items: [raw] }
+    })
+    expect(await getTrackRecommendations(seed)).toHaveLength(1)
+    expect(methods).toEqual(['audio.getRecommendations', 'audio.getAudiosByArtist'])
+  })
+  test('genuine auth/access errors are not mistaken for an empty mix', async () => {
+    setTransport(async () => { throw { kind: 'vk', code: 15, message: 'Access denied' } })
+    await expect(getTrackRecommendations(seed)).rejects.toMatchObject({ code: 15 })
   })
 })

@@ -1,5 +1,55 @@
 (() => {
   if (location.hostname !== 'www.youtube.com' && location.hostname !== 'm.youtube.com') return;
+  if (window !== window.top) {
+    // On Windows WebView2, initialization scripts always execute inside subframes too.
+    // Never run the /watch playback controller inside a guest /embed/ iframe (its default
+    // wantPlay=false would fight embed_bridge.html by pausing playback every 220ms).
+    // Only hide YouTube's embed chrome overlays so guest mode matches Alcyrel's clean stage.
+    if (location.pathname.startsWith('/embed/')) {
+      const EMBED_STYLE_ID = 'alcyrel-yt-embed-chrome-style';
+      const EMBED_CSS = `
+.ytp-chrome-top,
+.ytp-gradient-top,
+.ytp-chrome-bottom,
+.ytp-gradient-bottom,
+.ytp-pause-overlay,
+.ytp-pause-overlay-container,
+.ytp-watermark,
+.ytp-endscreen-content,
+.html5-endscreen,
+.ytp-videowall-still,
+.ytp-cued-thumbnail-overlay,
+.ytp-cued-thumbnail-overlay-image,
+.ytp-title-enable-channel-logo,
+.ytp-spinner,
+.ytp-bezel,
+.ytp-bezel-text-wrapper,
+.ytp-doubletap-ui,
+.ytp-doubletap-ui-legacy,
+.ytp-paid-content-overlay,
+.ytp-cards-teaser,
+.ytp-cards-button,
+.ytp-ce-element,
+.ytp-impression-link,
+.ytp-suggested-action {
+  display: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+`;
+      const ensureEmbedStyle = () => {
+        const root = document.head || document.documentElement;
+        if (!root || document.getElementById(EMBED_STYLE_ID)) return;
+        const style = document.createElement('style');
+        style.id = EMBED_STYLE_ID;
+        style.textContent = EMBED_CSS;
+        root.appendChild(style);
+      };
+      ensureEmbedStyle();
+      document.addEventListener('DOMContentLoaded', ensureEmbedStyle, { once: true });
+    }
+    return;
+  }
   if (window.__alcyrelYtPlayer) return;
 
   const STYLE_ID = 'alcyrel-yt-stage-style';
@@ -181,10 +231,17 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
   }
   const CONTAINER_PIN_CSS = 'position:fixed !important;inset:0 !important;top:0 !important;left:0 !important;width:100vw !important;height:100vh !important;transform:none !important;background:#000 !important;';
   function watchVideoFrames(v) {
-    if (!v || observedFrameVideo === v || typeof v.requestVideoFrameCallback !== 'function') return;
+    if (!v || typeof v.requestVideoFrameCallback !== 'function') return;
+    if (!ctrl.requestedVideoId) return;
+    if (ctrl.paintedFramesForVideo === ctrl.requestedVideoId && ctrl.paintedFramesCount >= 3) return;
+    if (observedFrameVideo === v) return;
     observedFrameVideo = v;
     const onFrame = () => {
       if (observedFrameVideo !== v) return;
+      if (!ctrl.requestedVideoId) {
+        observedFrameVideo = null;
+        return;
+      }
       const mp = getMoviePlayer();
       const actualVid = currentVideoId(mp);
       const targetVid = ctrl.requestedVideoId;
@@ -203,6 +260,11 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
         }
         if (ctrl.paintedFramesCount <= 3) {
           pinVideoEl(v);
+        }
+        if (ctrl.paintedFramesCount >= 3) {
+          // Frame is ready and pinned: stop 60fps per-frame callbacks until the next video switch.
+          observedFrameVideo = null;
+          return;
         }
       }
       try {
@@ -374,11 +436,12 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
       try { mp && mp.mute && mp.mute(); } catch { /* ignore */ }
       return;
     }
-    const volPct = Math.round(ctrl.volume * 100);
+    const hasSound = !ctrl.muted && ctrl.volume > 0;
+    const volPct = hasSound ? Math.max(1, Math.min(100, Math.round(ctrl.volume * 100))) : 0;
     try {
       if (mp && typeof mp.setVolume === 'function') mp.setVolume(volPct);
       if (mp && typeof mp.mute === 'function' && typeof mp.unMute === 'function') {
-        if (ctrl.muted || volPct <= 0) mp.mute();
+        if (!hasSound) mp.mute();
         else mp.unMute();
       }
     } catch {
@@ -386,8 +449,9 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
     }
     if (v) {
       try {
-        if (Math.abs(v.volume - ctrl.volume) > 0.01) v.volume = ctrl.volume;
-        const shouldMute = ctrl.muted || ctrl.volume <= 0.0001;
+        const targetVol = hasSound ? Math.min(1, Math.max(1e-6, ctrl.volume)) : 0;
+        if (Math.abs(v.volume - targetVol) > 1e-6) v.volume = targetVol;
+        const shouldMute = !hasSound;
         if (v.muted !== shouldMute) v.muted = shouldMute;
         if (Math.abs(v.playbackRate - ctrl.rate) > 0.01) {
           v.defaultPlaybackRate = ctrl.rate;
@@ -611,7 +675,19 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
     }
   }
 
-  setInterval(tick, 220);
+  let tickTimer = null;
+  function startTick() {
+    if (tickTimer !== null) return;
+    tickTimer = setInterval(tick, 220);
+  }
+  function stopTick() {
+    if (tickTimer !== null) {
+      clearInterval(tickTimer);
+      tickTimer = null;
+    }
+    observedFrameVideo = null;
+  }
+  startTick();
 
   // Capture user interactions inside the child WebView2 so Alcyrel owns playback & fullscreen
   document.addEventListener('contextmenu', (e) => {
@@ -706,6 +782,7 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
     } else if (k === 'ArrowLeft' || k === 'ArrowRight') {
       e.preventDefault();
       e.stopPropagation();
+      ctrl.reportedEnded = false;
       if (mp && typeof mp.getCurrentTime === 'function' && typeof mp.seekTo === 'function') {
         const cur = Number(mp.getCurrentTime()) || 0;
         const dur = Number(mp.getDuration && mp.getDuration()) || 0;
@@ -719,6 +796,7 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
   window.__alcyrelYtPlayer = {
     configure(opts) {
       if (!opts || typeof opts !== 'object') return 'bad';
+      startTick();
       ctrl.configured = true;
       const vid = typeof opts.videoId === 'string' ? opts.videoId.trim() : '';
       const startAt = Number.isFinite(Number(opts.startAt)) ? Math.max(0, Number(opts.startAt)) : 0;
@@ -825,6 +903,8 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
           ctrl.paintedFramesForVideo = '';
           ctrl.paintedFramesCount = 0;
           ctrl.startApplied = false;
+          observedFrameVideo = null;
+          if (v) watchVideoFrames(v);
         }
       }
 
@@ -842,6 +922,7 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
       const v = getVideoEl();
       switch (action) {
         case 'play':
+          startTick();
           ctrl.wantPlay = true;
           ctrl.reportedEnded = false;
           ctrl.autoplayBlocked = false;
@@ -860,6 +941,7 @@ html[data-alcyrel-fit="cover"] video.html5-main-video {
             ctrl.paintedFramesForVideo = '';
             ctrl.paintedFramesCount = 0;
             ctrl.reportedEnded = false;
+            stopTick();
           }
           if (mp && typeof mp.pauseVideo === 'function') {
             try { mp.pauseVideo(); } catch { /* ignore */ }

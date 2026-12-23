@@ -1,5 +1,5 @@
 import { Heart, MonitorSmartphone, MoreHorizontal, Send, Users } from 'lucide-react'
-import { useEffect, useRef, useState, type MouseEvent, type WheelEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type WheelEvent } from 'react'
 import { albumMenuItems } from '../albums/addMenu'
 import { Artwork } from '../components/Artwork'
 import { EqualizerButton } from '../components/EqualizerPopover'
@@ -9,7 +9,7 @@ import { IconBackward, IconEqualizer, IconForward, IconLyrics, IconNote, IconPau
 import { Slider } from '../components/Slider'
 import { AlbumAddButton, HeartButton, SoundCloudTrackLink } from '../components/TrackButtons'
 import { WaveformScrubber } from '../components/Waveform'
-import { formatTime, fullTrackName } from '../lib/format'
+import { formatTime, fullTrackName, remainingTime } from '../lib/format'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { useEqualizer } from '../player/equalizer'
 import { usePlayer } from '../player/store'
@@ -48,9 +48,28 @@ export function VolumeControl({
   onCommit(v: number): void
 }) {
   const [open, setOpen] = useState(false)
+  const [compact, setCompact] = useState(false)
   const wrapRef = useRef<HTMLDivElement>(null)
   const inlineRef = useRef<HTMLDivElement>(null)
   const display = muted ? 0 : volume
+
+  useLayoutEffect(() => {
+    if (!showSlider) {
+      setCompact(false)
+      return
+    }
+    const sync = () => {
+      const hidden = Boolean(inlineRef.current && getComputedStyle(inlineRef.current).display === 'none')
+      setCompact(hidden)
+      if (!hidden) setOpen(false)
+    }
+    sync()
+    const host = wrapRef.current?.closest('[role="region"]') ?? wrapRef.current
+    if (!host || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(sync)
+    ro.observe(host)
+    return () => ro.disconnect()
+  }, [showSlider])
 
   useEffect(() => {
     if (!open) return
@@ -73,7 +92,7 @@ export function VolumeControl({
   }, [open])
 
   const handleSpeakerClick = () => {
-    if (showSlider && inlineRef.current && getComputedStyle(inlineRef.current).display === 'none') {
+    if (showSlider && (compact || (inlineRef.current && getComputedStyle(inlineRef.current).display === 'none'))) {
       setOpen((v) => !v)
     } else {
       onToggleMute()
@@ -87,9 +106,19 @@ export function VolumeControl({
     onCommit(next)
   }
 
+  const compactLabel = display === 0 ? `${label}: выключена` : `${label}: ${Math.round(display * 100)}%`
+
   return (
     <div ref={wrapRef} className={s.volumeWrap} data-open={open || undefined}>
-      <IconButton size={32} active={open} label={open ? `${label}: ${Math.round(display * 100)}%` : muteLabel} onClick={handleSpeakerClick} onWheel={handleWheel}>
+      <IconButton
+        size={32}
+        active={open}
+        aria-haspopup={compact ? 'dialog' : undefined}
+        aria-expanded={compact ? open : undefined}
+        label={compact || open ? compactLabel : muteLabel}
+        onClick={handleSpeakerClick}
+        onWheel={handleWheel}
+      >
         <IconSpeaker size={19} level={speakerLevel(volume, muted)} />
       </IconButton>
       {showSlider && (
@@ -167,7 +196,7 @@ export function Scrubber({ size = 'sm' }: { size?: 'sm' | 'md' | 'lg' }) {
           onCancel={() => setDrag(null)}
         />
       </div>
-      <span>-{formatTime(Math.max(0, duration - shown))}</span>
+      <span>−{formatTime(remainingTime(duration, shown))}</span>
     </div>
   )
 }
@@ -223,7 +252,6 @@ export function MiniPlayer() {
                 onClick={() => {
                   if (current.service === 'youtube') {
                     const ui = useUi.getState()
-                    ui.setVideoTheater(true)
                     ui.setTab('queue')
                     ui.openNowPlaying()
                   } else {
@@ -236,7 +264,7 @@ export function MiniPlayer() {
               </button>
               <div className={s.titles} key={current.key}>
                 <div className={s.title}>
-                  <button type="button" className={`${s.copyTitle} truncate`} title={`${fullTrackName(current)} — нажмите, чтобы скопировать`} onClick={() => copyTrackName(current)}>
+                  <button type="button" className={`${s.copyTitle} truncate`} data-tip={`${fullTrackName(current)} — нажмите, чтобы скопировать`} onClick={() => copyTrackName(current)}>
                     {current.title}
                   </button>
                   {current.explicit && <span className={s.explicit} aria-label="Нецензурное">E</span>}

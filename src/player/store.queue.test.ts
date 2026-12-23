@@ -23,6 +23,10 @@ const h = vi.hoisted(() => {
     },
     seek: vi.fn(),
     setVolume: vi.fn(),
+    setPlaybackRate: vi.fn(function (this: { playbackRate: number }, r: number) {
+      this.playbackRate = r
+    }),
+    playbackRate: 1,
     prepareCrossfade: vi.fn(),
     duration: 0,
     seeking: undefined as number | undefined,
@@ -39,8 +43,11 @@ const h = vi.hoisted(() => {
     historySave: vi.fn(),
     historyFlush: vi.fn(),
     getByIds: vi.fn<(tracks: Track[]) => Promise<Track[]>>(),
+    getRelated: vi.fn<(id: number) => Promise<Track[]>>(),
+    getSeeded: vi.fn<(track: Track) => Promise<Track[]>>(),
     getStreamMix: vi.fn<() => Promise<Track[]>>(),
     getTrackRadio: vi.fn<(seed: string) => Promise<Track[]>>(),
+    resolveYouTubeStream: vi.fn(),
   }
 })
 
@@ -57,9 +64,16 @@ vi.mock('../lib/persist', () => ({
     ? { save: h.historySave, flush: h.historyFlush }
     : { save() {}, flush() {} },
 }))
-vi.mock('../vk/api', () => ({ getByIds: h.getByIds, getStreamMix: h.getStreamMix }))
+vi.mock('../vk/api', () => ({ getByIds: h.getByIds, getStreamMix: h.getStreamMix, getTrackRecommendations: h.getSeeded }))
+vi.mock('../sc/api', async (orig) => ({ ...(await orig<typeof import('../sc/api')>()), getRelatedTracks: h.getRelated }))
 vi.mock('../spotify/api', () => ({ getTrackRadio: h.getTrackRadio }))
+vi.mock('../youtube/api', () => ({
+  extractVideoId: (t: Track) => t.youtubeId ?? null,
+  resolveYouTubeStream: h.resolveYouTubeStream,
+}))
 
+const { setActivePassage } = await import('../app/repeatPassage')
+const { useYtLocal } = await import('../youtube/localStore')
 const { usePlayer, isEngineAttachedTo, livePlaybackPositionMs } = await import('./store')
 const player = usePlayer.getState
 const track = (id: number, patch: Partial<Track> = {}): Track => ({
@@ -85,15 +99,36 @@ beforeEach(() => {
   h.waveformKeysAtLoad.length = 0
   h.engine.seeking = undefined
   h.engine.position = 0
+  h.engine.duration = 0
   h.engine.playing = false
   h.engine.waiting = false
+  h.engine.playbackRate = 1
   h.engine.seek.mockClear()
+  h.engine.setPlaybackRate.mockClear()
+  h.engine.prepareCrossfade.mockClear()
   h.toast.mockClear()
   h.historySave.mockClear()
   h.historyFlush.mockClear()
   h.getByIds.mockReset().mockImplementation(async (tracks) => tracks)
+  h.getRelated.mockReset().mockResolvedValue([])
+  h.getSeeded.mockReset().mockResolvedValue([])
   h.getStreamMix.mockReset().mockResolvedValue([])
   h.getTrackRadio.mockReset().mockResolvedValue([])
+  h.resolveYouTubeStream.mockReset().mockResolvedValue({
+    videoId: 'dQw4w9WgXcQ',
+    audioUrl: 'http://ytstream.localhost/yt/stream/abc',
+    videoUrl: null,
+    videoQuality: null,
+    videoFormats: [],
+    hlsUrl: null,
+    durationSec: 120,
+    isLive: false,
+    chapters: [],
+    captionTracks: [],
+    related: [],
+    fetchedAt: Date.now(),
+  })
+  useYtLocal.setState({ history: [], watchLater: [], liked: [] })
   usePlayer.setState({ queue: null, current: null, source: null, isPlaying: false, isLoading: false, repeat: 'off', shuffle: false, history: [] })
 })
 
@@ -545,4 +580,419 @@ describe('player queue changes', () => {
     expect(h.waveformKeysAtLoad).toEqual(['1_7'])
     expect(h.activeWaveformKey).toBe('1_7')
   })
+
+  test('restoreQueueSnapshot stays aligned to the currently playing track if playback advanced before undo', async () => {
+    player().playList([track(1), track(2), track(3)], 0)
+    await flush()
+    const snapshot = player().queue!
+    player().removeFromQueue(2)
+    expect(queueKeys()).toEqual(['1_1', '1_2'])
+
+    // Playback advances to track 2 before Undo is clicked
+    player().next(true)
+    await flush()
+    expect(player().current?.key).toBe('1_2')
+
+    // Restoring the snapshot brings track 3 back while keeping queue.pos on track 2
+    player().restoreQueueSnapshot(snapshot)
+    expect(queueKeys()).toEqual(['1_1', '1_2', '1_3'])
+    const q = player().queue!
+    expect(q.items[q.order[q.pos]]?.key).toBe('1_2')
+  })
+
+  test('per-track undo restores only that entry in order and preserves repeat-one', async () => {
+    player().playList([track(1), track(2), track(3), track(4)], 0)
+    await flush()
+
+    const removedB = player().removeFromQueue(1)!
+    const removedC = player().removeFromQueue(1)!
+    expect(removedB).not.toBeNull()
+    expect(removedC).not.toBeNull()
+    expect(player().queue!.order.map((i) => player().queue!.items[i].key)).toEqual(['1_1', '1_4'])
+
+    // Toggle repeat-one before undoing
+    player().cycleRepeat()
+    player().cycleRepeat()
+    expect(player().repeat).toBe('one')
+
+    // Undo B first: only B returns, C stays removed, repeat stays 'one'
+    player().restoreRemovedTrack(removedB)
+    expect(player().queue!.order.map((i) => player().queue!.items[i].key)).toEqual(['1_1', '1_2', '1_4'])
+    expect(player().queue!.repeat).toBe('one')
+
+    // Undo C next: C returns right between B and D
+    player().restoreRemovedTrack(removedC)
+    expect(player().queue!.order.map((i) => player().queue!.items[i].key)).toEqual(['1_1', '1_2', '1_3', '1_4'])
+    expect(player().queue!.repeat).toBe('one')
+  })
+
+  test('active A–B passage repeat blocks crossfade near the end of a track', async () => {
+    const { useSettings } = await import('../lib/settings')
+    const previous = useSettings.getState().crossfade
+    const tok = Symbol('test-passage')
+    useSettings.setState({ crossfade: 3 })
+    try {
+      player().playList([track(1, { duration: 100 }), track(2, { duration: 100 })], 0)
+      await flush()
+      setActivePassage(tok, '1_1')
+      h.engine.duration = 100
+      h.engine.position = 97.3
+      h.fire('time')
+      expect(h.engine.prepareCrossfade).not.toHaveBeenCalled()
+      expect(player().current?.key).toBe('1_1')
+    } finally {
+      setActivePassage(tok, null)
+      h.engine.duration = 0
+      useSettings.setState({ crossfade: previous })
+    }
+  })
+
+  test('switching from YouTube at 2x to a VK track resets playbackRate to 1x', async () => {
+    const ytTrack = track(10, { service: 'youtube', youtubeId: 'dQw4w9WgXcQ', key: 'yt_dQw4w9WgXcQ', duration: 120 })
+    const vkTrack = track(2, { duration: 180 })
+    player().playList([ytTrack, vkTrack], 0)
+    await flush()
+    h.engine.setPlaybackRate(2)
+    expect(h.engine.playbackRate).toBe(2)
+
+    player().next(true)
+    await flush()
+    expect(player().current?.key).toBe('1_2')
+    expect(h.engine.playbackRate).toBe(1)
+  })
+
+  test('preserves heard progress across a reconnect so 50% play count succeeds, without looping on immediate second error', async () => {
+    const { clearStats, summarize, useListening } = await import('./stats')
+    clearStats()
+    const stats = () => summarize(useListening.getState().days, 7)
+    const tick = (position: number) => { h.engine.position = position; h.fire('time') }
+
+    player().playList([track(1, { duration: 100 }), track(2, { duration: 100 })], 0)
+    await flush()
+    h.engine.duration = 100
+    for (let s = 1; s <= 49; s++) tick(s)
+    expect(stats().plays).toBe(0)
+    expect(player().history).toHaveLength(0)
+
+    // Mid-track reconnect at 49s
+    h.fire('error')
+    await flush()
+    expect(player().current?.key).toBe('1_1')
+    expect(h.starts.at(-1)).toBe(49)
+
+    // Immediate error at 49.5s (before >2s of new playback) must NOT loop infinitely
+    tick(49.5)
+    expect(stats().plays).toBe(0)
+    tick(50.2)
+    expect(stats().plays).toBe(1)
+    expect(player().history.map((x) => x.key)).toEqual(['1_1'])
+
+    // Still under +2s since retry (50.2 - 49 = 1.2s): another error advances instead of infinite retry
+    h.fire('error')
+    await flush()
+    expect(player().current?.key).toBe('1_2')
+  })
+
+  test('pre-seek position=0 tick during mid-track retry does not clear load.retried into an infinite retry loop', async () => {
+    player().playList([track(1, { duration: 100 }), track(2, { duration: 100 })], 0)
+    await flush()
+    h.engine.duration = 100
+    h.engine.position = 49
+    h.fire('time')
+
+    // Trigger reconnect at 49s
+    h.fire('error')
+    await flush()
+    expect(player().current?.key).toBe('1_1')
+    expect(h.starts.at(-1)).toBe(49)
+
+    // Pre-seek timeupdate fires at position=0 before the seek to 49s completes
+    h.engine.playing = true
+    h.engine.waiting = false
+    h.engine.position = 0
+    h.fire('time')
+
+    // An immediate failure must NOT retry Track 1 again
+    h.fire('error')
+    await flush()
+    expect(player().current?.key).toBe('1_2')
+  })
+
+  test('tagged snapshotQueue ignores Undo after starting a new playlist even when sharing the same first track, and restoreRemovedTrack finds neighbors after jumping', async () => {
+    player().playList([track(1), track(2), track(3)], 0)
+    await flush()
+    const snap = player().snapshotQueue()!
+    player().clearUpNext()
+    expect(queueKeys()).toEqual(['1_1'])
+
+    // Start a brand-new playlist that happens to begin with the same track 1
+    player().playList([track(1), track(9)], 0)
+    await flush()
+    player().restoreQueueSnapshot(snap)
+    expect(queueKeys()).toEqual(['1_1', '1_9'])
+
+    // Remove track 2 before current track 3, then jump to track 1 before clicking Undo
+    player().playList([track(1), track(2), track(3)], 2)
+    await flush()
+    const removed2 = player().removeFromQueue(1)!
+    player().jumpTo(0)
+    await flush()
+    player().restoreRemovedTrack(removed2)
+    expect(player().queue!.order.map((i) => player().queue!.items[i].key)).toEqual(['1_1', '1_2', '1_3'])
+    expect(player().queue!.pos).toBe(0)
+  })
+
+  test('listening time records real wall-clock seconds regardless of playbackRate (2x and 0.5x)', async () => {
+    const { clearStats, summarize, useListening } = await import('./stats')
+    clearStats()
+    const stats = () => summarize(useListening.getState().days, 7)
+
+    player().playList([track(1, { duration: 200 })], 0)
+    await flush()
+    h.engine.duration = 200
+    h.engine.playbackRate = 2
+    for (let i = 1; i <= 30; i++) {
+      h.engine.position = i * 2 // 60 track seconds over 30 real seconds at 2x
+      h.fire('time')
+    }
+    expect(stats().seconds).toBeCloseTo(30, 3)
+
+    clearStats()
+    player().playList([track(2, { duration: 200 })], 0)
+    await flush()
+    h.engine.duration = 200
+    h.engine.playbackRate = 0.5
+    for (let i = 1; i <= 30; i++) {
+      h.engine.position = i * 0.5 // 15 track seconds over 30 real seconds at 0.5x
+      h.fire('time')
+    }
+    expect(stats().seconds).toBeCloseTo(30, 3)
+  })
+
+  test('YouTube video is not added to local history until playback actually starts, and clearHistory wipes yt-history too', async () => {
+    const ytTrack = track(11, { service: 'youtube', youtubeId: 'dQw4w9WgXcQ', key: 'yt_dQw4w9WgXcQ', duration: 120 })
+    player().playList([ytTrack], 0, { paused: true })
+    await flush()
+    expect(useYtLocal.getState().history).toHaveLength(0)
+
+    h.engine.waiting = true
+    h.engine.playing = true
+    h.fire('state')
+    expect(useYtLocal.getState().history).toHaveLength(0)
+
+    h.engine.waiting = false
+    h.fire('loading')
+    expect(useYtLocal.getState().history.map((x) => x.key)).toEqual(['yt_dQw4w9WgXcQ'])
+
+    player().clearHistory()
+    expect(useYtLocal.getState().history).toEqual([])
+  })
+
+  test('playSpotifyMix starts immediately from a prebuilt wave and rotates seeds + filters novelty on replenishment', async () => {
+    const sp = (n: number, artist: string, title = `Sp ${n}`): Track => {
+      const id = String(n).padStart(22, 'S')
+      return track(n, {
+        service: 'spotify',
+        spotifyId: id,
+        key: `sp_${id}`,
+        artist,
+        title,
+        url: `spotify:track:${id}`,
+        artists: [{ name: artist }],
+      })
+    }
+    const seedA = `spotify:track:${'1'.padStart(22, 'S')}`
+    const seedB = `spotify:track:${'2'.padStart(22, 'S')}`
+    const seedC = `spotify:track:${'3'.padStart(22, 'S')}`
+
+    const initial = [sp(10, 'Alpha'), sp(11, 'Beta'), sp(12, 'Gamma')]
+    // User already heard "KnownBand — Heard On VK" on VK!
+    usePlayer.setState({
+      history: [track(900, { service: 'vk', artist: 'KnownBand', title: 'Heard On VK' })],
+    })
+
+    // First rotated seed (seedB) returns only already-heard / duplicate tracks, forcing backup seedC!
+    h.getTrackRadio.mockImplementation(async (seedUri: string) => {
+      if (seedUri === seedB) {
+        return [
+          sp(10, 'Alpha'), // duplicate in queue
+          sp(20, 'KnownBand', 'Heard On VK'), // heard on VK -> filtered out!
+        ]
+      }
+      if (seedUri === seedC) {
+        return [
+          sp(21, 'Fresh One'),
+          sp(22, 'Fresh Two'),
+          sp(23, 'Fresh Three'),
+          sp(24, 'Fresh Four'),
+          sp(25, 'Fresh Five'),
+        ]
+      }
+      return []
+    })
+
+    await player().playSpotifyMix({
+      tracks: initial,
+      seedPool: [seedA, seedB, seedC],
+      usedSeedUris: [seedA],
+    })
+    await vi.dynamicImportSettled()
+    await flush()
+
+    // Initial wave played immediately without re-querying seedA; replenishment rotated to seedB -> backup seedC
+    expect(h.getTrackRadio).not.toHaveBeenCalledWith(seedA)
+    expect(h.getTrackRadio).toHaveBeenCalledWith(seedB)
+    expect(h.getTrackRadio).toHaveBeenCalledWith(seedC)
+    expect(player().source).toMatchObject({
+      kind: 'mix',
+      service: 'spotify',
+      mixMode: 'discovery',
+      label: 'Бесконечный микс',
+    })
+    expect(player().source?.usedSeeds).toEqual([seedA, seedB, seedC])
+    const keys = queueKeys() ?? []
+    expect(keys).toContain(`sp_${'21'.padStart(22, 'S')}`)
+    expect(keys).not.toContain(`sp_${'20'.padStart(22, 'S')}`)
+  })
+
+  test('Spotify playRadio rotates away from its initial seed to an unused queue track on replenishment and bounds usedSeeds to 60', async () => {
+    const sp = (n: number, artist: string): Track => {
+      const id = String(n).padStart(22, 'R')
+      return track(n, {
+        service: 'spotify',
+        spotifyId: id,
+        key: `sp_${id}`,
+        artist,
+        title: `Radio ${n}`,
+        url: `spotify:track:${id}`,
+        artists: [{ name: artist }],
+      })
+    }
+    const seedTrack = sp(1, 'Seed Artist')
+    const radioTrack = sp(2, 'Next Artist')
+    const moreTrack = sp(3, 'Third Artist')
+
+    h.getTrackRadio
+      .mockResolvedValueOnce([radioTrack])
+      .mockResolvedValueOnce([moreTrack])
+
+    await player().playRadio(seedTrack)
+    await vi.dynamicImportSettled()
+    await flush()
+
+    // First call was playRadio's initial seed; replenishment (triggered because < 4 upcoming) MUST rotate to radioTrack!
+    expect(h.getTrackRadio.mock.calls.map((c) => c[0])).toEqual([
+      `spotify:track:${seedTrack.spotifyId}`,
+      `spotify:track:${radioTrack.spotifyId}`,
+    ])
+    expect(queueKeys()).toEqual([seedTrack.key, radioTrack.key, moreTrack.key])
+
+    // Verify usedSeeds stays capped at 60 entries even when starting with 60 pre-used seeds
+    const sixtyUsed = Array.from({ length: 60 }, (_, i) => `spotify:track:${String(500 + i).padStart(22, 'U')}`)
+    const extraSeed = `spotify:track:${'999'.padStart(22, 'U')}`
+    h.getTrackRadio.mockResolvedValueOnce([sp(80, 'Cap Artist 1'), sp(81, 'Cap Artist 2'), sp(82, 'Cap Artist 3'), sp(83, 'Cap Artist 4'), sp(84, 'Cap Artist 5')])
+    await player().playSpotifyMix({
+      tracks: [sp(70, 'Start Artist')],
+      seedPool: [extraSeed],
+      usedSeedUris: sixtyUsed,
+    })
+    await flush()
+    expect(player().source?.usedSeeds?.length).toBeLessThanOrEqual(60)
+    expect(player().source?.usedSeeds?.at(-1)).toBe(extraSeed)
+  })
+
+  test('Spotify replenishment recovers via backup seed if first rotated seed rejects, and playSpotifyMix loader never hijacks newer selection', async () => {
+    const sp = (n: number, artist: string): Track => {
+      const id = String(n).padStart(22, 'E')
+      return track(n, {
+        service: 'spotify',
+        spotifyId: id,
+        key: `sp_${id}`,
+        artist,
+        title: `Track ${n}`,
+        url: `spotify:track:${id}`,
+        artists: [{ name: artist }],
+      })
+    }
+    const seedUsed = `spotify:track:${'1'.padStart(22, 'E')}`
+    const seedBroken = `spotify:track:${'2'.padStart(22, 'E')}`
+    const seedHealthy = `spotify:track:${'3'.padStart(22, 'E')}`
+
+    h.getTrackRadio.mockImplementation(async (uri: string) => {
+      if (uri === seedBroken) throw new Error('RADIO_404')
+      if (uri === seedHealthy) {
+        return [sp(41, 'Fresh A'), sp(42, 'Fresh B'), sp(43, 'Fresh C'), sp(44, 'Fresh D'), sp(45, 'Fresh E')]
+      }
+      return []
+    })
+
+    await player().playSpotifyMix({
+      tracks: [sp(10, 'Init A'), sp(11, 'Init B')],
+      seedPool: [seedUsed, seedBroken, seedHealthy],
+      usedSeedUris: [seedUsed],
+    })
+    await vi.dynamicImportSettled()
+    await flush()
+
+    // Recovered via seedHealthy and marked seedBroken used so it never stalls forever
+    expect(h.getTrackRadio).toHaveBeenCalledWith(seedBroken)
+    expect(h.getTrackRadio).toHaveBeenCalledWith(seedHealthy)
+    expect(player().source?.usedSeeds).toEqual([seedUsed, seedBroken, seedHealthy])
+    expect(queueKeys()).toContain(`sp_${'41'.padStart(22, 'E')}`)
+
+    // Anti-hijack: user picks another playlist while playSpotifyMix loader is still awaiting
+    let finishMix!: (v: { tracks: Track[]; seedPool: string[]; usedSeedUris: string[] }) => void
+    const pendingMix = player().playSpotifyMix(
+      () => new Promise((r) => { finishMix = r }),
+    )
+    const userChoice = track(777, { artist: 'User Pick', title: 'Chosen Track' })
+    player().playList([userChoice], 0, { source: { kind: 'list', label: 'My List' } })
+    finishMix({ tracks: [sp(99, 'Late Mix')], seedPool: [], usedSeedUris: [] })
+    await pendingMix
+    await flush()
+
+    expect(player().current?.key).toBe(userChoice.key)
+    expect(player().source?.label).toBe('My List')
+  })
+})
+
+describe('VK mix from a selected track', () => {
+  test('starts with the selection, skips duplicates/unplayable tracks and never refills from the generic VK Mix', async () => {
+    const seed = track(7)
+    h.getSeeded.mockResolvedValueOnce([seed, track(8), track(8), track(9, { playable: false }), track(10)])
+    await player().playRadio(seed)
+    await flush()
+    expect(h.getSeeded).toHaveBeenCalledWith(seed)
+    expect(queueKeys()).toEqual([seed.key, '1_8', '1_10'])
+    expect(player().source).toMatchObject({ kind: 'mix', service: 'vk', seed: seed.key })
+    expect(h.getStreamMix).not.toHaveBeenCalled()
+  })
+  test('empty recommendations keep the current queue and notify', async () => {
+    player().playList([track(33)], 0)
+    await player().playRadio(track(11))
+    expect(queueKeys()).toEqual(['1_33'])
+    expect(h.toast).toHaveBeenCalledWith(expect.stringContaining('похож'), 'info')
+  })
+  test('late results cannot replace a subsequent selection', async () => {
+    const slow = pendingTracks()
+    h.getSeeded.mockReturnValueOnce(slow.promise)
+    const result = player().playRadio(track(11))
+    player().playList([track(55)], 0)
+    slow.resolve([track(12)])
+    await result
+    expect(queueKeys()).toEqual(['1_55'])
+  })
+})
+
+test('SoundCloud mix uses SoundCloud related items, including continuation, not a VK or Spotify feed', async () => {
+  const scTrack = (id: number) => track(id, { service: 'sc', key: `sc_${id}` })
+  const seed = scTrack(4)
+  h.getRelated.mockResolvedValueOnce([scTrack(4), track(90), scTrack(8), scTrack(8), scTrack(77)])
+  await player().playRadio(seed)
+  await flush()
+  expect(h.getRelated).toHaveBeenCalledWith(4)
+  expect(queueKeys()).toEqual(['sc_4', 'sc_8', 'sc_77'])
+  expect(player().source).toMatchObject({ kind: 'mix', service: 'sc', seed: seed.key })
+  expect(h.getSeeded).not.toHaveBeenCalled()
+  expect(h.getStreamMix).not.toHaveBeenCalled()
 })

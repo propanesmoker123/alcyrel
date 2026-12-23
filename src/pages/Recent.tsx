@@ -13,6 +13,7 @@ import { TrackList } from '../components/TrackList'
 import { trackCount, trackOrders } from '../player/shelf'
 import { usePlayer } from '../player/store'
 import { serviceOf, type ServiceId, type Track } from '../vk/models'
+import { useYtLocal } from '../youtube/localStore'
 import { ShelfBar, ShelfResult, useTrackView } from './ShelfBar'
 import s from './pages.module.css'
 import r from './Recent.module.css'
@@ -102,7 +103,7 @@ function Services({ history, filter, apply }: {
               data-on={on || undefined} data-solo={only || undefined} data-empty={!count || undefined}>
               <button type="button" className={r.tile} data-service-toggle={id}
                 aria-pressed={on} aria-label={name + ', ' + trackCount(count)} tabIndex={cursor === index ? 0 : -1}
-                title={(on ? 'Скрыть ' : 'Показать ') + name + ' · Shift+Enter — ' + shortcut.toLowerCase()}
+                data-tip={(on ? 'Скрыть ' : 'Показать ') + name + ' · Shift+Enter — ' + shortcut.toLowerCase()}
                 onFocus={() => setCursor(index)} onKeyDown={event => {
                   if (!event.shiftKey || event.ctrlKey || event.altKey || event.metaKey || event.key !== 'Enter') return
                   event.preventDefault()
@@ -118,7 +119,7 @@ function Services({ history, filter, apply }: {
                   {on && art.map((t, i) => <Artwork src={t.cover?.s} size={27} radius={6} seed={t.key} key={t.key + ':' + i} />)}
                 </span>
               </button>
-              <button type="button" aria-label={'Только ' + name} title={shortcut + ' · Shift+Enter'}
+              <button type="button" aria-label={'Только ' + name} data-tip={shortcut + ' · Shift+Enter'}
                 aria-pressed={only} onFocus={() => setCursor(index)} tabIndex={cursor === index ? 0 : -1}
                 onClick={() => solo(id)} className={r.solo}>
                 <ListFilter size={16} strokeWidth={2} aria-hidden />
@@ -133,6 +134,7 @@ function Services({ history, filter, apply }: {
 
 export function Recent() {
   const history = usePlayer(p => p.history)
+  const ytLocalHistoryCount = useYtLocal(y => y.history.length)
   const [filter, setFilter] = useState<RecentServiceFilter>(loadRecentFilter)
   const page = useRef<HTMLDivElement>(null)
   const filtered = useMemo(() => history.filter(t => filter[serviceOf(t)]), [history, filter])
@@ -162,26 +164,32 @@ export function Recent() {
   return (
     <div className={r.page} ref={page} onKeyDown={view.onKey}>
       <PageHeader navigation title="Недавние" subtitle={history.length > 0 && (busy ? 'Ищем…' : <>
-        {label}{duration && <span title="Суммарная длительность треков"> · {duration}</span>}
-      </>)} actions={history.length > 0 && <>
-        <ActionButton primary label="Слушать" data-local-play disabled={!count}
-          onClick={() => listen(false)}>
-          <IconPlay size={16} aria-hidden />
-        </ActionButton>
-        <ActionButton label="Перемешать" disabled={!count}
-          onClick={() => listen(true)}>
-          <Shuffle size={17} aria-hidden />
-        </ActionButton>
-        <ActionButton label="Сохранить подборку в плейлист" aria-haspopup="dialog" disabled={!count}
-          onClick={() => { if (!busy && count) useSheet.getState().open({ kind: 'save-queue', tracks: visible }) }}>
-          <ListPlus size={19} />
-        </ActionButton>
+        {label}{duration && <span data-tip="Суммарная длительность треков"> · {duration}</span>}
+      </>)} actions={(history.length > 0 || ytLocalHistoryCount > 0) && <>
+        {history.length > 0 && <>
+          <ActionButton primary label="Слушать" data-local-play disabled={!count}
+            onClick={() => listen(false)}>
+            <IconPlay size={16} aria-hidden />
+          </ActionButton>
+          <ActionButton label="Перемешать" disabled={!count}
+            onClick={() => listen(true)}>
+            <Shuffle size={17} aria-hidden />
+          </ActionButton>
+          <ActionButton label="Сохранить подборку в плейлист" aria-haspopup="dialog" disabled={!count}
+            onClick={() => { if (!busy && count) useSheet.getState().open({ kind: 'save-queue', tracks: visible }) }}>
+            <ListPlus size={19} />
+          </ActionButton>
+        </>}
         <ActionButton label="Очистить историю" title="Очистить историю всех площадок" aria-haspopup="dialog" onClick={clearHistory}>
           <Trash2 size={17} />
         </ActionButton>
       </>} />
       {!history.length ? (
-        <EmptyState icon={<Clock3 size={26} />} title="История пуста" />
+        <EmptyState
+          icon={<Clock3 size={26} />}
+          title="История пуста"
+          text={ytLocalHistoryCount > 0 ? `В локальной истории YouTube ещё ${trackCount(ytLocalHistoryCount)} — её можно очистить кнопкой выше.` : undefined}
+        />
       ) : <>
         <Services history={history} filter={filter} apply={apply} />
         <ShelfBar search={view} label="Поиск в недавних" placeholder="Трек, исполнитель или версия"

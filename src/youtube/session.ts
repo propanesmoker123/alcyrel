@@ -1,6 +1,8 @@
 import { create } from 'zustand'
 import { queryClient } from '../app/queryClient'
 import { invoke, isTauri, listen } from '../lib/tauri'
+import { clearYtCache } from '../lib/warmCache'
+import { useYtLocal, ytAccountKey } from './localStore'
 import type { YtPhase, YtStatus, YtUser } from './types'
 
 interface YtSessionState {
@@ -10,27 +12,44 @@ interface YtSessionState {
   logout(): Promise<void>
 }
 
-export const useYtSession = create<YtSessionState>((set) => ({
+function purgeYtCaches() {
+  clearYtCache()
+  queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('yt-') })
+}
+
+export function applyYtSessionStatus(state: YtPhase, user: YtUser | null): void {
+  const prev = useYtSession.getState()
+  const prevAccount = ytAccountKey(prev.phase, prev.user)
+  const nextAccount = ytAccountKey(state, user)
+  const localSwitched = useYtLocal.getState().syncAccount(nextAccount)
+  if (localSwitched || (prevAccount !== null && nextAccount !== null && prevAccount !== nextAccount)) {
+    purgeYtCaches()
+  }
+  useYtSession.setState({ phase: state, user })
+}
+
+export const useYtSession = create<YtSessionState>(() => ({
   phase: 'checking',
   user: null,
   async refresh() {
     if (!isTauri()) {
-      set({ phase: 'signed-out', user: null })
+      applyYtSessionStatus('signed-out', null)
       return
     }
     try {
       const st = await invoke<YtStatus>('yt_status')
-      set({ phase: st.state, user: st.user ?? null })
+      applyYtSessionStatus(st.state, st.user ?? null)
     } catch {
-      set({ phase: 'signed-out', user: null })
+      applyYtSessionStatus('signed-out', null)
     }
   },
   async logout() {
     if (isTauri()) {
       await invoke('yt_logout').catch(() => {})
     }
-    queryClient.removeQueries({ predicate: (q) => String(q.queryKey[0]).startsWith('yt-') })
-    set({ phase: 'signed-out', user: null })
+    useYtLocal.getState().clearUserData('guest')
+    purgeYtCaches()
+    useYtSession.setState({ phase: 'signed-out', user: null })
   },
 }))
 
@@ -40,15 +59,12 @@ export async function initYtSession(): Promise<void> {
   if (initialized) return
   initialized = true
   if (!isTauri()) {
-    useYtSession.setState({ phase: 'signed-out', user: null })
+    applyYtSessionStatus('signed-out', null)
     return
   }
   await listen<YtStatus>('youtube:status', (e) => {
     if (!e.payload) return
-    useYtSession.setState({
-      phase: e.payload.state,
-      user: e.payload.user ?? null,
-    })
+    applyYtSessionStatus(e.payload.state, e.payload.user ?? null)
   }).catch(() => {})
   await useYtSession.getState().refresh()
 }

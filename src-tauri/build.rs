@@ -3,6 +3,9 @@
 const COMMANDS: &[&str] = &[
     "vk_api",
     "proxy_fetch",
+    "proxy_get_config",
+    "proxy_set_config",
+    "proxy_test",
     "lyrics_fetch",
     "session_status",
     "session_login",
@@ -10,6 +13,7 @@ const COMMANDS: &[&str] = &[
     "session_browser_cancel",
     "session_logout",
     "deep_link_take_return",
+    "deep_link_take_app_link",
     "sc_status",
     "sc_login",
     "sc_browser_login",
@@ -61,6 +65,9 @@ const COMMANDS: &[&str] = &[
     "window_fullscreen",
     "window_is_fullscreen",
     "app_quit",
+    "app_quit_ready",
+    "secret_store_get",
+    "secret_store_set",
 ];
 
 fn main() {

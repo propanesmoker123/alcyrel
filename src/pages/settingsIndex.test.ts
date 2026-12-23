@@ -41,4 +41,14 @@ describe('Settings search', () => {
       expect(new Set(hits.map(x => x.title)).size).toBe(hits.length)
     }
   })
+  it('finds the network section by service, protocol and Russian controls', () => {
+    for (const q of ['сеть', 'прокси', 'proxy', 'SOCKS5', 'http', 'vk', 'soundcloud', 'spotify', 'youtube', 'свой прокси', 'youtube socks5h']) {
+      expect(findSettings(q)).toContainEqual({ tab: 'network', title: 'Сеть и прокси' })
+    }
+  })
+  it('indexes every visible self-diagnostics row in About', () => {
+    expect(findSettings('WebView')).toContainEqual({ tab: 'about', title: 'Spotify WebView' })
+    expect(findSettings('автосинк кук')).toContainEqual({ tab: 'about', title: 'YouTube и автосинк кук' })
+    expect(findSettings('ошибка обновлений')).toContainEqual({ tab: 'about', title: 'Последняя ошибка обновлений' })
+  })
 })

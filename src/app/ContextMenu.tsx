@@ -5,12 +5,18 @@ import { Spinner } from '../components/controls'
 import { useMenu, type MenuItem } from './menu'
 import s from './overlays.module.css'
 
+export function clampMenuPosition(x: number, y: number, width: number, height: number, vw: number, vh: number, pad = 8) {
+  const left = Math.max(pad, Math.min(x, vw - width - pad))
+  const top = Math.max(pad, Math.min(y, vh - height - pad))
+  return { left, top }
+}
+
 function place(el: HTMLElement | null, x: number, y: number) {
   if (!el) return { left: x, top: y }
   const r = el.getBoundingClientRect()
-  const left = Math.max(8, Math.min(x, window.innerWidth - r.width - 8))
-  const top = Math.max(8, Math.min(y, window.innerHeight - r.height - 8))
-  return { left, top }
+  const width = el.offsetWidth || r.width
+  const height = el.offsetHeight || r.height
+  return clampMenuPosition(x, y, width, height, window.innerWidth, window.innerHeight, 8)
 }
 
 interface MenuListProps {
@@ -128,7 +134,7 @@ function MenuList({ items, x, y, onDone, onBack, focusOnOpen = true }: MenuListP
             setSub(null)
           }} />
         ) : (
-          <div className={s.menu} style={{ left: sub.x, top: sub.y }}>
+          <div className={s.menu} style={clampMenuPosition(sub.x, sub.y, 232, 48, window.innerWidth, window.innerHeight, 8)}>
             <div className={s.menuLoading}>
               <Spinner size={16} />
             </div>

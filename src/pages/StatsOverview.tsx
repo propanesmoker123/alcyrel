@@ -31,7 +31,7 @@ export function PeriodPicker({ view }: { view: ListeningView }) {
       }}>
       {options.map(n => <button key={n} type="button" ref={period === n ? view.periodRef : undefined}
         aria-pressed={period === n} tabIndex={period === n ? 0 : -1}
-        title={'Последние ' + dayCount(n)} onClick={() => changePeriod(n)}>{periods[n]}</button>)}
+        data-tip={'Последние ' + dayCount(n)} onClick={() => changePeriod(n)}>{periods[n]}</button>)}
     </div>
   )
 }
@@ -44,7 +44,7 @@ function Dates({ view }: { view: ListeningView }) {
     const label = next ? 'Более поздние записи' : 'Более ранние записи'
     const Icon = next ? ChevronRight : ChevronLeft
     return <button type="button" tabIndex={range ? 0 : -1} aria-disabled={!range} aria-label={label}
-      title={range ? label + ' · ' + dateRange(range) : 'Других записей нет'} onClick={() => go(range)}>
+      data-tip={range ? label + ' · ' + dateRange(range) : 'Других записей нет'} onClick={() => go(range)}>
       <Icon aria-hidden size={16} />
     </button>
   }
@@ -63,7 +63,7 @@ function Dates({ view }: { view: ListeningView }) {
       </div>
       {(focused || archived) && <button className={s.dateBack} type="button"
         onKeyDown={event => { if (event.key === 'Escape' && !view.tint.mark) date.current?.focus({ preventScroll: true }) }}
-        title="Вернуться · Esc" onClick={() => { date.current?.focus({ preventScroll: true }); reset() }}>
+        data-tip="Вернуться · Esc" onClick={() => { date.current?.focus({ preventScroll: true }); reset() }}>
         <Undo2 size={14} aria-hidden />{focused ? back[period] : 'К текущим датам'}
       </button>}
     </div>
@@ -107,7 +107,7 @@ export function Summary({ view }: { view: ListeningView }) {
       <Dates view={view} />
       <div className={s.total}>
         <strong>{r.seconds ? duration(r.seconds) : playCount(r.plays)}</strong>
-        {delta && <span title={comparison} aria-label={delta + ' ' + comparison}>{delta}</span>}
+        {delta && <span data-tip={comparison} aria-label={delta + ' ' + comparison}>{delta}</span>}
       </div>
       <div className={s.metrics}>
         {!!r.seconds && <div><small>Прослушивания</small><b>{r.plays.toLocaleString('ru')}</b></div>}
@@ -136,7 +136,7 @@ export function MeasurePicker({ view, label }: { view: ListeningView; label: str
       <button type="button" disabled={!report.seconds} tabIndex={plays ? -1 : 0} aria-pressed={!plays}
         onClick={() => tint.setMetric('seconds')}>Время</button>
       <button type="button" disabled={!report.plays} tabIndex={plays ? 0 : -1} aria-pressed={plays}
-        aria-label="Прослушивания" title="Количество прослушиваний" onClick={() => tint.setMetric('plays')}>
+        aria-label="Прослушивания" data-tip="Количество прослушиваний" onClick={() => tint.setMetric('plays')}>
         <span className={s.measureName}>Прослушивания</span><Play className={s.measureIcon} size={14} aria-hidden />
       </button>
     </div>
@@ -179,7 +179,7 @@ export function Activity({ view }: { view: ListeningView }) {
       }}>
         {selected ? <button type="button" className={s.mark} style={{ '--brand': selected.color } as CSSProperties}
           aria-label={'Снять подсветку: ' + selected.name}
-          title={'Снять подсветку: ' + selected.name} onClick={() => { focusChart(); pin(null) }}>
+          data-tip={'Снять подсветку: ' + selected.name} onClick={() => { focusChart(); pin(null) }}>
           <ServiceLogo id={selected.id} size={14} />{selected.name}<X size={12} aria-hidden />
         </button> : focused ? <button type="button" onClick={() => { focusChart(); view.reset() }}>{back[r.period]}</button>
           : null}

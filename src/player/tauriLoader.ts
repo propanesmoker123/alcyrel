@@ -1,12 +1,26 @@
-import { LoadStats, type Loader, type LoaderCallbacks, type LoaderConfiguration, type LoaderContext } from 'hls.js'
+import type { Loader, LoaderCallbacks, LoaderConfiguration, LoaderContext, LoaderStats } from 'hls.js'
 import { invoke } from '../lib/tauri'
 import { getPreloadedResource } from './preload'
+
+function createLoadStats(): LoaderStats {
+  return {
+    aborted: false,
+    loaded: 0,
+    retry: 0,
+    total: 0,
+    chunkCount: 0,
+    bwEstimate: 0,
+    loading: { start: 0, first: 0, end: 0 },
+    parsing: { start: 0, end: 0 },
+    buffering: { start: 0, first: 0, end: 0 },
+  }
+}
 
 /** hls.js loader that fetches playlists, segments and AES keys through the Rust proxy
  *  (no CORS, vk.ru headers). One instance per request, as hls.js expects. */
 export class TauriLoader implements Loader<LoaderContext> {
   context: LoaderContext | null = null
-  stats = new LoadStats()
+  stats: LoaderStats = createLoadStats()
   private abortRequest: (() => void) | null = null
 
   constructor(_config: unknown) {}
@@ -23,7 +37,7 @@ export class TauriLoader implements Loader<LoaderContext> {
   load(context: LoaderContext, config: LoaderConfiguration, callbacks: LoaderCallbacks<LoaderContext>) {
     this.abort()
     this.context = context
-    const stats = (this.stats = new LoadStats())
+    const stats = (this.stats = createLoadStats())
     stats.loading.start = performance.now()
     const limit = config.loadPolicy?.maxLoadTimeMs || config.timeout || 20000
     const finish = () => {

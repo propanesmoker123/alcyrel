@@ -832,3 +832,28 @@
   }
   .volumeControl .fader:focus-visible { outline-color: Highlight; }
 }
+
+/* Placed after all responsive breakpoints so docked Equalizer layout always reserves a
+   clean non-overlapping right lane for YouTube WebView2 (`yt-player`) at every window width. */
+.layout[data-video][data-yt-eq-dock],
+.layout[data-video]:not([data-video-theater])[data-yt-eq-dock],
+.layout[data-video-theater][data-yt-eq-dock] {
+  max-width: none;
+  margin: 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding-left: 24px;
+  padding-right: var(--yt-eq-reserve, 560px);
+}
+.layout[data-video][data-yt-eq-dock] .side,
+.layout[data-video][data-yt-eq-dock] .sideBackdrop,
+.layout[data-video-theater][data-yt-eq-dock] .side,
+.layout[data-video-theater][data-yt-eq-dock] .sideBackdrop {
+  display: none !important;
+}
+.layout[data-video-theater][data-yt-eq-dock] .stage > :first-child,
+.layout[data-video-theater][data-yt-eq-dock] .controls {
+  grid-column: 1;
+}
+.layout[data-video-theater][data-yt-eq-dock] .controls {
+  width: min(100%, 720px);
+}

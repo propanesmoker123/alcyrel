@@ -1,4 +1,5 @@
 import { invoke, isTauri } from './tauri'
+import { resolveArtworkSrc } from './artworkProxy'
 
 export interface RGB {
   r: number
@@ -310,7 +311,7 @@ async function loadImageDirect(url: string): Promise<HTMLImageElement> {
   const img = new Image()
   img.crossOrigin = 'anonymous'
   img.referrerPolicy = 'no-referrer'
-  img.src = url
+  img.src = resolveArtworkSrc(url)
   await img.decode()
   return img
 }

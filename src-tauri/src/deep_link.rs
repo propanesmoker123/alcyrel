@@ -12,6 +12,7 @@ use url::Url;
 
 pub const SCHEME: &str = "nocturne";
 pub const EV_AUTH_RETURNED: &str = "auth:returned";
+pub const EV_APP_LINK: &str = "deep:link";
 const MAX_URL_LEN: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,10 +61,36 @@ impl AuthService {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AppDeepLink {
+    Album { code: String },
+    Link { code: String },
+}
+
 #[derive(Debug, PartialEq)]
 pub enum DeepLink {
     AuthReturn { service: Option<AuthService> },
     AuthCallback { service: AuthService, url: Url },
+    App(AppDeepLink),
+}
+
+fn extract_clean_code(url: &Url) -> Option<String> {
+    let pairs: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect();
+    if pairs.len() != 1 || pairs[0].0 != "code" {
+        return None;
+    }
+    let code = pairs[0].1.trim();
+    if code.len() < 8
+        || code.len() > 64
+        || !code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return None;
+    }
+    Some(code.to_string())
 }
 
 pub fn parse_url(raw: &str) -> Option<DeepLink> {
@@ -76,7 +103,6 @@ pub fn parse_url(raw: &str) -> Option<DeepLink> {
     }
     let url = Url::parse(trimmed).ok()?;
     if url.scheme() != SCHEME
-        || !url.host_str().is_some_and(|host| host.eq_ignore_ascii_case("auth"))
         || url.port().is_some()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -84,27 +110,33 @@ pub fn parse_url(raw: &str) -> Option<DeepLink> {
     {
         return None;
     }
+    let host = url.host_str()?.to_ascii_lowercase();
     let path = url.path().strip_suffix('/').unwrap_or(url.path());
-    match path {
-        "/return" => {
-            let service = url
-                .query_pairs()
-                .find(|(k, _)| k == "service")
-                .and_then(|(_, v)| AuthService::from_name(&v));
-            Some(DeepLink::AuthReturn { service })
-        }
-        "/vk/callback" => Some(DeepLink::AuthCallback {
-            service: AuthService::Vk,
-            url,
-        }),
-        "/sc/callback" | "/soundcloud/callback" => Some(DeepLink::AuthCallback {
-            service: AuthService::SoundCloud,
-            url,
-        }),
-        "/spotify/callback" => Some(DeepLink::AuthCallback {
-            service: AuthService::Spotify,
-            url,
-        }),
+    match host.as_str() {
+        "auth" => match path {
+            "/return" => {
+                let service = url
+                    .query_pairs()
+                    .find(|(k, _)| k == "service")
+                    .and_then(|(_, v)| AuthService::from_name(&v));
+                Some(DeepLink::AuthReturn { service })
+            }
+            "/vk/callback" => Some(DeepLink::AuthCallback {
+                service: AuthService::Vk,
+                url,
+            }),
+            "/sc/callback" | "/soundcloud/callback" => Some(DeepLink::AuthCallback {
+                service: AuthService::SoundCloud,
+                url,
+            }),
+            "/spotify/callback" => Some(DeepLink::AuthCallback {
+                service: AuthService::Spotify,
+                url,
+            }),
+            _ => None,
+        },
+        "album" if path.is_empty() => extract_clean_code(&url).map(|code| DeepLink::App(AppDeepLink::Album { code })),
+        "link" if path.is_empty() => extract_clean_code(&url).map(|code| DeepLink::App(AppDeepLink::Link { code })),
         _ => None,
     }
 }
@@ -126,6 +158,12 @@ fn is_valid_callback(service: AuthService, url: &Url, expected_state: &str) -> b
 struct ReturnBuffer {
     ready: bool,
     pending: Option<AuthService>,
+}
+
+#[derive(Default)]
+struct AppLinkBuffer {
+    ready: bool,
+    pending: Option<AppDeepLink>,
 }
 
 struct Waiter {
@@ -158,6 +196,7 @@ pub struct DeepLinkState {
     next_id: AtomicU64,
     waiters: Mutex<HashMap<AuthService, Waiter>>,
     return_buf: Mutex<ReturnBuffer>,
+    app_link_buf: Mutex<AppLinkBuffer>,
 }
 
 impl DeepLinkState {
@@ -166,6 +205,7 @@ impl DeepLinkState {
             next_id: AtomicU64::new(1),
             waiters: Mutex::new(HashMap::new()),
             return_buf: Mutex::new(ReturnBuffer::default()),
+            app_link_buf: Mutex::new(AppLinkBuffer::default()),
         }
     }
 
@@ -226,6 +266,22 @@ impl DeepLinkState {
     /// Marks the main window's `auth:returned` listener as ready and drains any cold-launch return.
     pub fn take_pending_return(&self) -> Option<AuthService> {
         let mut buf = self.return_buf.lock().unwrap_or_else(|e| e.into_inner());
+        buf.ready = true;
+        buf.pending.take()
+    }
+
+    pub fn queue_or_emit_app_link(&self, link: AppDeepLink) -> Option<AppDeepLink> {
+        let mut buf = self.app_link_buf.lock().unwrap_or_else(|e| e.into_inner());
+        if buf.ready {
+            Some(link)
+        } else {
+            buf.pending = Some(link);
+            None
+        }
+    }
+
+    pub fn take_pending_app_link(&self) -> Option<AppDeepLink> {
+        let mut buf = self.app_link_buf.lock().unwrap_or_else(|e| e.into_inner());
         buf.ready = true;
         buf.pending.take()
     }
@@ -357,6 +413,17 @@ pub fn deep_link_take_return(
     state.take_pending_return().map(AuthService::as_str)
 }
 
+#[tauri::command]
+pub fn deep_link_take_app_link(
+    window: tauri::Webview,
+    state: tauri::State<'_, DeepLinkState>,
+) -> Option<AppDeepLink> {
+    if window.label() != "main" {
+        return None;
+    }
+    state.take_pending_app_link()
+}
+
 /// Handles arguments passed to a second instance (or cold launch) via `nocturne://` links.
 /// Always brings the main window to the foreground.
 pub fn handle_args(app: &AppHandle, args: &[String]) {
@@ -391,6 +458,12 @@ pub fn handle_args(app: &AppHandle, args: &[String]) {
                         service.as_str()
                     ),
                 );
+            }
+        }
+        DeepLink::App(app_link) => {
+            crate::journal::write("app", &format!("deep link app ({app_link:?})"));
+            if let Some(to_emit) = app.state::<DeepLinkState>().queue_or_emit_app_link(app_link) {
+                let _ = app.emit_to("main", EV_APP_LINK, to_emit);
             }
         }
     }
@@ -699,5 +772,31 @@ mod tests {
                 r#""C:\Users\Тест User\Alcyrel\alcyrel.exe" "%1""#
             );
         }
+    }
+
+    #[test]
+    fn parses_album_and_device_link_deep_links_strictly() {
+        assert_eq!(
+            parse_url("nocturne://album?code=K7QM-2XFD-9WRA-HT4C"),
+            Some(DeepLink::App(AppDeepLink::Album {
+                code: "K7QM-2XFD-9WRA-HT4C".into()
+            }))
+        );
+        assert_eq!(
+            parse_url("nocturne://album/?code=K7QM2XFD9WRAHT4C"),
+            Some(DeepLink::App(AppDeepLink::Album {
+                code: "K7QM2XFD9WRAHT4C".into()
+            }))
+        );
+        assert_eq!(
+            parse_url("nocturne://link?code=K7QM-2XFD-9WRA-HT4C"),
+            Some(DeepLink::App(AppDeepLink::Link {
+                code: "K7QM-2XFD-9WRA-HT4C".into()
+            }))
+        );
+        assert_eq!(parse_url("nocturne://album?code=short"), None);
+        assert_eq!(parse_url("nocturne://link?code=K7QM-2XFD-9WRA-HT4C&x=1"), None);
+        assert_eq!(parse_url("nocturne://album/extra?code=K7QM-2XFD-9WRA-HT4C"), None);
+        assert_eq!(parse_url("nocturne://album?code=bad<script>"), None);
     }
 }

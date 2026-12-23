@@ -130,6 +130,27 @@ export async function searchTracks(q: string, offset = 0, count = 60): Promise<P
   return tracksPage(await call<RawList<RawAudio>>('audio.search', { q, offset, count, auto_complete: 1 }))
 }
 
+// This is a seed-specific request. Never replace it with the account's generic VK Mix.
+export async function getTrackRecommendations(seed: Track, count = 30): Promise<Track[]> {
+  const target = `${seed.ownerId}_${seed.id}`
+  try {
+    const raw = await call<RawList<RawAudio> | RawAudio[]>('audio.getRecommendations', { target_audio: target, count })
+    const related = tracksPage(Array.isArray(raw) ? { count: raw.length, items: raw } : raw).items
+    if (related.some(t => t.playable && t.key !== seed.key)) return related
+  } catch (e) {
+    // Older provider versions may omit the recommendations method entirely.
+    if (!(e instanceof VkError && e.kind === 'vk' && e.code === 3)) throw e
+  }
+  // With no track recommendations use only verified catalogue tracks by a seed artist.
+  const artist = seed.artists.find(a => a.id)
+  if (artist?.id) return (await getArtistTracks(artist.id, 0, count)).items
+  const name = seed.artists[0]?.name.trim() || seed.artist.trim()
+  if (!name) return []
+  const norm = (value: string) => value.trim().toLowerCase()
+  return (await searchTracks(name, 0, count)).items.filter(t =>
+    norm(t.artist) === norm(name) || t.artists.some(a => norm(a.name) === norm(name)))
+}
+
 export async function getStreamMix(count = 20): Promise<Track[]> {
   const r = await call<RawAudio[]>('audio.getStreamMixAudios', { mix_id: 'common', count })
   const now = Date.now()

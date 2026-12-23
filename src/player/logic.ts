@@ -51,9 +51,18 @@ export function remainingSeconds(q: QueueState<Track> | null, position: number):
 }
 
 /** Seconds really heard between two time updates: ordinary playback steps only, never a seek. */
-export function heardBetween(prev: number, now: number): number {
+export function heardBetween(prev: number, now: number, rate = 1): number {
   const d = now - prev
-  return d > 0 && d < 2 ? d : 0
+  const speed = Number.isFinite(rate) && rate > 0 ? rate : 1
+  const limit = 2 * Math.max(1, speed)
+  return d > 0 && d < limit ? d : 0
+}
+
+/** Real wall-clock seconds spent listening for a track-time delta at `rate`. */
+export function realListeningSeconds(trackElapsed: number, rate = 1): number {
+  if (!Number.isFinite(trackElapsed) || trackElapsed <= 0) return 0
+  const speed = Number.isFinite(rate) && rate > 0 ? rate : 1
+  return trackElapsed / speed
 }
 
 /** Share of a track that must be heard before it goes into «Недавние». */

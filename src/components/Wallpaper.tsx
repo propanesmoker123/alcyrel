@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { useService } from '../app/service'
 import { useUi } from '../app/ui'
 import { artworkPalette, paletteFromSeed, parseCssRgb, toCss, type MeshPalette } from '../lib/color'
+import { ServiceImage } from './Artwork'
 import { useSettings, type WallpaperConfig, type WallpaperPreset } from '../lib/settings'
 import { wallpaperUrl } from '../lib/wallpaper'
 import { useWindowVisibility } from '../lib/windowVisibility'
@@ -165,7 +166,7 @@ function MeshStage({
           </div>
           {coverSrc && (
             <div className={s.coverWash} data-muted={coverMuted || undefined}>
-              <img key={`w-${coverSrc}`} src={coverSrc} alt="" referrerPolicy="no-referrer" />
+              <ServiceImage key={`w-${coverSrc}`} src={coverSrc} alt="" referrerPolicy="no-referrer" />
             </div>
           )}
           <div className={s.kickBloom} />

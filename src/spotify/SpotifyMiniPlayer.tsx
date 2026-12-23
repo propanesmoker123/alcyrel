@@ -139,7 +139,7 @@ export function SpotifyMiniPlayer() {
             <Artwork crossfade src={track.cover} size={52} radius={8} seed={`spotify:${track.title}`} />
           </button>
           <div className={s.titles} key={trackKey}>
-            <div className={s.title}><button type="button" className={`${s.copyTitle} truncate`} title={track.title} onClick={open}>{track.title}</button></div>
+            <div className={s.title}><button type="button" className={`${s.copyTitle} truncate`} data-tip={track.title} onClick={open}>{track.title}</button></div>
             <div className={`${s.artist} truncate`}><button type="button" onClick={open}>{track.artist}</button></div>
             <div className={`${s.remote} truncate`}>Spotify</div>
           </div>

@@ -252,7 +252,12 @@ export async function neteaseLyrics(
         if (yrcRaw) {
           const yrcLines = parseNeteaseYrc(yrcRaw)
           if (yrcLines.length) {
-            return { synced: true, source: 'netease', lines: yrcLines, credits: 'Текст: NetEase' }
+            const candidate: Lyrics = { synced: true, source: 'netease', lines: yrcLines, credits: 'Текст: NetEase' }
+            const verified = checkedLyrics(candidate, track.duration)
+            if (verified?.synced && verified.lines.length) {
+              return verified
+            }
+            if (verified && !fallback) fallback = verified
           }
         }
 

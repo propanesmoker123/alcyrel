@@ -184,7 +184,7 @@ async fn authenticated(
     url: Url,
     token: &str,
 ) -> Result<reqwest::Response, ScError> {
-    http.client
+    http.client_for_url(&url)
         .request(method, url)
         .timeout(oauth::HTTP_LIMIT)
         .header(header::ACCEPT, "application/json")
@@ -210,8 +210,11 @@ pub(super) async fn send(
             status: status.as_u16(),
         });
     }
-    let bytes = reply.bytes().await.map_err(|_| ScError::Network {
-        message: super::api::UNREACHABLE.into(),
+    let bytes = super::api::read_bounded_bytes(reply).await.map_err(|err| match err {
+        ScError::Network { .. } => ScError::Network {
+            message: super::api::UNREACHABLE.into(),
+        },
+        other => other,
     })?;
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(Value::Null);
@@ -297,7 +300,7 @@ pub(super) async fn stream(
     let token = oauth::access(app, generation, None).await?;
     let http = app.state::<Http>();
     let mut last = invalid("no stream");
-    for key in ["hls_aac_160_url", "hls_mp3_128_url"] {
+    for key in ["hls_aac_160_url", "hls_mp3_128_url", "http_mp3_128_url", "hls_opus_64_url"] {
         if let Some(value) = streams.get(key).and_then(Value::as_str) {
             match stream_location(&http, value, track_id, &token).await {
                 Ok(url) if app.state::<ScState>().session_generation() == generation => {

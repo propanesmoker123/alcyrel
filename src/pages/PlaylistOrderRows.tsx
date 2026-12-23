@@ -89,7 +89,7 @@ export function PlaylistOrderRows({ draft, relocate }: { draft: PlaylistDraft; r
               } else if (navigate(event.key, index, event.altKey)) event.preventDefault()
             }}>
             <button type="button" className={s.grip} tabIndex={tab} disabled={length < 2}
-              aria-label={'Переместить трек №' + number + ' на позицию'} title="Перетащите или укажите позицию"
+              aria-label={'Переместить трек №' + number + ' на позицию'} data-tip="Перетащите или укажите позицию"
               onPointerDown={event => begin(event, index)} onPointerMove={drag} onPointerUp={drop}
               onPointerCancel={cancel} onLostPointerCapture={cancel} onClick={event => {
                 if (!suppressClick.current || !event.detail) relocate(index)
@@ -98,7 +98,7 @@ export function PlaylistOrderRows({ draft, relocate }: { draft: PlaylistDraft; r
               <GripVertical size={17} aria-hidden />
             </button>
             <button type="button" data-song-at={index} className={s.song} tabIndex={tab}
-              aria-label={number + '. ' + label} title={label + (length > 1 ? ' · Указать позицию' : '')}
+              aria-label={number + '. ' + label} data-tip={label + (length > 1 ? ' · Указать позицию' : '')}
               aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown Alt+Home Alt+End Delete"
               onClick={() => { if (length > 1) relocate(index) }}>
               <span className={s.number}>{number}</span>
@@ -110,11 +110,11 @@ export function PlaylistOrderRows({ draft, relocate }: { draft: PlaylistDraft; r
               </span>
             </button>
             <button type="button" tabIndex={tab} disabled={!index} aria-label={'Сдвинуть трек №' + number + ' выше'}
-              title="Выше · Alt + ↑" onClick={() => move(index, index - 1)}><ChevronUp size={17} aria-hidden /></button>
+              data-tip="Выше · Alt + ↑" onClick={() => move(index, index - 1)}><ChevronUp size={17} aria-hidden /></button>
             <button type="button" tabIndex={tab} disabled={number === length} aria-label={'Сдвинуть трек №' + number + ' ниже'}
-              title="Ниже · Alt + ↓" onClick={() => move(index, index + 1)}><ChevronDown size={17} aria-hidden /></button>
+              data-tip="Ниже · Alt + ↓" onClick={() => move(index, index + 1)}><ChevronDown size={17} aria-hidden /></button>
             <button type="button" className={s.remove} tabIndex={tab} disabled={length < 2}
-              aria-label={'Убрать трек №' + number + ' из плейлиста'} title="Убрать из плейлиста · Delete"
+              aria-label={'Убрать трек №' + number + ' из плейлиста'} data-tip="Убрать из плейлиста · Delete"
               onClick={() => apply({ type: 'remove', from: index })}><Minus size={16} aria-hidden /></button>
           </div>
         )

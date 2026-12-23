@@ -283,8 +283,11 @@ pub fn parse_lockup_video(lockup: &Value) -> Option<YtVideoItem> {
                         let parsed = parse_duration_text(t);
                         if parsed > 0 {
                             duration_sec = parsed;
-                        } else if t.contains("ЭФИР") || t.eq_ignore_ascii_case("LIVE") {
-                            is_live = true;
+                        } else {
+                            let lower = t.to_lowercase();
+                            if lower.contains("эфир") || lower.trim() == "live" {
+                                is_live = true;
+                            }
                         }
                     }
                 }
@@ -614,7 +617,7 @@ pub fn parse_channel_renderer(node: &Value) -> Option<YtChannelItem> {
     let subscribers_text = text_of(&cr["videoCountText"]).or_else(|| text_of(&cr["subscriberCountText"]));
     let handle = cr["navigationEndpoint"]["browseEndpoint"]["canonicalBaseUrl"]
         .as_str()
-        .map(str::trim)
+        .map(|s| s.trim().trim_start_matches('/'))
         .filter(|s| s.starts_with('@'))
         .map(str::to_owned);
     let avatar = {
@@ -885,6 +888,7 @@ pub fn extract_continuation_token(root: &Value) -> Option<String> {
                             | "microformat"
                             | "showEngagementPanelEndpoint"
                             | "engagementPanel"
+                            | "engagementPanels"
                             | "feedFilterChipBarRenderer"
                             | "chipCloudChipRenderer"
                             | "chipBarViewModel"
@@ -1492,8 +1496,9 @@ pub fn parse_json3_captions(raw: &str) -> Vec<YtCaptionLine> {
         let dur_ms = ev["dDurationMs"].as_u64().unwrap_or(2500);
         let end_ms = start_ms.saturating_add(dur_ms.max(400));
 
-        let mut words = Vec::new();
+        let mut raw_words: Vec<(Option<u64>, String)> = Vec::new();
         let mut full = String::new();
+        let mut has_explicit_offsets = false;
         for (idx, seg) in segs.iter().enumerate() {
             let Some(utf8) = seg["utf8"].as_str() else {
                 continue;
@@ -1503,34 +1508,55 @@ pub fn parse_json3_captions(raw: &str) -> Vec<YtCaptionLine> {
             if cleaned.is_empty() {
                 continue;
             }
-            let offset = seg["tOffsetMs"].as_u64().unwrap_or(0);
-            let w_start = start_ms.saturating_add(offset);
-            let next_offset = segs
-                .get(idx + 1)
-                .and_then(|n| n["tOffsetMs"].as_u64())
-                .unwrap_or(dur_ms);
-            let w_end = start_ms
-                .saturating_add(next_offset.max(offset + 120))
-                .min(end_ms);
-            words.push(YtCaptionWord {
-                start_ms: w_start,
-                end_ms: w_end,
-                text: cleaned,
-            });
+            let offset_opt = seg["tOffsetMs"].as_u64();
+            if idx > 0 && offset_opt.is_some() {
+                has_explicit_offsets = true;
+            }
+            raw_words.push((offset_opt, cleaned));
+        }
+        let mut words = Vec::new();
+        if has_explicit_offsets && raw_words.len() > 1 {
+            let mut last_offset = 0u64;
+            for (idx, (offset_opt, text)) in raw_words.iter().enumerate() {
+                let offset = offset_opt.unwrap_or(last_offset).max(last_offset);
+                last_offset = offset;
+                let w_start = start_ms.saturating_add(offset);
+                let next_offset = raw_words
+                    .get(idx + 1)
+                    .and_then(|(n_off, _)| *n_off)
+                    .unwrap_or(dur_ms);
+                let w_end = start_ms
+                    .saturating_add(next_offset.max(offset + 120))
+                    .min(end_ms);
+                words.push(YtCaptionWord {
+                    start_ms: w_start,
+                    end_ms: w_end,
+                    text: text.clone(),
+                });
+            }
         }
         let clean_line = full
             .replace('\n', " ")
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
-        if clean_line.is_empty() || clean_line == "[музыка]" || clean_line == "[Music]" {
+        let lower_line = clean_line.to_lowercase();
+        let music_only = clean_line.is_empty()
+            || matches!(
+                lower_line.as_str(),
+                "[музыка]" | "[music]" | "(музыка)" | "(music)" | "[аплодисменты]" | "[applause]"
+            )
+            || clean_line
+                .chars()
+                .all(|c| c.is_whitespace() || matches!(c, '♪' | '♫' | '♬' | '♩'));
+        if music_only {
             continue;
         }
         lines.push(YtCaptionLine {
             start_ms,
             end_ms,
             text: clean_line,
-            words: if words.len() > 1 { words } else { Vec::new() },
+            words,
         });
     }
     lines
@@ -2262,5 +2288,87 @@ mod tests {
         assert_eq!(vids[0].id, "dQw4w9WgXcQ");
         assert_eq!(vids[1].id, "JkuUuym-2AQ");
         assert_eq!(cont, None);
+    }
+
+    #[test]
+    fn parser_fixes_live_case_channel_handle_engagement_panels_and_captions() {
+        // 1. Russian case-insensitive LIVE badge ("В эфире")
+        let lockup = json!({
+            "lockupViewModel": {
+                "contentId": "dQw4w9WgXcQ",
+                "contentType": "LOCKUP_CONTENT_TYPE_VIDEO",
+                "metadata": {
+                    "lockupMetadataViewModel": {
+                        "title": { "content": "Live Stream" }
+                    }
+                },
+                "contentImage": {
+                    "thumbnailViewModel": {
+                        "overlays": [{
+                            "thumbnailBottomOverlayViewModel": {
+                                "badges": [{
+                                    "thumbnailBadgeViewModel": {
+                                        "text": "В эфире"
+                                    }
+                                }]
+                            }
+                        }]
+                    }
+                }
+            }
+        });
+        let parsed_vid = parse_any_video(&lockup).expect("live video parsed");
+        assert!(parsed_vid.is_live);
+
+        // 2. Channel renderer handle with leading slash "/@handle"
+        let ch_node = json!({
+            "channelRenderer": {
+                "channelId": "UC1234567890abcdef",
+                "title": { "simpleText": "Test Channel" },
+                "navigationEndpoint": {
+                    "browseEndpoint": { "canonicalBaseUrl": "/@testchannel" }
+                }
+            }
+        });
+        let ch = parse_channel_renderer(&ch_node).expect("channel parsed");
+        assert_eq!(ch.handle.as_deref(), Some("@testchannel"));
+
+        // 3. extract_continuation_token skips plural "engagementPanels"
+        let feed = json!({
+            "contents": {
+                "engagementPanels": [{
+                    "continuationItemRenderer": {
+                        "continuationEndpoint": {
+                            "continuationCommand": { "token": "WRONG_PANEL_TOKEN" }
+                        }
+                    }
+                }],
+                "primary": {
+                    "continuationItemRenderer": {
+                        "continuationEndpoint": {
+                            "continuationCommand": { "token": "RIGHT_FEED_TOKEN" }
+                        }
+                    }
+                }
+            }
+        });
+        assert_eq!(extract_continuation_token(&feed).as_deref(), Some("RIGHT_FEED_TOKEN"));
+
+        // 4. parse_json3_captions filters music markers and leaves words empty when tOffsetMs absent
+        let cap = json!({
+            "events": [
+                { "tStartMs": 1000, "dDurationMs": 1500, "segs": [{ "utf8": "[Музыка]" }] },
+                { "tStartMs": 2000, "dDurationMs": 1500, "segs": [{ "utf8": "♪ ♫" }] },
+                { "tStartMs": 3000, "dDurationMs": 2000, "segs": [{ "utf8": "Hello " }, { "utf8": "world" }] },
+                { "tStartMs": 6000, "dDurationMs": 2000, "segs": [{ "utf8": "One " }, { "utf8": "two", "tOffsetMs": 800 }] }
+            ]
+        });
+        let lines = parse_json3_captions(&cap.to_string());
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].text, "Hello world");
+        assert!(lines[0].words.is_empty(), "manual captions without tOffsetMs should not fabricate stacked words");
+        assert_eq!(lines[1].text, "One two");
+        assert_eq!(lines[1].words.len(), 2);
+        assert_eq!(lines[1].words[1].start_ms, 6800);
     }
 }

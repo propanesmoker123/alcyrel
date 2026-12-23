@@ -12,10 +12,10 @@ import { onlineDevices } from './logic'
 import { playHere, playOn } from './runtime'
 
 /** The code (made on first need) with its QR, and a field for a code from another device. */
-export function LinkDevice({ onLinked }: { onLinked?: () => void }) {
+export function LinkDevice({ onLinked, initialCode }: { onLinked?: () => void; initialCode?: string }) {
   const code = useDevices((d) => d.code)
   const qr = useMemo(() => (code ? renderSVG(linkFor(code), { border: 1, whiteColor: '#ffffff', blackColor: '#000000' }) : ''), [code])
-  const [typed, setTyped] = useState('')
+  const [typed, setTyped] = useState(initialCode ?? '')
   const [error, setError] = useState('')
   // the code is made the first time this device offers to link another (not while rendering)
   useEffect(() => {
@@ -80,13 +80,14 @@ export function DevicesList() {
   )
 }
 
-/** The player button and its compact menu entry share the same preview. */
+/** Opens the live devices list once pairing is configured, or the preview/pairing sheet before then. */
 export function openDevicesPanel(): void {
-  useSheet.getState().open({ kind: 'devices-preview' })
+  const { code, paired } = useDevices.getState()
+  useSheet.getState().open({ kind: code && paired ? 'devices' : 'devices-preview' })
 }
 
 export function DevicesButton({ buttonClassName }: { buttonClassName?: string } = {}) {
-  const open = useSheet((x) => x.sheet?.kind === 'devices-preview')
+  const open = useSheet((x) => x.sheet?.kind === 'devices-preview' || x.sheet?.kind === 'devices')
   const remoteName = usePlayer((p) => p.remoteName)
   return (
     <IconButton

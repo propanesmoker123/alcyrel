@@ -299,23 +299,50 @@
   font: var(--t-footnote);
   color: var(--label-3);
 }
+.hintRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  font: var(--t-footnote);
+  color: var(--label-3);
+}
+.retryInline {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--fill-4);
+  color: var(--accent-text);
+  font: 520 11.5px/14px var(--font);
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+.retryInline:hover {
+  background: var(--fill-3);
+}
 
 .footer {
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 13px 7px 13px 8px;
+  gap: 6px;
+  padding: 11px 8px 11px 10px;
   box-shadow: 0 -0.5px 0 var(--separator-soft);
 }
-.footerActions { display: flex; gap: 4px; }
+.footerActions { display: flex; gap: 4px; flex: none; }
 .footerActions > button {
   border-radius: 10px;
   color: #dcdde8;
+  transition: background-color var(--dur-1) var(--ease-out), color var(--dur-1) var(--ease-out), box-shadow var(--dur-1) var(--ease-out);
 }
-.footerActions > button:is(:hover, [data-active]) {
+.footerActions > button:hover {
   color: var(--label);
-  background: color-mix(in oklab, var(--nav-accent) 17%, #ffffff0c);
+  background: var(--fill-4);
+}
+.footerActions > button[data-active] {
+  color: var(--accent-text);
+  background: color-mix(in srgb, var(--nav-accent) 16%, rgba(255, 255, 255, 0.05));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nav-accent) 24%, transparent);
 }
 .footer button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
 .bellBtn { position: relative; }
@@ -329,6 +356,15 @@
   :global(html:not([data-low-power])) .bellWrap > svg { transition: transform .19s var(--ease-out); }
   :global(html:not([data-low-power])) .bellBtn:is(:hover, :focus-visible) .bellWrap > svg {
     transform: translateY(-1px) rotate(-7deg);
+  }
+  :global(html:not([data-low-power])) .settingsBtn svg {
+    transition: transform .32s var(--ease-out);
+  }
+  :global(html:not([data-low-power])) .settingsBtn:is(:hover, :focus-visible) svg {
+    transform: rotate(45deg);
+  }
+  :global(html:not([data-low-power])) .settingsBtn:active svg {
+    transform: rotate(75deg) scale(.94);
   }
 }
 @keyframes chime {
@@ -361,11 +397,11 @@
 .user {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 7px;
   flex: 1;
   min-width: 0;
-  padding: 5px 0 5px 6px;
-  margin: -5px -3px -5px -6px;
+  padding: 5px 6px;
+  margin: -3px 0 -3px -4px;
   border-radius: 10px;
   text-align: left;
   cursor: pointer;
@@ -373,9 +409,6 @@
 }
 .user:hover {
   background: var(--fill-4);
-}
-.user[data-active] {
-  background: var(--fill-3);
 }
 .user > :first-child { width: 27px; height: 27px; }
 .userMeta {

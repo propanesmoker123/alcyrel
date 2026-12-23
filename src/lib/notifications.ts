@@ -128,8 +128,12 @@ export function buildFeedItems(
     })
   }
 
-  const candidate = updateState?.phase === 'available' || updateState?.phase === 'downloading'
-    ? releaseVersion(updateState.version) : null
+  const candidate =
+    updateState?.phase === 'available' ||
+    updateState?.phase === 'downloading' ||
+    (updateState?.phase === 'error' && Boolean(updateState.version))
+      ? releaseVersion(updateState.version)
+      : null
   const availVer = candidate && compareSemver(candidate, payload.currentVersion) > 0 ? candidate : null
   // GitHub history may contain old product names and multiple tags for a single release.
   // Only the native updater decides whether an item can actually be installed.

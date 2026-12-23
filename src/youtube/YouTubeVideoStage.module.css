@@ -14,8 +14,10 @@
   isolation: isolate;
 }
 
-.videoStage[data-menu-open] {
-  z-index: 3;
+.videoStage[data-menu-open],
+.videoStage:has(.fallbackBadgeWrap:is(:hover, :focus-within)),
+.videoStage:has(.modeIconBtn:is(:hover, :focus-visible)) {
+  z-index: 30;
 }
 
 .videoStage:not([data-fullscreen]) {
@@ -36,6 +38,11 @@
   width: 100vw;
   height: 100vh;
   background: #000;
+}
+
+.videoStage[data-fullscreen][data-yt-eq-dock] {
+  right: var(--yt-eq-reserve, 560px);
+  width: auto;
 }
 
 .ambilight {
@@ -375,19 +382,19 @@
   position: absolute;
   right: 0;
   bottom: calc(100% + 10px);
-  width: 308px;
+  width: min(308px, calc(100vw - 32px));
   max-height: min(320px, 62vh);
   overflow-y: auto;
   padding: 6px;
   border-radius: 14px;
-  background: rgba(15, 15, 19, 0.94);
+  background: rgba(14, 14, 19, 0.98);
   backdrop-filter: blur(24px) saturate(1.35);
   -webkit-backdrop-filter: blur(24px) saturate(1.35);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
   box-shadow:
-    0 22px 48px -10px rgba(0, 0, 0, 0.78),
-    0 6px 18px rgba(0, 0, 0, 0.45);
-  z-index: 20;
+    0 24px 54px -10px rgba(0, 0, 0, 0.86),
+    0 8px 22px rgba(0, 0, 0, 0.56);
+  z-index: 40;
   color: #f5f5f7;
 }
 
@@ -614,6 +621,33 @@
   font: 600 12.5px/16px var(--font);
   color: rgba(235, 235, 245, 0.76);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 42vw;
+}
+.cinemaChapterLabel {
+  color: rgba(235, 235, 245, 0.56);
+  font-weight: 500;
+}
+.cinemaSliderWrap {
+  position: relative;
+  width: 100%;
+}
+.cinemaChapters {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.cinemaChapterTick {
+  position: absolute;
+  top: 50%;
+  width: 2px;
+  height: 8px;
+  border-radius: 1px;
+  transform: translate(-50%, -50%);
+  background: rgba(8, 8, 12, 0.82);
+  box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.28);
 }
 
 /* Native child WebView2 fallback mode: dock HTML HUD cleanly below the video HWND with exact uncropped framing */
@@ -664,7 +698,7 @@
 .screen[data-webview-fallback]:not([data-fullscreen]) .settingsPopover {
   top: calc(100% + 8px);
   bottom: auto;
-  max-height: min(260px, 42vh);
+  max-height: min(268px, 38vh);
 }
 
 .screen[data-webview-fallback]:not([data-fullscreen]) .modeTip {

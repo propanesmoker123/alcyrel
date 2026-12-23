@@ -6,6 +6,7 @@ import { useSheet } from './sheetStore'
 import { useUi } from './ui'
 import { runCommand } from '../player/commands'
 import type { PlayerCommand } from '../lib/events'
+import { isFindKey } from '../lib/panelFind'
 
 const command = (cmd: PlayerCommand) => runCommand(cmd, { toggleLike: () => { void toggleLibrary(usePlayer.getState().current) }, showWindow() {} })
 
@@ -57,10 +58,11 @@ export function handleShortcutKeydown(e: KeyboardEvent): void {
   }
   const ctrl = e.ctrlKey || e.metaKey
   const hasOpenModal = hasObstructingModal()
-  if (ctrl && !e.altKey && e.code === 'KeyF') {
-    if (useSheet.getState().sheet || hasOpenModal) return
+  if (ctrl && !e.altKey && isFindKey(e)) {
     e.preventDefault()
-    if (useUi.getState().nowPlaying) useUi.getState().closeNowPlaying?.()
+    if (e.shiftKey) return
+    if (useSheet.getState().sheet || hasOpenModal) return
+    if (useUi.getState().nowPlaying) return
     document.getElementById('global-search')?.focus()
     return
   }
@@ -75,8 +77,14 @@ export function handleShortcutKeydown(e: KeyboardEvent): void {
   const targetEl = e.target instanceof Element ? e.target : null
   const inModal = hasOpenModal || insideObstructingDialog(targetEl)
   if (inModal) return
-  if (e.altKey && e.key === 'ArrowLeft') return useRouter.getState().back()
-  if (e.altKey && e.key === 'ArrowRight') return useRouter.getState().forward()
+  if (e.altKey && e.key === 'ArrowLeft') {
+    e.preventDefault()
+    return useRouter.getState().back()
+  }
+  if (e.altKey && e.key === 'ArrowRight') {
+    e.preventDefault()
+    return useRouter.getState().forward()
+  }
   const ignoreInteractive = shouldIgnorePlaybackShortcut(e.target)
   if (e.code === 'Space' && !ctrl && !e.altKey) {
     if (ignoreInteractive) return
@@ -84,11 +92,43 @@ export function handleShortcutKeydown(e: KeyboardEvent): void {
     command({ type: 'toggle' })
     return
   }
-  if (e.code === 'KeyE' && !ctrl && !e.altKey && !e.shiftKey) {
-    if (ignoreInteractive) return
-    e.preventDefault()
-    useEqualizer.getState().togglePopover(null)
-    return
+  if (!ctrl && !e.altKey && !e.shiftKey) {
+    if (e.code === 'KeyE') {
+      if (ignoreInteractive) return
+      e.preventDefault()
+      useEqualizer.getState().togglePopover(null)
+      return
+    }
+    if (e.code === 'KeyM') {
+      if (ignoreInteractive) return
+      e.preventDefault()
+      command({ type: 'toggleMute' })
+      return
+    }
+    if (e.code === 'KeyS') {
+      if (ignoreInteractive) return
+      e.preventDefault()
+      command({ type: 'toggleShuffle' })
+      return
+    }
+    if (e.code === 'KeyR') {
+      if (ignoreInteractive) return
+      e.preventDefault()
+      command({ type: 'cycleRepeat' })
+      return
+    }
+    if (e.code === 'KeyL') {
+      if (ignoreInteractive || !usePlayer.getState().current) return
+      e.preventDefault()
+      useUi.getState().toggleNowPlaying?.('lyrics')
+      return
+    }
+    if (e.code === 'KeyQ') {
+      if (ignoreInteractive || !usePlayer.getState().current) return
+      e.preventDefault()
+      useUi.getState().toggleNowPlaying?.('queue')
+      return
+    }
   }
   if (ctrl && e.code === 'KeyL') {
     e.preventDefault()

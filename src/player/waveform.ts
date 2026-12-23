@@ -1,4 +1,5 @@
-import Hls, { type BufferAppendingData } from 'hls.js'
+import type Hls from 'hls.js'
+import type { BufferAppendingData } from 'hls.js'
 import { journal } from '../lib/journal'
 import { useSettings } from '../lib/settings'
 import { invoke, isTauri } from '../lib/tauri'
@@ -465,9 +466,12 @@ export function captureSource(src: EngineSource) {
     drm: Boolean(src.drm),
   }
   if (useSettings.getState().lowPower) {
-    const peaks = cache.get(cap.key)?.peaks ?? structuralPeaks(cap.key)
-    useWaveform.setState({ key: cap.key, peaks, beats: null, vocal: null })
-    remember(cap.key, peaks, null, null)
+    const cached = cache.get(cap.key)
+    if (cached) {
+      useWaveform.setState({ key: cap.key, peaks: cached.peaks, beats: cached.beats, vocal: cached.vocal })
+    } else {
+      useWaveform.setState({ key: cap.key, peaks: structuralPeaks(cap.key), beats: null, vocal: null })
+    }
     return
   }
   if (src.url.startsWith('spotify:track:')) {
@@ -498,6 +502,6 @@ export function captureSource(src: EngineSource) {
     cap.fromFile(src.url, src.rawUrl)
     return
   }
-  src.hls.on(Hls.Events.FRAG_PARSING_INIT_SEGMENT, (_e, data) => cap.alive && cap.onInit((data as unknown as { tracks: Record<string, InitTrack> }).tracks))
-  src.hls.on(Hls.Events.BUFFER_APPENDING, (_e, data) => cap.alive && cap.onAppend(data))
+  src.hls.on('hlsFragParsingInitSegment' as unknown as typeof Hls.Events.FRAG_PARSING_INIT_SEGMENT, (_e, data) => cap.alive && cap.onInit((data as unknown as { tracks: Record<string, InitTrack> }).tracks))
+  src.hls.on('hlsBufferAppending' as unknown as typeof Hls.Events.BUFFER_APPENDING, (_e, data) => cap.alive && cap.onAppend(data))
 }

@@ -1,19 +1,25 @@
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { Bell, Check, ChevronLeft, ChevronRight, CircleAlert, Film, Puzzle, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react'
+import { Bell, Check, ChevronLeft, ChevronRight, CircleAlert, Film, Puzzle, RefreshCw, Search, Shuffle, SlidersHorizontal, X } from 'lucide-react'
 import { Children, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useChrome } from '../../app/chrome'
 import { useRouter } from '../../app/router'
 import { ScrollerContext } from '../../app/scroller'
 import { toast } from '../../app/toast'
 import { Carousel, EmptyState, Section } from '../../components/cards'
-import { Button, Spinner } from '../../components/controls'
+import { ActionButton, Button, Spinner } from '../../components/controls'
+import { ServiceImage } from '../../components/Artwork'
+import { ExpandableSearch } from '../../components/ExpandableSearch'
+import { IconPlay } from '../../components/Icons'
 import { PageHeader } from '../../components/PageHeader'
 import { SearchHeader, SearchPrompt } from '../../components/SearchResults'
 import { useHorizontalScroll } from '../../components/HScroll'
 import { ServiceLogo } from '../../components/ServiceLogo'
 import { ServiceSignIn } from '../../components/ServiceSignIn'
 import signInCss from '../../components/ServiceSignIn.module.css'
+import { filterTracks } from '../../lib/format'
 import { bridgeWaitingText, useExtensionBridge } from '../../onboarding/store'
+import { usePlayer } from '../../player/store'
+import { useUi } from '../../app/ui'
 import type { Playlist, Track } from '../../vk/models'
 import {
   DEFAULT_YT_SEARCH_FILTERS,
@@ -347,7 +353,7 @@ function YtHomeBody() {
   const ytUser = useYtSession((x) => x.user)
 
   const q = useInfiniteQuery({
-    queryKey: ['yt-home', ytUser?.channelId ?? 'signed-in', selectedChip.id, selectedChip.continuation ?? ''],
+    queryKey: ['yt-home', ytUser?.channelId ?? 'guest', selectedChip.id, selectedChip.continuation ?? ''],
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam }) =>
       getHomeFeed({
@@ -377,17 +383,40 @@ function YtHomeBody() {
   const chips = offered.some(chip => chip.id === selectedChip.id)
     ? offered : [{ ...selectedChip, selected: true }, ...offered]
 
-  const allVideos = useMemo(() => {
-    if (!q.data?.pages.length) return []
-    const batches: Track[][] = []
-    for (const page of q.data.pages) {
-      if (page.items.length) batches.push(page.items)
-      for (const sh of page.shelves) {
-        if (sh.items.length) batches.push(sh.items)
+  const { mainVideos, namedShelves } = useMemo(() => {
+    if (!q.data?.pages.length) return { mainVideos: [] as Track[], namedShelves: [] as { title: string; items: Track[] }[] }
+    const seen = new Set<string>()
+    const main: Track[] = []
+    const shelfMap = new Map<string, Track[]>()
+    const addUnique = (arr: Track[], target: Track[]) => {
+      for (const t of arr) {
+        if (seen.has(t.key)) continue
+        seen.add(t.key)
+        target.push(t)
       }
     }
-    return dedupeTracks(batches)
+    for (const page of q.data.pages) {
+      if (page.items.length) addUnique(page.items, main)
+      for (const sh of page.shelves) {
+        const title = sh.title?.trim()
+        if (!title) {
+          addUnique(sh.items, main)
+        } else {
+          let bucket = shelfMap.get(title)
+          if (!bucket) {
+            bucket = []
+            shelfMap.set(title, bucket)
+          }
+          addUnique(sh.items, bucket)
+        }
+      }
+    }
+    const shelves = Array.from(shelfMap.entries())
+      .filter(([, items]) => items.length > 0)
+      .map(([title, items]) => ({ title, items }))
+    return { mainVideos: main, namedShelves: shelves }
   }, [q.data?.pages])
+  const totalHomeVideos = mainVideos.length + namedShelves.reduce((n, sh) => n + sh.items.length, 0)
 
   const pickChip = (chip: YtChip) => {
     setSelectedChip({
@@ -426,17 +455,27 @@ function YtHomeBody() {
 
       {!q.isLoading && !q.isError && (
         <>
-          {allVideos.length > 0 ? (
+          {totalHomeVideos > 0 ? (
             <>
-              <YtVideoGrid
-                items={allVideos}
-                sourceLabel={`YouTube · ${selectedChip.label}`}
-                trimOrphans={Boolean(q.hasNextPage)}
-              />
+              {mainVideos.length > 0 && (
+                <YtVideoGrid
+                  items={mainVideos}
+                  sourceLabel={`YouTube · ${selectedChip.label}`}
+                  trimOrphans={Boolean(q.hasNextPage) && namedShelves.length === 0}
+                />
+              )}
+              {namedShelves.map((shelf) => (
+                <Section key={shelf.title} title={shelf.title}>
+                  <YtVideoGrid
+                    items={shelf.items}
+                    sourceLabel={`YouTube · ${shelf.title}`}
+                  />
+                </Section>
+              ))}
               <InfiniteLoadFooter
                 hasNextPage={Boolean(q.hasNextPage)}
                 isFetchingNextPage={q.isFetchingNextPage}
-                itemCount={allVideos.length}
+                itemCount={totalHomeVideos}
                 onLoadMore={() => void q.fetchNextPage()}
               />
             </>
@@ -450,11 +489,7 @@ function YtHomeBody() {
 }
 
 export function YtHome() {
-  return (
-    <YtGate>
-      <YtHomeBody />
-    </YtGate>
-  )
+  return <YtHomeBody />
 }
 
 const SEARCH_FILTER_GROUPS: {
@@ -705,11 +740,7 @@ function YtSearchPageBody({ q: query }: { q: string }) {
 }
 
 export function YtSearchPage(props: { q: string }) {
-  return (
-    <YtGate>
-      <YtSearchPageBody {...props} />
-    </YtGate>
-  )
+  return <YtSearchPageBody {...props} />
 }
 
 function YtYouPageBody({ tab }: { tab: YtYouTab }) {
@@ -781,14 +812,14 @@ function YtYouPageBody({ tab }: { tab: YtYouTab }) {
     <div className={s.page}>
       {heroBanner && (
         <div className={s.channelBannerWrap}>
-          <img className={s.channelBannerImg} src={heroBanner} alt="" referrerPolicy="no-referrer" />
+          <ServiceImage className={s.channelBannerImg} src={heroBanner} alt="" referrerPolicy="no-referrer" />
         </div>
       )}
       {tab === 'channel' ? (
         <div className={s.heroHeader}>
           <div className={s.heroLeft}>
             {heroAvatar ? (
-              <img className={s.heroAvatar} src={heroAvatar} alt="" referrerPolicy="no-referrer" />
+              <ServiceImage className={s.heroAvatar} src={heroAvatar} alt="" referrerPolicy="no-referrer" />
             ) : (
               <ServiceLogo id="youtube" size={40} tone="dark" shape="circle" />
             )}
@@ -967,13 +998,23 @@ function YtEntityPageBody({
   const activeSort = sortIndex(chips, sortChip.id)
 
   const ytUser = useYtSession((x) => x.user)
+  const ytSignedIn = useYtSession((x) => x.phase === 'signed-in')
   const localSubscribed = useYtLocal((x) => x.subscribedChannels[id])
   const isSubscribed = localSubscribed ?? serverSubscribed ?? false
   const isOwnChannel = Boolean(ytUser?.channelId && ytUser.channelId === id)
   const [subBusy, setSubBusy] = useState(false)
+  const [filter, setFilter] = useState('')
+
+  useEffect(() => {
+    setFilter('')
+  }, [kind, id])
 
   const toggleSubscribe = async () => {
     if (subBusy || kind !== 'channel-detail') return
+    if (!ytSignedIn) {
+      toast('Войдите в YouTube, чтобы подписываться на каналы', 'info')
+      return
+    }
     const next = !isSubscribed
     setSubBusy(true)
     try {
@@ -997,6 +1038,23 @@ function YtEntityPageBody({
     return merged
   }, [headQuery.data?.pages, kind, title])
 
+  const shownVideos = useMemo(
+    () => (kind === 'playlist-detail' && filter.trim() ? filterTracks(videos, filter) : videos),
+    [kind, videos, filter],
+  )
+
+  const playPlaylist = (shuffle: boolean) => {
+    const playable = shownVideos.filter((v) => v.playable)
+    if (!playable.length) return
+    usePlayer.getState().playList(playable, 0, {
+      shuffle,
+      source: { kind: 'list', service: 'youtube', label: title },
+    })
+    const ui = useUi.getState()
+    ui.setTab('queue')
+    ui.openNowPlaying()
+  }
+
   const playlists = useMemo(
     () => (headQuery.data?.pages ? dedupePlaylists(headQuery.data.pages.map((p) => p.playlists)) : []),
     [headQuery.data?.pages],
@@ -1008,13 +1066,13 @@ function YtEntityPageBody({
         <div className={s.channelHero}>
           {banner && (
             <div className={s.channelBannerWrap}>
-              <img className={s.channelBannerImg} src={banner} alt="" referrerPolicy="no-referrer" />
+              <ServiceImage className={s.channelBannerImg} src={banner} alt="" referrerPolicy="no-referrer" />
             </div>
           )}
           <div className={s.channelHeroRow}>
             <div className={s.channelHeroIdentity}>
               {avatar ? (
-                <img className={s.channelHeroAvatar} src={avatar} alt="" referrerPolicy="no-referrer" />
+                <ServiceImage className={s.channelHeroAvatar} src={avatar} alt="" referrerPolicy="no-referrer" />
               ) : (
                 <ServiceLogo id="youtube" size={68} tone="dark" shape="circle" />
               )}
@@ -1051,7 +1109,28 @@ function YtEntityPageBody({
           </div>
         </div>
       ) : (
-        <PageHeader title={title} subtitle={subtitle ?? undefined} />
+        <PageHeader
+          title={title}
+          subtitle={subtitle ?? undefined}
+          actions={
+            videos.length > 0 ? (
+              <>
+                <ExpandableSearch
+                  label="Найти в плейлисте"
+                  value={filter}
+                  onChange={setFilter}
+                  status={filter.trim() ? `${shownVideos.length} из ${videos.length}${headQuery.hasNextPage ? '+' : ''}` : ''}
+                />
+                <ActionButton primary label="Слушать всё" disabled={!shownVideos.length} onClick={() => playPlaylist(false)}>
+                  <IconPlay size={16} aria-hidden />
+                </ActionButton>
+                <ActionButton label="Перемешать" disabled={!shownVideos.length} onClick={() => playPlaylist(true)}>
+                  <Shuffle size={17} aria-hidden />
+                </ActionButton>
+              </>
+            ) : undefined
+          }
+        />
       )}
 
       {chips.length > 1 && (
@@ -1096,20 +1175,42 @@ function YtEntityPageBody({
             </Section>
           )}
           {videos.length > 0 ? (
-            <>
-              <YtVideoGrid
-                items={videos}
-                sourceLabel={title}
-                trimOrphans={Boolean(headQuery.hasNextPage)}
-                hideChannel={kind === 'channel-detail'}
+            shownVideos.length > 0 ? (
+              <>
+                <YtVideoGrid
+                  items={shownVideos}
+                  sourceLabel={title}
+                  trimOrphans={Boolean(headQuery.hasNextPage) && !filter.trim()}
+                  hideChannel={kind === 'channel-detail'}
+                />
+                <InfiniteLoadFooter
+                  hasNextPage={Boolean(headQuery.hasNextPage)}
+                  isFetchingNextPage={headQuery.isFetchingNextPage}
+                  itemCount={videos.length}
+                  onLoadMore={() => void headQuery.fetchNextPage()}
+                />
+              </>
+            ) : (
+              <EmptyState
+                title={headQuery.hasNextPage ? 'Ничего не найдено среди загруженных' : 'Совпадений нет'}
+                text={headQuery.hasNextPage ? `Загружено ${videos.length} видео. Подгрузите следующие страницы или очистите фильтр.` : undefined}
+                action={
+                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                    {headQuery.hasNextPage && (
+                      <Button
+                        variant="primary"
+                        disabled={headQuery.isFetchingNextPage}
+                        onClick={() => void headQuery.fetchNextPage()}
+                      >
+                        {headQuery.isFetchingNextPage ? <Spinner size={15} /> : null}
+                        {headQuery.isFetchingNextPage ? 'Загружаем…' : 'Загрузить ещё'}
+                      </Button>
+                    )}
+                    <Button onClick={() => setFilter('')}>Очистить фильтр</Button>
+                  </div>
+                }
               />
-              <InfiniteLoadFooter
-                hasNextPage={Boolean(headQuery.hasNextPage)}
-                isFetchingNextPage={headQuery.isFetchingNextPage}
-                itemCount={videos.length}
-                onLoadMore={() => void headQuery.fetchNextPage()}
-              />
-            </>
+            )
           ) : !playlists.length && <EmptyState icon={<Film size={26} />} title="Видео не найдены" />}
         </>
       )}
@@ -1122,9 +1223,5 @@ export function YtEntityPage(props: {
   id: string
   fallbackTitle?: string
 }) {
-  return (
-    <YtGate>
-      <YtEntityPageBody {...props} />
-    </YtGate>
-  )
+  return <YtEntityPageBody {...props} />
 }

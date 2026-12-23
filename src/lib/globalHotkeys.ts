@@ -1,5 +1,6 @@
 import { create } from 'zustand'
-import type { HotkeyAction, HotkeyMap } from './hotkeys'
+import { toast } from '../app/toast'
+import { HOTKEY_LABELS, type HotkeyAction, type HotkeyMap } from './hotkeys'
 import { useSettings } from './settings'
 import { isTauri } from './tauri'
 
@@ -13,6 +14,7 @@ export const useHotkeyStatus = create<HotkeyStatus>(() => ({ failed: [] }))
 type Handlers = Record<HotkeyAction, () => void>
 
 let applied = ''
+let lastNotifiedConflicts = ''
 let started = false
 let draining = false
 let latestReq: { map: HotkeyMap; enabled: boolean; handlers: Handlers } | null = null
@@ -39,6 +41,15 @@ async function apply(map: HotkeyMap, enabled: boolean, handlers: Handlers) {
     }
   }
   useHotkeyStatus.setState({ failed })
+  const conflictSig = failed.join(',')
+  if (failed.length > 0 && conflictSig !== lastNotifiedConflicts) {
+    lastNotifiedConflicts = conflictSig
+    const names = failed.slice(0, 2).map((a) => HOTKEY_LABELS[a]).join(', ')
+    const extra = failed.length > 2 ? ` и ещё ${failed.length - 2}` : ''
+    toast(`Конфликт глобальных клавиш (${names}${extra}) — измените в Настройках`, 'info')
+  } else if (failed.length === 0) {
+    lastNotifiedConflicts = ''
+  }
 }
 
 async function drain() {

@@ -1,5 +1,6 @@
 import { ArrowRight } from 'lucide-react'
 import { ExpandableSearch } from '../components/ExpandableSearch'
+import { scrollWithin } from '../lib/scrollWithin'
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { findSettings, TAB_LABELS, type SettingTarget } from './settingsIndex'
 import s from './Settings.module.css'
@@ -22,7 +23,7 @@ export function SettingFinder({ onPick }: { onPick: (target: SettingTarget) => v
     onPick(target)
   }
   useLayoutEffect(() => {
-    if (open) current.current?.scrollIntoView({ block: 'nearest', behavior: 'instant' })
+    if (open) scrollWithin(current.current, 'nearest', false)
   }, [open, index, query])
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {

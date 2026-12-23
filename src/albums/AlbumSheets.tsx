@@ -94,9 +94,10 @@ export function AlbumShareBody({ req }: { req: Extract<SheetRequest, { kind: 'al
 }
 
 /** «Добавить альбом по коду»: read it, show what it is, add only after a «yes». */
-export function AlbumJoinBody() {
+export function AlbumJoinBody({ req, initialCode }: { req?: Extract<SheetRequest, { kind: 'album-join' }>; initialCode?: string } = {}) {
   const close = useSheet((x) => x.close)
-  const [typed, setTyped] = useState('')
+  const closeSelf = () => (req ? useSheet.getState().closeIf(req) : close())
+  const [typed, setTyped] = useState(initialCode ?? '')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [found, setFound] = useState<{ code: string; doc: AlbumDoc; recode: boolean } | null>(null)
@@ -121,7 +122,7 @@ export function AlbumJoinBody() {
       if (!doc || doc.meta.deletedAt) return setError('Альбом с этим кодом не найден. Проверьте код или подключение к сети')
       const kind = joinKind(doc.id, code)
       if (kind === 'have') {
-        close()
+        closeSelf()
         useRouter.getState().push({ name: 'album', id: doc.id })
         return toast('Этот альбом уже есть у вас', 'info')
       }

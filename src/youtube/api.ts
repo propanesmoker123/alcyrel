@@ -106,8 +106,11 @@ export async function setYouTubeChannelSubscribed(channelId: string, subscribe: 
 }
 
 function hydrateLiked(t: Track): Track {
-  const liked = useYtLocal.getState().isLikedLocal(t.key)
-  return liked ? { ...t, liked: true } : t
+  const local = useYtLocal.getState()
+  const override = local.getLikedOverride(t.key)
+  if (override !== undefined) return t.liked === override ? t : { ...t, liked: override }
+  const liked = t.liked || local.isLikedLocal(t.key)
+  return liked === t.liked ? t : { ...t, liked }
 }
 
 export async function getHomeFeed(opts?: {
@@ -174,6 +177,8 @@ export async function getSection(
   continuation?: string | null,
 ): Promise<NormalizedYtSection> {
   const local = useYtLocal.getState()
+  const isLikedSection = kind === 'liked' || (kind === 'playlist-detail' && (targetId === 'LL' || targetId === 'VLLL'))
+  const isWatchLaterSection = kind === 'watch-later' || (kind === 'playlist-detail' && (targetId === 'WL' || targetId === 'VLWL'))
   if (!isTauri()) {
     return {
       title: kind,
@@ -181,7 +186,7 @@ export async function getSection(
       avatar: null,
       banner: null,
       subscribed: null,
-      videos: kind === 'history' ? local.history : kind === 'watch-later' ? local.watchLater : kind === 'liked' ? local.liked : [],
+      videos: kind === 'history' ? local.history : isWatchLaterSection ? local.watchLater : isLikedSection ? local.liked : [],
       playlists: [],
       chips: [],
       continuation: null,
@@ -193,18 +198,20 @@ export async function getSection(
     targetId: targetId ?? null,
     continuation: continuation ?? null,
   })
-  const remoteVideos = raw.videos.map((v) => hydrateLiked(ytVideoToTrack(v, kind === 'liked')))
+  const remoteVideos = raw.videos.map((v) => hydrateLiked(ytVideoToTrack(v, isLikedSection)))
+  if (isLikedSection) local.rememberServerLiked(remoteVideos)
+  if (isWatchLaterSection) local.rememberServerWatchLater(remoteVideos)
 
-  // Merge local fallback seamlessly on the first page for History, Watch Later, and Liked
+  // Merge local fallback seamlessly on the first page for History, Watch Later (WL), and Liked (LL)
   let merged = remoteVideos
   if (!continuation) {
     if (kind === 'history') {
       const seen = new Set(local.history.map((t) => t.key))
       merged = [...local.history, ...remoteVideos.filter((t) => !seen.has(t.key))]
-    } else if (kind === 'watch-later') {
+    } else if (isWatchLaterSection) {
       const seen = new Set(local.watchLater.map((t) => t.key))
       merged = [...local.watchLater, ...remoteVideos.filter((t) => !seen.has(t.key))]
-    } else if (kind === 'liked') {
+    } else if (isLikedSection) {
       const seen = new Set(local.liked.map((t) => t.key))
       merged = [...local.liked, ...remoteVideos.filter((t) => !seen.has(t.key))]
     }
@@ -288,7 +295,26 @@ export async function fetchYouTubeCaptionLines(baseUrl: string): Promise<YtCapti
   return invoke<YtCaptionLine[]>('yt_captions', { baseUrl }).catch(() => [])
 }
 
-export async function getYouTubeCaptions(track: Track): Promise<Lyrics | null> {
+export function pickCaptionTrack<T extends { languageCode: string }>(
+  tracks: readonly T[],
+  preferredLang: string | null | undefined,
+): T | null {
+  if (!tracks.length) return null
+  const clean = preferredLang?.trim()
+  if (clean) {
+    const exact = tracks.find((c) => c.languageCode === clean)
+    if (exact) return exact
+    const base = clean.split('-')[0].toLowerCase()
+    const prefix = tracks.find((c) => {
+      const lc = c.languageCode.toLowerCase()
+      return lc === base || lc.startsWith(`${base}-`)
+    })
+    if (prefix) return prefix
+  }
+  return tracks[0] ?? null
+}
+
+export async function getYouTubeCaptions(track: Track, preferredLangOverride?: string | null): Promise<Lyrics | null> {
   if (!isTauri()) return null
   const videoId = extractVideoId(track)
   if (!videoId) return null
@@ -296,28 +322,51 @@ export async function getYouTubeCaptions(track: Track): Promise<Lyrics | null> {
   if (!meta) {
     meta = await resolveYouTubeStream(track).catch(() => null)
   }
-  const capTrack = meta?.captionTracks?.[0]
+  const tracks = meta?.captionTracks ?? []
+  let preferredLang: string | null = preferredLangOverride ?? useYtLocal.getState().captionLang
+  if (!preferredLang) {
+    try {
+      preferredLang = typeof localStorage !== 'undefined' ? localStorage.getItem('nocturne:yt-captions-lang') : null
+    } catch {
+      preferredLang = null
+    }
+  }
+  const capTrack = pickCaptionTrack(tracks, preferredLang)
   if (!capTrack?.baseUrl) return null
   const lines = await fetchYouTubeCaptionLines(capTrack.baseUrl)
   return ytCaptionsToLyrics(lines, capTrack.name)
 }
 
 export async function setYouTubeLiked(track: Track, liked: boolean): Promise<void> {
-  useYtLocal.getState().setLikedLocal(track, liked)
+  const local = useYtLocal.getState()
+  const snap = local.snapshotLikedEntry(track.key)
+  local.setLikedLocal(track, liked)
   if (!isTauri()) return
   const videoId = extractVideoId(track)
   if (!videoId) return
   if (useYtSession.getState().phase === 'signed-in') {
-    await invoke('yt_like', { videoId, like: liked })
+    try {
+      await invoke('yt_like', { videoId, like: liked })
+    } catch (e) {
+      useYtLocal.getState().restoreLikedEntry(snap)
+      throw e
+    }
   }
 }
 
 export async function toggleYouTubeWatchLater(track: Track): Promise<boolean> {
-  const added = useYtLocal.getState().toggleWatchLaterLocal(track)
+  const local = useYtLocal.getState()
+  const snap = local.snapshotWatchLaterEntry(track.key)
+  const added = local.toggleWatchLaterLocal(track)
   if (isTauri() && useYtSession.getState().phase === 'signed-in') {
     const videoId = extractVideoId(track)
     if (videoId) {
-      await invoke('yt_watch_later_edit', { videoId, add: added }).catch(() => {})
+      try {
+        await invoke('yt_watch_later_edit', { videoId, add: added })
+      } catch (e) {
+        useYtLocal.getState().restoreWatchLaterEntry(snap)
+        throw e
+      }
     }
   }
   return added

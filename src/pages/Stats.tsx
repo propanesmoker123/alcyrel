@@ -140,7 +140,7 @@ function Platforms({ view }: { view: ListeningView }) {
             return (
               <button className={s.service} key={id} type="button" style={{ '--brand': color } as CSSProperties}
                 tabIndex={i === Math.max(0, tab) ? 0 : -1} aria-pressed={mark === id} data-current={active === i || undefined}
-                aria-label={name + ', ' + amountLabel + ', ' + percent(i)} title={hint + ' · ' + name}
+                aria-label={name + ', ' + amountLabel + ', ' + percent(i)} data-tip={hint + ' · ' + name}
                 onClick={() => { hovering.current = false; pin(id) }}
                 onPointerEnter={event => {
                   if (event.pointerType === 'mouse') { hovering.current = true; setPreview(id) }

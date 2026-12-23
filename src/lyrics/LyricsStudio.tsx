@@ -12,11 +12,13 @@ import { chooseEffect } from '../lib/effectChoice'
 import { EffectDice } from '../components/EffectDice'
 import { DockTool } from '../components/DockTool'
 import { useWindowVisibility } from '../lib/windowVisibility'
+import { usePlayer } from '../player/store'
 import { isCursorPreset, type CursorPreset } from './cursorField'
 import type { ConcreteParticleStyle } from './effects'
 import { paintWord, previewProgress } from './karaoke'
 import { useKaraokeLook } from './karaokeLook'
 import { motifAt } from './meaning'
+import { formatShift, shiftKeyFor, useLyricShiftStore, useTrackLyricShift } from './offset'
 import { WordArt } from './WordArt'
 import art from './WordArt.module.css'
 import k from './Karaoke.module.css'
@@ -87,7 +89,7 @@ function StyleGrid<T extends string>({ label, columns = 2, styles, icons, metada
         const checked = style === selected
         return (
           <button key={style} type="button" role="radio" aria-checked={checked} tabIndex={checked ? 0 : -1}
-            aria-label={item.label} title={item.desc} style={{ '--tint': tint } as CSSProperties}
+            aria-label={item.label} data-tip={item.desc} style={{ '--tint': tint } as CSSProperties}
             onClick={() => select(style)}>
             <Icon size={16} aria-hidden />
             <span>{item.short ?? item.label}</span>
@@ -136,7 +138,7 @@ function WordSample({ style, still, semantic, note }: { style: KaraokeStyle; sti
   }, [style, still, visible, index, semantic])
   return (
     <button type="button" className={s.sample + ' ' + s.examples} aria-label="Следующий пример караоке"
-      title="Показать другой пример" onClick={() => setIndex((index + 1) % samples.length)}>
+      data-tip="Показать другой пример" onClick={() => setIndex((index + 1) % samples.length)}>
       <span className={k.stage} data-karaoke={style}>
         <span className={k.active}><span ref={node} className={k.glyph + ' ' + art.paint} data-motif={motif}>
           {text}{motif && <WordArt motif={motif} />}
@@ -158,6 +160,12 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
   const setParticleStyle = useSettings(st => st.setParticleStyle)
   const update = useSettings(st => st.updateLyrics)
   const look = useKaraokeLook(st => st.style)
+  const currentTrack = usePlayer(p => p.current)
+  const shiftId = shiftKeyFor(currentTrack)
+  const canSync = useLyricShiftStore(st => Boolean(currentTrack?.key && st.syncedTrackKey === currentTrack.key))
+  const lyricShift = useTrackLyricShift(shiftId)
+  const nudgeShift = useLyricShiftStore(st => st.nudge)
+  const resetShift = useLyricShiftStore(st => st.reset)
   const wordLook = look ?? cfg.karaokeStyle
   const autoNote = cfg.karaokeStyle === 'auto' && look ? 'Сейчас: ' + KARAOKE_META[look].label + ' · ' + KARAOKE_META.auto.desc : undefined
   const [panel, setPanel] = useState<Panel | null>(null)
@@ -252,7 +260,7 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
                 <div className={s.pills} role="group" aria-label="Размер текста">
                   {LYRIC_SIZES.map((textSize, i) => (
                     <button type="button" key={textSize} aria-pressed={cfg.textSize === textSize} aria-label={sizes[textSize]}
-                      title={sizes[textSize]} style={{ fontSize: 12 + i * 2.5 }} onClick={() => update({ textSize })}>А</button>
+                      data-tip={sizes[textSize]} style={{ fontSize: 12 + i * 2.5 }} onClick={() => update({ textSize })}>А</button>
                   ))}
                 </div>
                 <div className={s.pills} role="group" aria-label="Выравнивание текста">
@@ -262,6 +270,21 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
                     onClick={() => update({ centered: true })}><AlignCenter size={16} aria-hidden /></button>
                 </div>
               </div>
+              {shiftId && (
+                <div className={s.offsetRow} role="group" aria-label="Сдвиг тайминга текста" data-disabled={!canSync || undefined}>
+                  <span className={s.offsetLabel}>Синхронизация</span>
+                  <div className={s.pills} data-tip={!canSync ? 'У этого текста нет временных меток' : undefined}>
+                    <button type="button" disabled={!canSync} aria-label="Показать текст раньше на 0,2 секунды"
+                      onClick={() => canSync && nudgeShift(shiftId, -200)}>−0,2 с</button>
+                    <button type="button" disabled={!canSync} aria-label="Сбросить сдвиг текста"
+                      data-tip={canSync ? 'Нажмите, чтобы сбросить сдвиг' : undefined}
+                      aria-pressed={canSync && lyricShift !== 0}
+                      onClick={() => canSync && resetShift(shiftId)}>{!canSync || lyricShift === 0 ? '0,0 с' : formatShift(lyricShift)}</button>
+                    <button type="button" disabled={!canSync} aria-label="Показать текст позже на 0,2 секунды"
+                      onClick={() => canSync && nudgeShift(shiftId, 200)}>+0,2 с</button>
+                  </div>
+                </div>
+              )}
             </>
           ) : (
             <>

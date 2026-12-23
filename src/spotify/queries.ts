@@ -1,10 +1,12 @@
 export const spKeys = {
   me: () => ['sp-me'] as const,
   home: () => ['sp-home'] as const,
+  mix: (roll: number) => ['sp-mix', roll] as const,
   browse: () => ['sp-browse'] as const,
   likes: () => ['sp-likes'] as const,
   myPlaylists: () => ['sp-my-playlists'] as const,
   albums: () => ['sp-albums'] as const,
+  albumsPages: () => ['sp-albums-pages'] as const,
   artists: () => ['sp-artists'] as const,
   recent: () => ['sp-recent'] as const,
   editablePlaylists: () => ['sp-editable-playlists'] as const,

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSettings } from '../lib/settings'
+import { useArtworkSrc } from '../lib/artworkProxy'
 import { usePlayer } from '../player/store'
 import { getComments } from '../sc/api'
 import type { ScComment } from '../sc/normalize'
@@ -73,8 +74,9 @@ function ActiveWaveComments({ trackId, size }: { trackId: number; size: number }
 }
 
 function Face({ c }: { c: ScComment }) {
-  const [broken, setBroken] = useState(false)
-  if (c.user.avatar && !broken) return <img className={s.face} src={c.user.avatar} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setBroken(true)} />
+  const [broken, setBroken] = useState<string>()
+  const avatar = useArtworkSrc(c.user.avatar)
+  if (avatar && avatar !== broken) return <img className={s.face} src={avatar} alt="" draggable={false} referrerPolicy="no-referrer" onError={() => setBroken(avatar)} />
   return <span className={`${s.face} ${s.letter}`}>{(c.user.name.trim()[0] ?? '?').toUpperCase()}</span>
 }
 

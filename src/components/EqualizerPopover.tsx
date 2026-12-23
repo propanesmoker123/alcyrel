@@ -17,20 +17,28 @@ import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
 } from 'react'
+import { useUi } from '../app/ui'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import {
+  computeYtEqDockLayout,
   DEFAULT_EQ_RATE,
   EQ_BAND_LABELS,
   EQ_FREQUENCIES,
   eqLevels,
   EQ_PRESETS,
   isEqualizerActive,
+  isYtWebviewEqDocked,
+  markEqualizerOutsideDismiss,
   readEqualizerSpectrum,
   sampleResponseCurveDb,
   useEqualizer,
   type EqAnchorRect,
 } from '../player/equalizer'
 import { usePlayer } from '../player/store'
+import { serviceOf } from '../vk/models'
+import { extractVideoId } from '../youtube/api'
+import { useYtLocal } from '../youtube/localStore'
+import { useYtStreamMeta } from '../youtube/streamCache'
 import { IconButton, Switch } from './controls'
 import s from './EqualizerPopover.module.css'
 import { IconEqualizer } from './Icons'
@@ -144,7 +152,7 @@ function MacroCard({
       data-active={active || undefined}
       style={{ '--macro-lvl': clamped.toFixed(3) } as CSSProperties}
       onDoubleClick={onReset}
-      title="Двойной клик — сбросить"
+      data-tip="Двойной клик — сбросить"
     >
       <div className={s.macroTop}>
         <span className={s.macroLabelWrap}>
@@ -249,7 +257,7 @@ function BandSlider({
       ref={colRef}
       className={s.bandCol}
       aria-disabled={outOfRange || undefined}
-      title={outOfRange ? 'Полоса выше рабочей частоты. Настройка сохранена.' : hz + ' Гц · Стрелки ±0,5 дБ · 0 для сброса'}
+      data-tip={outOfRange ? 'Полоса выше рабочей частоты. Настройка сохранена.' : hz + ' Гц · Стрелки ±0,5 дБ · 0 для сброса'}
       data-dragging={dragging || undefined}
       data-modified={nonZero || undefined}
       role="slider"
@@ -552,7 +560,36 @@ export function EqualizerPopover() {
   const rate = useEqualizer(s => s.sampleRate)
   const levels = useMemo(() => eqLevels({ preampDb, bands, bassBoost, clarity, stereoWidth, reverb, autoGain },
     rate ?? DEFAULT_EQ_RATE), [preampDb, bands, bassBoost, clarity, stereoWidth, reverb, autoGain, rate])
+  const current = usePlayer((p) => p.current)
   const isPlaying = usePlayer((p) => p.isPlaying)
+  const isLoading = usePlayer((p) => p.isLoading)
+  const nowPlaying = useUi((u) => u.nowPlaying)
+  const audioOnly = useYtLocal((y) => y.audioOnly)
+  const ytVideoId = current && serviceOf(current) === 'youtube' ? extractVideoId(current) : null
+  const ytMeta = useYtStreamMeta((st) => (ytVideoId ? st.byVideoId[ytVideoId] : undefined))
+  const directYtWebview = Boolean(
+    current?.url?.startsWith('yt-webview:') || ytMeta?.audioUrl?.startsWith('yt-webview:'),
+  )
+  const wasYtWebviewRef = useRef(directYtWebview)
+  if (directYtWebview) {
+    wasYtWebviewRef.current = true
+  } else if (!isLoading || ytMeta?.videoUrl || (current?.url && !current.url.startsWith('yt-webview:'))) {
+    wasYtWebviewRef.current = false
+  }
+  const ytEqDocked = isYtWebviewEqDocked({
+    eqOpen: open,
+    nowPlaying,
+    audioOnly,
+    currentService: current ? serviceOf(current) : null,
+    currentUrl: current?.url,
+    metaAudioUrl: ytMeta?.audioUrl,
+    wasWebviewFallback: wasYtWebviewRef.current,
+    isLoading,
+  })
+  const wasDockedRef = useRef(ytEqDocked)
+  if (open) wasDockedRef.current = ytEqDocked
+  const [viewportWidth, setViewportWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1240))
+  const dock = useMemo(() => computeYtEqDockLayout(viewportWidth), [viewportWidth])
 
   const {
     setEnabled,
@@ -577,7 +614,17 @@ export function EqualizerPopover() {
     if (typeof window === 'undefined') return
     const vw = window.innerWidth
     const vh = window.innerHeight
+    setViewportWidth(vw)
     const pad = 14
+    if (ytEqDocked) {
+      const nextDock = computeYtEqDockLayout(vw)
+      const popH = popRef.current?.offsetHeight || 540
+      const topPad = Math.max(pad, Math.min(48, vh - popH - pad))
+      const centeredTop = Math.round((vh - popH) / 2)
+      const top = Math.max(topPad, Math.min(vh - popH - pad, centeredTop))
+      setCoords({ left: nextDock.panelLeft, top })
+      return
+    }
     const popW = popRef.current?.offsetWidth || Math.min(650, vw - pad * 2)
     const popH = popRef.current?.offsetHeight || 528
     const topPad = Math.max(pad, Math.min(48, vh - popH - pad))
@@ -596,7 +643,7 @@ export function EqualizerPopover() {
     left = Math.max(pad, Math.min(vw - popW - pad, left))
     top = Math.max(topPad, Math.min(vh - popH - pad, top))
     setCoords({ left: Math.round(left), top: Math.round(top) })
-  }, [anchorRect])
+  }, [anchorRect, ytEqDocked])
 
   useLayoutEffect(() => {
     if (!open) {
@@ -612,7 +659,7 @@ export function EqualizerPopover() {
       window.removeEventListener('resize', updateCoords)
       ro?.disconnect()
     }
-  }, [open, eqMode, presetId, updateCoords])
+  }, [open, eqMode, presetId, ytEqDocked, updateCoords])
 
   useEffect(() => {
     if (!open) return
@@ -624,6 +671,7 @@ export function EqualizerPopover() {
       if (!target) return
       if (popRef.current?.contains(target)) return
       if (target.closest('[data-eq-trigger]')) return
+      markEqualizerOutsideDismiss()
       closePopover()
     }
     const onKey = (e: KeyboardEvent) => {
@@ -664,9 +712,21 @@ export function EqualizerPopover() {
         ? 'Своя кривая'
         : (EQ_PRESETS.find((p) => p.id === presetId)?.label ?? 'По умолчанию')
 
-  const posStyle: CSSProperties = coords
-    ? { left: coords.left, top: coords.top }
-    : { left: '50%', bottom: 104, transform: 'translateX(-50%)' }
+  const liveDock = ytEqDocked
+    ? computeYtEqDockLayout(typeof window !== 'undefined' ? window.innerWidth : viewportWidth)
+    : dock
+
+  const posStyle: CSSProperties = ytEqDocked
+    ? {
+        left: liveDock.panelLeft,
+        top:
+          coords?.top ??
+          (typeof window !== 'undefined' ? Math.max(48, Math.round((window.innerHeight - 540) / 2)) : 64),
+        width: liveDock.panelWidth,
+      }
+    : coords
+      ? { left: coords.left, top: coords.top }
+      : { left: '50%', bottom: 104, transform: 'translateX(-50%)' }
 
   const handleReset = () => {
     setResetSpin((c) => c + 1)
@@ -682,12 +742,21 @@ export function EqualizerPopover() {
           role="dialog"
           aria-label="Эквалайзер"
           className={s.popover}
+          data-eq-popover="true"
           data-disabled={!enabled || undefined}
           data-active={active || undefined}
+          data-docked={ytEqDocked || undefined}
+          data-compact={(ytEqDocked && liveDock.compact) || undefined}
           style={posStyle}
           initial={reduced ? { opacity: 0 } : { opacity: 0, y: 12, scale: 0.965 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={reduced ? { opacity: 0 } : { opacity: 0, y: 8, scale: 0.975 }}
+          exit={
+            wasDockedRef.current
+              ? { opacity: 0, pointerEvents: 'none', transition: { duration: 0 } }
+              : reduced
+                ? { opacity: 0, pointerEvents: 'none' }
+                : { opacity: 0, y: 8, scale: 0.975, pointerEvents: 'none' }
+          }
           transition={
             reduced
               ? { duration: 0.08 }
@@ -885,7 +954,7 @@ export function EqualizerPopover() {
             <span>Частоты · Гц</span>
             {rate && eqMode === 'ready' && <span>{(rate / 1000).toLocaleString('ru')} кГц</span>}
             <span className={s.headroom} data-risk={enabled && eqMode === 'ready' && levels.peak > 0.05 && !autoGain || undefined}
-              title="Предусиление с учётом защиты. Расчётная кривая показывает фильтры до коррекции уровня.">
+              data-tip="Предусиление с учётом защиты. Расчётная кривая показывает фильтры до коррекции уровня.">
               {!enabled || eqMode !== 'ready' ? 'Без обработки' : <>
                 {levels.tone > 12 && <span className={s.offScale}>Кривая до {formatSignedDb(levels.tone)} · </span>}
                 {levels.peak > 0.05 && !autoGain ? 'Риск перегруза · до ' + formatSignedDb(levels.peak) :
@@ -914,7 +983,7 @@ export function EqualizerPopover() {
           </div>
 
           <div className={s.footer}>
-            <div className={s.preampWrap} onDoubleClick={() => setPreampDb(0)} title="Двойной клик — сбросить">
+            <div className={s.preampWrap} onDoubleClick={() => setPreampDb(0)} data-tip="Двойной клик — сбросить">
               <span className={s.preampLabel}>Усиление</span>
               <div className={s.preampSlider}>
                 <Slider
@@ -939,7 +1008,7 @@ export function EqualizerPopover() {
               className={s.autoGainBtn}
               data-on={autoGain || undefined}
               aria-pressed={autoGain}
-              title="Автоматически снижает предусиление с учётом кривой, ширины и пространства. Смягчение пиков остаётся и в ручном режиме."
+              data-tip="Автоматически снижает предусиление с учётом кривой, ширины и пространства. Смягчение пиков остаётся и в ручном режиме."
               onClick={() => setAutoGain(!autoGain)}
             >
               {autoGain ? <ShieldCheck size={14} strokeWidth={2.2} /> : <Shield size={14} strokeWidth={2} />}

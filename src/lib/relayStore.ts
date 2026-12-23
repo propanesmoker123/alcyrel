@@ -2,6 +2,7 @@ import { schnorr, utils } from '@noble/secp256k1'
 import { signedEvent, type EventKeys } from '../together/seal'
 import { loadJSON, saveJSON } from './persist'
 import { serverNow } from './serverTime'
+import { invoke, isTauri } from './tauri'
 
 /**
  * Records kept on public Nostr relays (addressable events, NIP-33): a relay keeps the latest one
@@ -40,7 +41,7 @@ export interface RelayStore {
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
 const hex = (bytes: Uint8Array) => Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
 
-export function openRelayStore(o: { relays: string[]; lazy?: boolean; WebSocketImpl?: typeof WebSocket; keys: EventKeys; onRecord(r: StoredRecord): void }): RelayStore {
+export function openRelayStore(o: { relays: string[]; lazy?: boolean; WebSocketImpl?: typeof WebSocket; keys: EventKeys; onRecord(r: StoredRecord): unknown }): RelayStore {
   const WebSocketImpl = o.WebSocketImpl ?? globalThis.WebSocket
   const prefix = `s${randomHex(4)}`
   const sockets = new Set<WebSocket>()
@@ -108,14 +109,32 @@ export function openRelayStore(o: { relays: string[]; lazy?: boolean; WebSocketI
       subscribe(ws)
       for (const frame of pending.values()) safeSend(ws, frame)
     })
-    ws.addEventListener('message', (e) => onFrame(String((e as MessageEvent).data)))
+    ws.addEventListener('message', (e) => void onFrame(String((e as MessageEvent).data)))
     ws.addEventListener('close', () => {
       if (sockets.delete(ws) && running) retry()
     })
     ws.addEventListener('error', () => {})
   }
 
-  const onFrame = (raw: string) => {
+  const inFlightSeen = new Set<string>()
+
+  const verifyEventSig = async (e: { id: string; pubkey: string; created_at: number; kind: number; tags: unknown[]; content: string; sig?: unknown }): Promise<boolean> => {
+    if (typeof e.sig !== 'string' || !/^[0-9a-f]{128}$/.test(e.sig) || !/^[0-9a-f]{64}$/.test(e.id) || !/^[0-9a-f]{64}$/.test(e.pubkey)) {
+      return false
+    }
+    try {
+      const payload = JSON.stringify([0, e.pubkey, e.created_at, e.kind, e.tags, e.content])
+      const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload)))
+      if (hex(digest) !== e.id) return false
+      const sigBytes = Uint8Array.from(e.sig.match(/../g)!, (b) => parseInt(b, 16))
+      const pubBytes = Uint8Array.from(e.pubkey.match(/../g)!, (b) => parseInt(b, 16))
+      return await schnorr.verifyAsync(sigBytes, digest, pubBytes)
+    } catch {
+      return false
+    }
+  }
+
+  const onFrame = async (raw: string) => {
     if (closed) return
     let frame: unknown
     try {
@@ -130,14 +149,33 @@ export function openRelayStore(o: { relays: string[]; lazy?: boolean; WebSocketI
       return
     }
     if (frame[0] !== 'EVENT' || typeof frame[1] !== 'string' || !frame[1].startsWith(prefix)) return
-    const e = frame[2] as { id?: unknown; kind?: unknown; pubkey?: unknown; created_at?: unknown; tags?: unknown; content?: unknown } | undefined
+    const e = frame[2] as { id?: unknown; kind?: unknown; pubkey?: unknown; created_at?: unknown; tags?: unknown; content?: unknown; sig?: unknown } | undefined
     if (!e || e.kind !== STORED_KIND || typeof e.id !== 'string' || typeof e.pubkey !== 'string' || typeof e.content !== 'string') return
     if (e.content.length > MAX_CONTENT || !Array.isArray(e.tags)) return
     const d = (e.tags as unknown[]).find((t): t is string[] => Array.isArray(t) && t[0] === 'd')?.[1]
     if (typeof d !== 'string' || !tags.includes(d)) return
-    if (seen.has(e.id)) return
-    remember(e.id)
-    o.onRecord({ d, author: e.pubkey, createdAt: Number(e.created_at) || 0, content: e.content })
+    if (seen.has(e.id) || inFlightSeen.has(e.id)) return
+    inFlightSeen.add(e.id)
+    try {
+      // Verify Nostr event ID + Schnorr signature BEFORE passing to caller or recording in `seen`
+      // so forged events cannot poison the deduplication cache.
+      const validSig = await verifyEventSig({
+        id: e.id,
+        pubkey: e.pubkey,
+        created_at: Number(e.created_at) || 0,
+        kind: e.kind,
+        tags: e.tags,
+        content: e.content,
+        sig: e.sig,
+      })
+      if (closed || !validSig) return
+      const accepted = await o.onRecord({ d, author: e.pubkey, createdAt: Number(e.created_at) || 0, content: e.content })
+      if (!closed && accepted !== false) {
+        remember(e.id)
+      }
+    } finally {
+      inFlightSeen.delete(e.id)
+    }
   }
 
   const start = () => {
@@ -187,13 +225,52 @@ export function openRelayStore(o: { relays: string[]; lazy?: boolean; WebSocketI
  * This device's own signing keys for stored records: made once and kept, so its copy of each
  * album stays one record per tag on the relays. Never printed, never journaled.
  */
+function parseSecretKeyHex(secret: unknown): EventKeys | null {
+  if (typeof secret !== 'string' || !/^[0-9a-f]{64}$/.test(secret)) return null
+  const secretKey = Uint8Array.from(secret.match(/../g)!, (b) => parseInt(b, 16))
+  if (!utils.isValidSecretKey(secretKey)) return null
+  return { secretKey, publicKey: schnorr.getPublicKey(secretKey) }
+}
+
+/**
+ * This device's own signing keys for stored records: made once and kept, so its copy of each
+ * album stays one record per tag on the relays. Never printed, never journaled.
+ * On Windows desktop (Tauri), keys are stored in Windows Credential Manager (migrating any legacy
+ * plaintext `album-keys.json` automatically).
+ */
 export async function loadDeviceKeys(): Promise<EventKeys> {
+  if (isTauri()) {
+    try {
+      const fromKeyring = await invoke<string | null>('secret_store_get', { key: 'album-keys' })
+      const parsed = parseSecretKeyHex(fromKeyring)
+      if (parsed) return parsed
+    } catch {
+      // fall through to legacy/local storage
+    }
+  }
   const saved = await loadJSON<{ secret: string }>('album-keys')
-  if (saved && /^[0-9a-f]{64}$/.test(saved.secret)) {
-    const secretKey = Uint8Array.from(saved.secret.match(/../g)!, (b) => parseInt(b, 16))
-    if (utils.isValidSecretKey(secretKey)) return { secretKey, publicKey: schnorr.getPublicKey(secretKey) }
+  const fromDisk = parseSecretKeyHex(saved?.secret)
+  if (fromDisk) {
+    if (isTauri()) {
+      try {
+        await invoke('secret_store_set', { key: 'album-keys', value: hex(fromDisk.secretKey) })
+        await saveJSON('album-keys', null)
+      } catch {
+        // keep legacy copy if keyring is unavailable
+      }
+    }
+    return fromDisk
   }
   const keys = schnorr.keygen()
-  await saveJSON('album-keys', { secret: hex(keys.secretKey) })
+  const secretHex = hex(keys.secretKey)
+  if (isTauri()) {
+    try {
+      await invoke('secret_store_set', { key: 'album-keys', value: secretHex })
+      return keys
+    } catch {
+      // fallback to local store if Credential Manager is unavailable
+    }
+  }
+  await saveJSON('album-keys', { secret: secretHex })
   return keys
 }

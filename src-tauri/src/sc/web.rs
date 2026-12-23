@@ -22,7 +22,8 @@ async fn window(app: &AppHandle) -> Result<WebviewWindow, ScError> {
     if let Some(w) = app.get_webview_window(LABEL) {
         return Ok(w);
     }
-    let w = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(SITE.parse().expect("site")))
+    let builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::External(SITE.parse().expect("site")));
+    let w = crate::net_proxy::service_window(app, builder)
         .title("Проверка SoundCloud — Alcyrel")
         .inner_size(960.0, 720.0)
         .center()

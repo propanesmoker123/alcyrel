@@ -1,9 +1,17 @@
 type Rect = { top: number; height: number }
 type Box = { top: number; scrollTop: number; height: number }
 
-/** Where a scroll box must scroll to bring `el` to its top (minus `margin`) or its middle. */
-export function scrollTarget(el: Rect, box: Box, block: 'start' | 'center', margin: number): number {
+/** Where a scroll box must scroll to bring `el` to its top (minus `margin`), its middle, or barely into view. */
+export function scrollTarget(el: Rect, box: Box, block: 'start' | 'center' | 'nearest', margin: number): number {
   const offset = el.top - box.top + box.scrollTop
+  if (block === 'nearest') {
+    const viewTop = box.scrollTop + margin
+    const viewBottom = box.scrollTop + box.height
+    const elBottom = offset + el.height
+    if (offset < viewTop) return Math.max(0, Math.round(offset - margin))
+    if (elBottom > viewBottom) return Math.max(0, Math.round(elBottom - box.height))
+    return Math.max(0, Math.round(box.scrollTop))
+  }
   const target = block === 'start' ? offset - margin : offset - (box.height - el.height) / 2
   return Math.max(0, Math.round(target))
 }
@@ -83,7 +91,7 @@ function animateScrollTo(box: Element, target: number) {
 
 /** Like scrollIntoView, but moves only the nearest scrolling panel — never the page or a
  *  sheet that merely clips its content (that would shift the whole layout on a phone). */
-export function scrollWithin(el: HTMLElement | null, block: 'start' | 'center', smooth: boolean) {
+export function scrollWithin(el: HTMLElement | null, block: 'start' | 'center' | 'nearest', smooth: boolean) {
   if (!el) return
   let box = el.parentElement
   while (box && !scrolls(box)) box = box.parentElement

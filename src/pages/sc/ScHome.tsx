@@ -4,13 +4,13 @@ import { useChrome } from '../../app/chrome'
 import { Button } from '../../components/controls'
 import type { Playlist, Track } from '../../vk/models'
 import { pickRealTrackCovers } from '../../lib/covers'
-import { Carousel, CardsSkeleton, EmptyState, MixHero, PlaylistCard, playlistSubtitle, Section, TrackListSkeleton, usePlaylistCovers } from '../../components/cards'
+import { Carousel, CardsSkeleton, EmptyState, MixHero, PlaylistCard, Section, TrackListSkeleton, usePlaylistCovers } from '../../components/cards'
 import { PageHeader } from '../../components/PageHeader'
 import { TrackGrid, TrackList } from '../../components/TrackList'
 import { usePlayer } from '../../player/store'
 import * as sc from '../../sc/api'
 import { describeScError } from '../../sc/errors'
-import { buildForYouWave, waveSubtitle } from '../../sc/forYou'
+import { buildForYouWave } from '../../sc/forYou'
 import { scKeys } from '../../sc/queries'
 import { useScSession } from '../../sc/session'
 import { ScGate } from './ScGate'
@@ -102,7 +102,7 @@ function FeaturedSet({ playlist, onRefresh, refreshing }: { playlist: Playlist; 
       feature={{
         id: `set:${playlist.urn ?? playlist.id}`,
         label: playlist.title,
-        subtitle: [playlist.title, playlistSubtitle(playlist)].filter(Boolean).join(' · '),
+
         tracks: async () => (await sc.getPlaylistWithTracks(playlist)).tracks,
         playlist,
       }}
@@ -136,7 +136,7 @@ function BrowserHome() {
           feature={{
             id: `wave:${me}:${roll}`,
             label: 'Свежая волна SoundCloud',
-            subtitle: waveSubtitle(wave.seeds, wave.tracks.length),
+
             tracks: async () => wave.tracks,
           }}
         />
@@ -151,11 +151,7 @@ function BrowserHome() {
       ) : <PageHeader navigation title="Для вас" />}
 
       {hasWave && wave && (
-        <Section
-          title="Подобрано для вас"
-          subtitle={waveSubtitle(wave.seeds, wave.tracks.length)}
-          action={{ label: waveQ.isFetching ? 'Обновляем…' : 'Обновить', onClick: refreshAll }}
-        >
+        <Section title="Подобрано для вас">
           <TrackGrid tracks={wave.tracks.slice(0, 12)} />
         </Section>
       )}
@@ -211,7 +207,7 @@ function HomeBody() {
           feature={{
             id: `wave:${me}:${roll}`,
             label: 'Свежая волна SoundCloud',
-            subtitle: waveSubtitle(wave.seeds, wave.tracks.length),
+
             tracks: async () => wave.tracks,
           }}
         />
@@ -225,11 +221,7 @@ function HomeBody() {
       ) : null}
 
       {hasWave && wave && (
-        <Section
-          title="Подобрано для вас"
-          subtitle={waveSubtitle(wave.seeds, wave.tracks.length)}
-          action={{ label: waveQ.isFetching ? 'Обновляем…' : 'Обновить', onClick: refreshAll }}
-        >
+        <Section title="Подобрано для вас">
           <TrackGrid tracks={wave.tracks.slice(0, 12)} />
         </Section>
       )}

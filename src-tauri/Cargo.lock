@@ -19,12 +19,13 @@ dependencies = [
 
 [[package]]
 name = "alcyrel"
-version = "0.4.2"
+version = "0.4.3"
 dependencies = [
  "base64 0.22.1",
  "cookie",
  "futures-util",
  "getrandom 0.3.4",
+ "httparse",
  "keyring",
  "reqwest 0.12.28",
  "serde",
@@ -41,10 +42,12 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-updater",
  "tokio",
+ "tokio-rustls",
  "tokio-tungstenite",
  "url",
  "urlencoding",
  "uuid",
+ "webpki-roots",
  "webview2-com",
  "windows 0.62.2",
  "windows-sys 0.61.2",

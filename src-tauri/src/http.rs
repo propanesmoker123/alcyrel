@@ -5,10 +5,12 @@ use std::sync::RwLock;
 use reqwest::header::HeaderValue;
 use url::Url;
 
+use crate::net_proxy::NetworkProxy;
+
 pub const DEFAULT_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Safari/537.36 Edg/154.0.0.0";
 
 pub struct Http {
-    pub client: reqwest::Client,
+    pub network: NetworkProxy,
     ua: RwLock<String>,
 }
 
@@ -37,20 +39,21 @@ where
 
 impl Http {
     pub fn new() -> Self {
-        // A slow CDN node still gets there: a request ends when nothing comes for a while, not after a
-        // fixed time (30 s for a whole segment cut slow downloads off and started them over again).
-        // Redirects are disabled globally so callers never silently follow cross-origin/downgrade hops
-        // or leak custom headers / POST bodies; callers that expect redirects use
-        // `send_with_validated_redirects`.
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .gzip(true)
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .read_timeout(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(120))
-            .build()
-            .expect("http client");
-        Self { client, ua: RwLock::new(DEFAULT_UA.to_string()) }
+        Self { network: NetworkProxy::new(), ua: RwLock::new(DEFAULT_UA.to_string()) }
+    }
+
+    pub fn client_for_url(&self, url: &Url) -> reqwest::Client {
+        self.network.client_for_url(url)
+    }
+
+    pub fn get(&self, url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::RequestBuilder> {
+        let url = url.into_url()?;
+        Ok(self.client_for_url(&url).get(url))
+    }
+
+    pub fn post(&self, url: impl reqwest::IntoUrl) -> reqwest::Result<reqwest::RequestBuilder> {
+        let url = url.into_url()?;
+        Ok(self.client_for_url(&url).post(url))
     }
 
     pub fn user_agent(&self) -> String {
@@ -80,9 +83,12 @@ impl Http {
         B: FnMut(&reqwest::Client, &Url) -> reqwest::RequestBuilder,
     {
         let mut current = Url::parse(initial_url).map_err(|_| "invalid url".to_string())?;
+        if !allow_url(&current) {
+            return Err("url not allowed".into());
+        }
         let mut hops = 0usize;
         loop {
-            let resp = build(&self.client, &current)
+            let resp = build(&self.client_for_url(&current), &current)
                 .send()
                 .await
                 .map_err(|e| format!("network: {}", e.without_url()))?;
@@ -198,9 +204,26 @@ mod tests {
         });
 
         let http = Http::new();
-        let resp = http.client.get(format!("http://{addr}/start")).send().await.unwrap();
+        let resp = http.get(format!("http://{addr}/start")).unwrap().send().await.unwrap();
         assert_eq!(resp.status().as_u16(), 302);
         assert!(!target_hit.load(Ordering::SeqCst), "client must not follow redirects automatically");
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_or_disallowed_initial_urls_before_building_requests() {
+        let http = Http::new();
+        assert!(http.get("no host").is_err());
+        assert!(http.post("no host").is_err());
+        let err = http
+            .send_with_validated_redirects(
+                "http://127.0.0.1/",
+                1,
+                |u| u.scheme() == "https",
+                |_, _| panic!("must validate before building"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(err, "url not allowed");
     }
 
     #[tokio::test]

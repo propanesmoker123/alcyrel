@@ -172,7 +172,7 @@ function FeedWho({ item, compact = false }: { item: FeedItem; compact?: boolean 
         <Artwork src={item.who.avatar} size={18} radius={9} seed={item.who.name} />
         <span className="truncate">{item.who.name}</span>
       </button>
-      <span className={c.whoWhat} title={kindLabel(item)}>
+      <span className={c.whoWhat} data-tip={kindLabel(item)}>
         <Kind size={13} role="img" aria-label={kindLabel(item)} />
         <span className="truncate">{agoRu(item.at)}</span>
       </span>

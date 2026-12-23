@@ -30,6 +30,9 @@ export function artwork(url: string | null | undefined): Cover | undefined {
 
 /** This computer plays protected (CTR) streams: set at start by `probeDrm` (playback.ts). */
 let drmAvailable = true
+export function isDrmAvailable(): boolean {
+  return drmAvailable
+}
 export function setDrmAvailable(on: boolean) {
   const prev = drmAvailable
   drmAvailable = on

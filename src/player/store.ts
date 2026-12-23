@@ -1,12 +1,21 @@
 import { create } from 'zustand'
+import { queryClient } from '../app/queryClient'
+import { hasActivePassage } from '../app/repeatPassage'
 import { toast } from '../app/toast'
 import { journal } from '../lib/journal'
-import { debouncedSaver, loadJSON } from '../lib/persist'
+import { debouncedSaver, loadJSON, registerBeforeUnload } from '../lib/persist'
 import { useSettings } from '../lib/settings'
 import { invoke, isTauri } from '../lib/tauri'
 import * as sc from '../sc/api'
 import type { ScPlaybackSource } from '../sc/playback'
 import { describeScError, SC_UNREACHABLE, ScApiError } from '../sc/errors'
+import {
+  appendUsedSeeds,
+  buildSpotifyDiscoveryMix,
+  filterDiscoveryReplenishment,
+  pickNextSpotifySeed,
+  readCachedSpotifyLikes,
+} from '../spotify/mix'
 import * as vk from '../vk/api'
 import { describeError, VkError } from '../vk/errors'
 import { serviceOf, type ServiceId, type Track } from '../vk/models'
@@ -14,11 +23,11 @@ import { extractVideoId, resolveYouTubeStream } from '../youtube/api'
 import { useYtLocal } from '../youtube/localStore'
 import { useYtStreamMeta } from '../youtube/streamCache'
 import { engine } from './engine'
-import { dedupeAppend, heardBetween, heardEnough, needsFreshUrl, prevAction } from './logic'
+import { dedupeAppend, heardBetween, heardEnough, needsFreshUrl, prevAction, realListeningSeconds } from './logic'
 import { clearPreload, clearPreloadExcept, syncNextPreload, takePreloadedSource } from './preload'
 import * as Q from './queue'
 import { isValidSavedTrack, packTracks, restoreQueue, type SavedTracks } from './savedQueue'
-import { recordListening } from './stats'
+import { bufferListening, flushBufferedListening } from './stats'
 import { beginWaveform, captureSource } from './waveform'
 
 export interface QueueSource {
@@ -27,9 +36,19 @@ export interface QueueSource {
   localPlaylistId?: string
   service?: ServiceId
   seed?: string
+  mixMode?: 'discovery'
+  seedPool?: string[]
+  usedSeeds?: string[]
   contextUri?: string
   /** Only the SoundCloud home selection, never an ordinary playlist with the same title. */
   featureId?: string
+}
+
+export interface SpotifyMixStart {
+  tracks: Track[]
+  seedPool?: string[]
+  usedSeedUris?: string[]
+  label?: string
 }
 
 interface SavedSession extends SavedTracks {
@@ -49,6 +68,20 @@ export interface PlayListOptions {
   source?: QueueSource
   startAt?: number
   paused?: boolean
+}
+
+export interface RemovedQueueEntry {
+  track: Track
+  index: number
+  wasAfterCurrent: boolean
+  prevKey?: string
+  nextKey?: string
+  session: number
+}
+
+export interface QueueSnapshot {
+  queue: Q.QueueState<Track>
+  session: number
 }
 
 export interface PlayerState {
@@ -73,6 +106,7 @@ export interface PlayerState {
   /** `startAt` (seconds) and `paused` start the first track somewhere other than the top, or without playing. */
   playList(tracks: Track[], index: number, opts?: PlayListOptions): void
   playMix(): Promise<void>
+  playSpotifyMix(initial?: SpotifyMixStart | (() => Promise<SpotifyMixStart | null | undefined>)): Promise<void>
   playRadio(track: Track): Promise<void>
   toggle(): void
   play(): void
@@ -90,10 +124,16 @@ export interface PlayerState {
   cycleRepeat(): void
   playNext(tracks: Track[]): void
   addToQueue(tracks: Track[]): void
-  removeFromQueue(orderPos: number): void
+  removeFromQueue(orderPos: number): RemovedQueueEntry | null
+  restoreRemovedTrack(entry: RemovedQueueEntry): void
   moveInQueue(from: number, to: number): void
   /** Plays the queue entry at `orderPos` right after the current track (moved, not copied). */
   playNextFromQueue(orderPos: number): void
+  clearUpNext(): number
+  shuffleUpNext(): void
+  dedupeQueue(): number
+  snapshotQueue(): QueueSnapshot | null
+  restoreQueueSnapshot(q: Q.QueueState<Track> | QueueSnapshot | null): void
   jumpTo(orderPos: number): void
   updateTrack(key: string, patch: Partial<Track>): void
   clearHistory(): void
@@ -174,6 +214,7 @@ export interface RemoteView {
 
 let remote: PlayerRemote | null = null
 let beforeRemote: Pick<PlayerState, 'queue' | 'current' | 'source' | 'position' | 'duration' | 'volume' | 'muted' | 'shuffle' | 'repeat'> | null = null
+let remoteLastVolume = 0.8
 
 export const remoteActive = () => remote !== null
 
@@ -211,6 +252,7 @@ export function setPlayerRemote(r: PlayerRemote | null) {
     const localState = beforeRemote
     beforeRemote = null
     remote = null
+    remoteLastVolume = 0.8
     usePlayer.setState({ ...localState, isPlaying: false, isLoading: false, remoteName: null, remoteNear: null, buffered: 0 })
     return
   }
@@ -219,6 +261,7 @@ export function setPlayerRemote(r: PlayerRemote | null) {
 
 export function showRemote(v: RemoteView) {
   if (!remote) return
+  if (v.volume > 0) remoteLastVolume = v.volume
   usePlayer.setState({
     remoteName: v.name,
     remoteNear: v.near ?? null,
@@ -242,7 +285,9 @@ interface TrackLoad {
   startAt: number
   autoplay: boolean
   retried: boolean
+  retryStartHeard: number
   attached: boolean
+  ytWatchRecorded?: boolean
 }
 
 let activeLoad: TrackLoad | null = null
@@ -300,6 +345,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   const stopLoaded = () => {
+    flushBufferedListening()
     activeLoad = null
     pendingAdvance = null
     stopStreamWatch()
@@ -326,36 +372,141 @@ export const usePlayer = create<PlayerState>((set, get) => {
   const extendMixIfNeeded = (): Promise<void> => {
     const { source, queue } = get()
     if (source?.kind !== 'mix' || !queue || Q.hasUpcoming(queue, isPlayable, 4)) return Promise.resolve()
-    if (source.service === 'spotify' && !source.seed) return Promise.resolve()
+    if (source.service === 'spotify' && !source.seed && !source.seedPool?.length && source.mixMode !== 'discovery') {
+      return Promise.resolve()
+    }
     if (extendInFlight && extendInFlight.session === queueSession) return extendInFlight.promise
     const session = queueSession
     let promise!: Promise<void>
     promise = (async () => {
       try {
-        let incoming: Track[] = []
-        if (source.service === 'spotify' && source.seed) {
+        if (source.service === 'spotify') {
           const sp = await import('../spotify/api')
-          incoming = await sp.getTrackRadio(source.seed)
-        } else if (source.service === 'youtube') {
-          const curTrack = get().current
-          const seedVideoId =
-            (curTrack && serviceOf(curTrack) === 'youtube' ? extractVideoId(curTrack) : null) || source.seed || null
-          if (seedVideoId) {
-            const cached = useYtStreamMeta.getState().getValid(seedVideoId)
-            const resolved =
-              cached ?? (await resolveYouTubeStream({ key: `yt_${seedVideoId}`, youtubeId: seedVideoId }))
-            incoming = resolved.related
+          const nextSeed = pickNextSpotifySeed(source, queue)
+          if (nextSeed) {
+            const attemptedSeeds = [nextSeed]
+            let firstError: unknown = null
+            let rawIncoming: Track[] = []
+            try {
+              rawIncoming = await sp.getTrackRadio(nextSeed)
+            } catch (e) {
+              firstError = e
+            }
+            if (queueSession !== session) return
+            const curQ = get().queue
+            const curSource = get().source
+            if (!curQ || !curSource) return
+
+            let backupFailed = false
+            let triedBackup = false
+            let filtered: Track[]
+            if (curSource.mixMode === 'discovery') {
+              const likes = readCachedSpotifyLikes(queryClient)
+              const lastQueuedTrack = curQ.order.length ? curQ.items[curQ.order[curQ.order.length - 1]!] : null
+              let result = filterDiscoveryReplenishment(rawIncoming, {
+                queueItems: curQ.items,
+                history: get().history,
+                likes,
+                lastQueuedTrack,
+              })
+              if (firstError || result.novel.length < 5) {
+                const backupSeed = pickNextSpotifySeed(curSource, curQ, new Set(attemptedSeeds))
+                if (backupSeed) {
+                  triedBackup = true
+                  attemptedSeeds.push(backupSeed)
+                  let backupRaw: Track[] = []
+                  try {
+                    backupRaw = await sp.getTrackRadio(backupSeed)
+                  } catch {
+                    backupFailed = true
+                  }
+                  if (queueSession !== session) return
+                  rawIncoming = [...rawIncoming, ...backupRaw]
+                  const freshQ = get().queue
+                  if (!freshQ) return
+                  const freshTail = freshQ.order.length ? freshQ.items[freshQ.order[freshQ.order.length - 1]!] : null
+                  result = filterDiscoveryReplenishment(rawIncoming, {
+                    queueItems: freshQ.items,
+                    history: get().history,
+                    likes,
+                    lastQueuedTrack: freshTail,
+                  })
+                }
+              }
+              filtered = result.combined
+            } else {
+              filtered = dedupeAppend(curQ.items, rawIncoming.filter(isPlayable))
+              if (firstError || !filtered.length) {
+                const backupSeed = pickNextSpotifySeed(curSource, curQ, new Set(attemptedSeeds))
+                if (backupSeed) {
+                  triedBackup = true
+                  attemptedSeeds.push(backupSeed)
+                  let backupRaw: Track[] = []
+                  try {
+                    backupRaw = await sp.getTrackRadio(backupSeed)
+                  } catch {
+                    backupFailed = true
+                  }
+                  if (queueSession !== session) return
+                  const freshQ = get().queue
+                  if (!freshQ) return
+                  filtered = dedupeAppend(freshQ.items, backupRaw.filter(isPlayable))
+                }
+              }
+            }
+
+            if (firstError && (!triedBackup || backupFailed)) {
+              throw firstError
+            }
+
+            if (queueSession !== session) return
+            const latestQ = get().queue
+            const latestSource = get().source
+            if (!latestQ || !latestSource) return
+            const baseUsed = latestSource.usedSeeds ?? (latestSource.seed ? [latestSource.seed] : [])
+            const nextUsedSeeds = appendUsedSeeds(baseUsed, attemptedSeeds)
+            const nextSource: QueueSource = {
+              ...latestSource,
+              seed: attemptedSeeds[attemptedSeeds.length - 1] ?? latestSource.seed,
+              usedSeeds: nextUsedSeeds,
+            }
+            const more = dedupeAppend(latestQ.items, filtered.filter(isPlayable))
+            if (more.length) {
+              set({ queue: Q.append(latestQ, more), source: nextSource })
+              syncPreload()
+            } else {
+              set({ source: nextSource })
+            }
           }
         } else {
-          incoming = await vk.getStreamMix(20)
-        }
-        if (queueSession !== session) return
-        const q = get().queue
-        if (!q) return
-        const more = dedupeAppend(q.items, incoming.filter(isPlayable))
-        if (more.length) {
-          set({ queue: Q.append(q, more) })
-          syncPreload()
+          let incoming: Track[] = []
+          if (source.service === 'youtube') {
+            const curTrack = get().current
+            const seedVideoId =
+              (curTrack && serviceOf(curTrack) === 'youtube' ? extractVideoId(curTrack) : null) || source.seed || null
+            if (seedVideoId) {
+              const cached = useYtStreamMeta.getState().getValid(seedVideoId)
+              const resolved =
+                cached ?? (await resolveYouTubeStream({ key: `yt_${seedVideoId}`, youtubeId: seedVideoId }))
+              incoming = resolved.related
+            }
+          } else if (source.service === 'sc' || source.seed) {
+            // Continue a track station from its last queued track of the same service.
+            // Never accidentally switch it to the unrelated generic home mix.
+            const service = source.service ?? 'vk'
+            const tail = queue.order.slice().reverse().map(i => queue.items[i]).find(t => t && serviceOf(t) === service && t.playable)
+            if (tail) incoming = service === 'sc' ? await sc.getRelatedTracks(tail.id) : await vk.getTrackRecommendations(tail)
+          } else {
+            incoming = await vk.getStreamMix(20)
+          }
+          if (queueSession !== session) return
+          const q = get().queue
+          if (!q) return
+          const more = dedupeAppend(q.items, incoming.filter(isPlayable))
+          if (more.length) {
+            set({ queue: Q.append(q, more) })
+            syncPreload()
+          }
         }
         const adv = pendingAdvance
         if (adv && adv.session === session) {
@@ -421,6 +572,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
   }
 
   const loadCurrent = async (autoplay: boolean, startAt = 0, retried = false, overlapSec = 0) => {
+    flushBufferedListening()
     const q = get().queue
     const t = q && Q.current(q)
     if (!t) {
@@ -428,7 +580,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ current: null, position: 0, duration: 0, buffered: 0 })
       return
     }
-    const intent: TrackLoad = { key: t.key, startAt, autoplay, retried, attached: false }
+    const intent: TrackLoad = { key: t.key, startAt, autoplay, retried, retryStartHeard: 0, attached: false }
     activeLoad = intent
     currentFullyLoaded = false
     stopStreamWatch()
@@ -437,6 +589,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
     let track = t
     let scSource: ScPlaybackSource | undefined
     const service = serviceOf(t)
+    if (service !== 'youtube' && typeof engine.setPlaybackRate === 'function' && engine.playbackRate !== 1) {
+      engine.setPlaybackRate(1)
+    }
     const preloaded = service === 'spotify' || retried ? null : takePreloadedSource(t)
     // Stop the outgoing stream BEFORE starting the incoming track's waveform capture so
     // engine.stop() -> clearWaveformCapture() never wipes the new Capture instance.
@@ -470,7 +625,6 @@ export const usePlayer = create<PlayerState>((set, get) => {
         if (resolvedDuration > 0 && resolvedDuration !== get().duration) {
           set({ duration: resolvedDuration })
         }
-        useYtLocal.getState().recordWatch(track)
       } catch (e) {
         if (activeLoad !== intent) return
         journal('player', 'youtube: stream lookup failed')
@@ -535,7 +689,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
       onFailure(track, 'Трек недоступен в вашем регионе или удалён', intent.autoplay)
       return
     }
-    heard = { key: track.key, seconds: 0, last: intent.startAt, recorded: false }
+    if (retried && heard.key === track.key) {
+      intent.retryStartHeard = heard.seconds
+      heard = { ...heard, last: intent.startAt }
+    } else {
+      intent.retryStartHeard = 0
+      heard = { key: track.key, seconds: 0, last: intent.startAt, recorded: false }
+    }
     const src = get().source
     const spotifyOptions =
       service === 'spotify'
@@ -579,6 +739,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
         : rawUrl
           ? { rawUrl }
           : undefined
+    if (service !== 'youtube' && typeof engine.setPlaybackRate === 'function' && engine.playbackRate !== 1) {
+      engine.setPlaybackRate(1)
+    }
     try {
       engine.load(playUrl, intent.startAt, intent.autoplay, streamOpts)
     } catch {
@@ -689,6 +852,13 @@ export const usePlayer = create<PlayerState>((set, get) => {
     historySaver.save(history)
   }
 
+  const recordYtWatchIfStarted = (load: TrackLoad, cur: Track | null) => {
+    if (!cur || load.ytWatchRecorded || serviceOf(cur) !== 'youtube') return
+    if (!engine.playing || engine.waiting) return
+    load.ytWatchRecorded = true
+    useYtLocal.getState().recordWatch(cur)
+  }
+
   engine.on('time', () => {
     const load = engineLoad()
     if (!load) return
@@ -700,17 +870,22 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ position, duration, buffered })
     }
     const cur = st.current
+    recordYtWatchIfStarted(load, cur)
     if (!cur || cur.key !== heard.key) return
-    const elapsed = engine.playing ? heardBetween(heard.last, position) : 0
+    const rate = Number.isFinite(engine.playbackRate) && engine.playbackRate > 0 ? engine.playbackRate : 1
+    const trackElapsed = engine.playing ? heardBetween(heard.last, position, rate) : 0
+    const realElapsed = realListeningSeconds(trackElapsed, rate)
     if (engine.playing) {
-      heard.seconds += elapsed
-      if (load.retried && !engine.waiting && (heard.seconds > 2 || Math.abs(position - load.startAt) > 2)) {
+      heard.seconds += trackElapsed
+      if (load.retried && !engine.waiting && (heard.seconds - load.retryStartHeard > 2 || position > load.startAt + 2)) {
         load.retried = false
       }
     }
     heard.last = position
     const counted = !heard.recorded && heardEnough(heard.seconds, duration)
-    recordListening(serviceOf(cur), elapsed, counted, undefined, cur)
+    if (realElapsed > 0 || counted) {
+      bufferListening(serviceOf(cur), realElapsed, counted, cur)
+    }
     if (counted) {
       heard.recorded = true
       addToHistory(cur)
@@ -724,6 +899,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       serviceOf(cur) !== 'spotify' &&
       serviceOf(cur) !== 'youtube' &&
       get().repeat !== 'one' &&
+      !hasActivePassage(cur.key) &&
       realDur >= Math.max(15, crossfade * 2)
     ) {
       const rem = realDur - position
@@ -756,7 +932,10 @@ export const usePlayer = create<PlayerState>((set, get) => {
     }
   }
   engine.on('state', () => {
-    if (engineLoad()) set({ isPlaying: engine.playing })
+    const load = engineLoad()
+    if (!load) return
+    set({ isPlaying: engine.playing })
+    recordYtWatchIfStarted(load, get().current)
   })
   engine.on('loading', () => {
     const load = engineLoad()
@@ -767,8 +946,9 @@ export const usePlayer = create<PlayerState>((set, get) => {
     if (!waiting) stopStreamWatch()
     else if (cur) watchStream(load, cur)
     if (!waiting && engine.playing && cur) {
+      recordYtWatchIfStarted(load, cur)
       consecutiveFailures = 0
-      if (load.retried && (heard.seconds > 2 || engine.position > load.startAt + 2)) {
+      if (load.retried && (heard.seconds - load.retryStartHeard > 2 || engine.position > load.startAt + 2)) {
         load.retried = false
       }
     }
@@ -886,8 +1066,80 @@ export const usePlayer = create<PlayerState>((set, get) => {
       }
     },
 
-    async playRadio(track) {
+    async playSpotifyMix(initial) {
       if (remote) return
+      const token = ++selectionToken
+      try {
+        const resolved = typeof initial === 'function' ? await initial() : initial
+        if (token !== selectionToken) return
+
+        let tracks: Track[]
+        let seedPool: string[]
+        let usedSeeds: string[]
+        const label = resolved?.label?.trim() || 'Бесконечный микс'
+
+        if (resolved) {
+          tracks = resolved.tracks.filter(isPlayable)
+          seedPool = (resolved.seedPool ?? []).slice(0, 60)
+          usedSeeds = (resolved.usedSeedUris ?? []).slice(-60)
+        } else {
+          const wave = await buildSpotifyDiscoveryMix({ history: get().history })
+          if (token !== selectionToken) return
+          tracks = wave.tracks.filter(isPlayable)
+          seedPool = wave.seedPool.slice(0, 60)
+          usedSeeds = wave.usedSeedUris.slice(-60)
+        }
+
+        if (!tracks.length) {
+          toast('Не удалось подобрать треки для микса Spotify. Попробуйте ещё раз.', 'info')
+          return
+        }
+        const firstTrackUri = tracks[0]?.spotifyId ? `spotify:track:${tracks[0].spotifyId}` : undefined
+        const seed = usedSeeds[usedSeeds.length - 1] ?? seedPool[0] ?? firstTrackUri
+        get().playList(tracks, 0, {
+          shuffle: false,
+          source: {
+            kind: 'mix',
+            service: 'spotify',
+            mixMode: 'discovery',
+            label,
+            seed,
+            seedPool,
+            usedSeeds,
+          },
+        })
+      } catch (e) {
+        if (token === selectionToken) {
+          const { spotifyError } = await import('../spotify/runtime')
+          toast(spotifyError(e), 'error')
+        }
+      }
+    },
+
+    async playRadio(track) {
+      if (remote || !track.playable) return
+      const service = serviceOf(track)
+      if (service === 'vk' || service === 'sc') {
+        if (!Number.isSafeInteger(track.id) || track.id <= 0 ||
+          (service === 'vk' && (!Number.isSafeInteger(track.ownerId) || !track.ownerId))) return
+        const token = ++selectionToken
+        try {
+          const related = service === 'sc' ? await sc.getRelatedTracks(track.id) : await vk.getTrackRecommendations(track)
+          if (token !== selectionToken) return
+          const next = dedupeAppend([track], related.filter(t => t.playable && serviceOf(t) === service))
+          if (!next.length) {
+            toast('Не нашлось похожих треков', 'info')
+            return
+          }
+          get().playList([track, ...next], 0, {
+            shuffle: false,
+            source: { kind: 'mix', service, seed: track.key, label: `Микс · ${track.title}` },
+          })
+        } catch (e) {
+          if (token === selectionToken) toast(service === 'sc' ? describeScError(e) : describeError(e), 'error')
+        }
+        return
+      }
       if (serviceOf(track) === 'youtube') {
         const vid = extractVideoId(track)
         if (!vid) {
@@ -918,12 +1170,19 @@ export const usePlayer = create<PlayerState>((set, get) => {
       const token = ++selectionToken
       try {
         const sp = await import('../spotify/api')
-        const radio = await sp.getTrackRadio(`spotify:track:${id}`)
+        const seedUri = `spotify:track:${id}`
+        const radio = await sp.getTrackRadio(seedUri)
         if (token !== selectionToken) return
         const list = dedupeAppend([track], radio)
         get().playList([track, ...list], 0, {
           shuffle: false,
-          source: { kind: 'mix', label: `Радио · ${track.title}`, service: 'spotify', seed: `spotify:track:${id}` },
+          source: {
+            kind: 'mix',
+            label: `Радио · ${track.title}`,
+            service: 'spotify',
+            seed: seedUri,
+            usedSeeds: [seedUri],
+          },
         })
       } catch (e) {
         if (token === selectionToken) toast(e instanceof Error ? e.message : 'Не удалось запустить радио по треку', 'error')
@@ -941,6 +1200,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         : isPlaying || Boolean(load?.autoplay && (!load.attached || engine.waiting))
       if (allow(playing ? 'pause' : 'resume')) {
         selectionToken++
+        if (playing) flushBufferedListening()
         setPlayback(!playing)
       }
     },
@@ -954,6 +1214,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (remote) return remote.pause()
       if (allow('pause')) {
         selectionToken++
+        flushBufferedListening()
         setPlayback(false)
       }
     },
@@ -996,6 +1257,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (load && !load.attached) load.startAt = sec
       set({ position: sec })
       if (load?.attached) {
+        flushBufferedListening()
         heard.last = sec
         engine.seek(sec)
       }
@@ -1011,7 +1273,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       if (!Number.isFinite(v)) return
       const volume = Math.min(1, Math.max(0, v))
       if (remote) {
-        set({ volume })
+        if (volume > 0) remoteLastVolume = volume
+        set({ volume, muted: volume === 0 })
         return remote.setVolume(volume)
       }
       volumeModified = true
@@ -1025,7 +1288,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     toggleMute() {
-      if (remote) return
+      if (remote) {
+        const cur = get().volume
+        if (get().muted || cur === 0) {
+          return get().setVolume(remoteLastVolume > 0 ? remoteLastVolume : 0.5)
+        }
+        remoteLastVolume = cur
+        return get().setVolume(0)
+      }
       if (get().volume === 0) return get().setVolume(lastVolume)
       volumeModified = true
       const muted = !get().muted
@@ -1054,6 +1324,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     playNext(tracks) {
       if (remote) return toast('Очередь на другом устройстве отсюда пока не меняется', 'info')
+      if (!allow('mode')) return
       const q = get().queue
       if (!q || !q.order.length) return get().playList(tracks, 0)
       set({ queue: Q.insertNext(q, tracks) })
@@ -1063,6 +1334,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     addToQueue(tracks) {
       if (remote) return toast('Очередь на другом устройстве отсюда пока не меняется', 'info')
+      if (!allow('mode')) return
       const q = get().queue
       if (!q || !q.order.length) return get().playList(tracks, 0)
       set({ queue: Q.append(q, tracks) })
@@ -1071,10 +1343,24 @@ export const usePlayer = create<PlayerState>((set, get) => {
     },
 
     removeFromQueue(orderPos) {
-      if (remote) return
+      if (remote) return null
+      if (!allow('mode')) return null
       const q = get().queue
-      if (!q) return
+      if (!q) return null
       const wasCurrent = orderPos === q.pos
+      const removedIdx = q.order[orderPos]
+      const removedTrack = removedIdx !== undefined ? q.items[removedIdx] : undefined
+      const entry: RemovedQueueEntry | null =
+        !wasCurrent && removedTrack
+          ? {
+              track: removedTrack,
+              index: orderPos,
+              wasAfterCurrent: orderPos > q.pos,
+              prevKey: orderPos > 0 ? q.items[q.order[orderPos - 1]]?.key : undefined,
+              nextKey: orderPos + 1 < q.order.length ? q.items[q.order[orderPos + 1]]?.key : undefined,
+              session: queueSession,
+            }
+          : null
       const autoplay = currentLoad()?.autoplay ?? false
       const n = Q.removeAt(q, orderPos)
       set({ queue: n.order.length ? n : null })
@@ -1083,10 +1369,43 @@ export const usePlayer = create<PlayerState>((set, get) => {
         void loadCurrent(autoplay)
       }
       else syncPreload()
+      return entry
+    },
+
+    restoreRemovedTrack(entry) {
+      if (remote || !allow('mode') || entry.session !== queueSession) return
+      const q = get().queue
+      if (!q) return
+      let at: number | null = null
+      const findNeighbor = (restrictSide: boolean): number | null => {
+        if (entry.nextKey) {
+          for (let p = 0; p < q.order.length; p++) {
+            if (restrictSide && (entry.wasAfterCurrent ? p <= q.pos : p > q.pos)) continue
+            if (q.items[q.order[p]]?.key === entry.nextKey) return p
+          }
+        }
+        if (entry.prevKey) {
+          for (let p = 0; p < q.order.length; p++) {
+            if (restrictSide && (entry.wasAfterCurrent ? p < q.pos : p >= q.pos)) continue
+            if (q.items[q.order[p]]?.key === entry.prevKey) return p + 1
+          }
+        }
+        return null
+      }
+      at = findNeighbor(true) ?? findNeighbor(false)
+      if (at === null) {
+        at = entry.wasAfterCurrent
+          ? Math.max(q.pos + 1, Math.min(entry.index, q.order.length))
+          : Math.max(0, Math.min(entry.index, q.pos))
+      }
+      const nextQ = Q.insertAt(q, entry.track, at)
+      set({ queue: { ...nextQ, repeat: get().repeat, shuffle: get().shuffle } })
+      syncPreload()
     },
 
     moveInQueue(from, to) {
       if (remote) return
+      if (!allow('mode')) return
       const q = get().queue
       if (q) {
         set({ queue: Q.move(q, from, to) })
@@ -1096,11 +1415,72 @@ export const usePlayer = create<PlayerState>((set, get) => {
 
     playNextFromQueue(orderPos) {
       if (remote) return
+      if (!allow('mode')) return
       const q = get().queue
       if (!q || orderPos === q.pos) return
       set({ queue: Q.moveNext(q, orderPos) })
       syncPreload()
       toast('Будет следующим', 'queue')
+    },
+
+    clearUpNext() {
+      if (remote) return 0
+      if (!allow('mode')) return 0
+      const q = get().queue
+      if (!q) return 0
+      const removed = Math.max(0, q.order.length - q.pos - 1)
+      if (!removed) return 0
+      set({ queue: Q.clearUpcoming(q) })
+      syncPreload()
+      return removed
+    },
+
+    shuffleUpNext() {
+      if (remote) return
+      if (!allow('mode')) return
+      const q = get().queue
+      if (!q) return
+      set({ queue: Q.shuffleUpcoming(q) })
+      syncPreload()
+    },
+
+    dedupeQueue() {
+      if (remote) return 0
+      if (!allow('mode')) return 0
+      const q = get().queue
+      if (!q) return 0
+      const { queue: nextQueue, removed } = Q.dedupeUpcoming(q, (t) => t.key)
+      if (!removed) return 0
+      set({ queue: nextQueue })
+      syncPreload()
+      return removed
+    },
+
+    snapshotQueue() {
+      const q = get().queue
+      return q ? { queue: q, session: queueSession } : null
+    },
+
+    restoreQueueSnapshot(input) {
+      if (remote) return
+      if (!allow('mode')) return
+      if (!input) {
+        set({ queue: null })
+        syncPreload()
+        return
+      }
+      const isTagged = 'session' in input && 'queue' in input
+      if (isTagged && input.session !== queueSession) return
+      const q = isTagged ? input.queue : input
+      const cur = get().current
+      let aligned = q
+      if (cur && Q.current(q)?.key !== cur.key) {
+        const curPos = q.order.findIndex((i) => q.items[i]?.key === cur.key)
+        if (curPos < 0) return
+        aligned = { ...q, pos: curPos }
+      }
+      set({ queue: { ...aligned, repeat: get().repeat, shuffle: get().shuffle } })
+      syncPreload()
     },
 
     jumpTo(orderPos) {
@@ -1128,6 +1508,8 @@ export const usePlayer = create<PlayerState>((set, get) => {
       set({ history: [] })
       historySaver.save([])
       historySaver.flush()
+      useYtLocal.getState().clearHistory()
+      void queryClient.invalidateQueries({ queryKey: ['yt-section', 'history'] })
     },
   }
 })
@@ -1175,9 +1557,14 @@ export async function initPlayer() {
   // The app can already accept playback commands while the persisted state is being read.
   if (queue && saved) {
     const track = Q.current(queue)
-    const source: QueueSource | null = saved.source?.kind === 'mix' && saved.source.service === 'spotify' && !saved.source.seed
-      ? { ...saved.source, kind: 'list', label: 'Spotify' }
-      : saved.source
+    const source: QueueSource | null =
+      saved.source?.kind === 'mix' &&
+      saved.source.service === 'spotify' &&
+      !saved.source.seed &&
+      !saved.source.seedPool?.length &&
+      saved.source.mixMode !== 'discovery'
+        ? { ...saved.source, kind: 'list', label: 'Spotify' }
+        : saved.source
     usePlayer.setState({
       queue,
       current: track,
@@ -1205,9 +1592,8 @@ export async function initPlayer() {
       sessionSaver.save(snapshot())
     }
   })
-  window.addEventListener('beforeunload', () => {
+  registerBeforeUnload(() => {
+    flushBufferedListening()
     if (!remote) sessionSaver.save(snapshot())
-    sessionSaver.flush()
-    historySaver.flush()
   })
 }

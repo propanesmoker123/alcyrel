@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, AudioLines, CirclePause, ListEnd, ListMusic, ListPlus, LocateFixed, X } from 'lucide-react'
+import { ArrowDown, ArrowUp, AudioLines, CirclePause, ListEnd, ListFilter, ListMusic, ListPlus, LocateFixed, MoreHorizontal, Shuffle, Trash2, X } from 'lucide-react'
 import { useReducedMotion } from 'motion/react'
 import { Fragment, memo, useContext, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { Artwork } from '../components/Artwork'
@@ -10,7 +10,7 @@ import { useSettings } from '../lib/settings'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { remainingSeconds } from '../player/logic'
 import { current, movedPosition, type QueueState } from '../player/queue'
-import { usePlayer } from '../player/store'
+import { usePlayer, type QueueSnapshot } from '../player/store'
 import { serviceOf, type Track } from '../vk/models'
 import { QueueVisual } from './QueueEffects'
 import { ArtworkOnly } from './galleryState'
@@ -20,6 +20,8 @@ import {
   queueViewport, remainingMinutes, ROW, VIRTUAL_THRESHOLD, type QueueBookmark,
 } from './queuePresentation'
 import { useSheet } from './sheetStore'
+import { showMenu } from './menu'
+import { toast } from './toast'
 import { openTrackMenu } from './trackActions'
 import { useUi } from './ui'
 import { useQueueDrag } from './useQueueDrag'
@@ -70,17 +72,87 @@ function QueueHeader({ queue, locate, finder }: {
   const time = minutes ? formatLongDuration(minutes * 60) : ''
   const size = order.length.toLocaleString('ru')
   const unit = pluralRu(order.length, 'трек', 'трека', 'треков')
+  const currentNum = (pos + 1).toLocaleString('ru')
+  const remainingTracks = Math.max(0, order.length - pos)
+  const remainingUnit = pluralRu(remainingTracks, 'трек', 'трека', 'треков')
   const save = () => useSheet.getState().open({ kind: 'save-queue', tracks: order.map((index) => queue.items[index]) })
+  const upcoming = Math.max(0, order.length - pos - 1)
+  const openManageMenu = (e: React.MouseEvent<HTMLButtonElement>) => {
+    const { shuffleUpNext, dedupeQueue, clearUpNext, snapshotQueue, restoreQueueSnapshot } = usePlayer.getState()
+    const undoSnapshot = (prev: QueueSnapshot | null) => {
+      if (!prev) return undefined
+      let undone = false
+      return {
+        label: 'Отменить',
+        run: () => {
+          if (undone) return
+          undone = true
+          restoreQueueSnapshot(prev)
+        },
+      }
+    }
+    showMenu(e, [
+      {
+        label: 'Перемешать далее',
+        icon: <Shuffle size={16} />,
+        disabled: upcoming < 2,
+        onSelect: () => {
+          const prev = snapshotQueue()
+          shuffleUpNext()
+          toast('Оставшаяся очередь перемешана', 'queue', undoSnapshot(prev))
+        },
+      },
+      {
+        label: 'Убрать дубликаты',
+        icon: <ListFilter size={16} />,
+        disabled: upcoming < 1,
+        onSelect: () => {
+          const prev = snapshotQueue()
+          const removed = dedupeQueue()
+          if (removed > 0) {
+            toast(`Убрано дубликатов: ${removed}`, 'removed', undoSnapshot(prev))
+          } else {
+            toast('Дубликатов в очереди нет', 'info')
+          }
+        },
+      },
+      {
+        label: 'Очистить далее',
+        icon: <Trash2 size={16} />,
+        danger: true,
+        disabled: upcoming < 1,
+        onSelect: () => {
+          const prev = snapshotQueue()
+          const removed = clearUpNext()
+          if (removed > 0) {
+            toast(
+              `Очищено далее: ${removed} ${pluralRu(removed, 'трек', 'трека', 'треков')}`,
+              'removed',
+              undoSnapshot(prev),
+            )
+          }
+        },
+      },
+    ])
+  }
   return (
     <>
       <div className={s.headerText}>
-        <h2 className="truncate" title={source}>{source || 'Очередь'}</h2>
+        <h2 className="truncate" data-tip={source}>{source || 'Очередь'}</h2>
         <div className={s.headerMeta} data-long={order.length >= 1000 || undefined}>
-          <span title={size + ' ' + unit}>{size}<span className={s.unit}> {unit}</span></span>
+          {pos > 0 ? (
+            <span data-tip={`Трек ${currentNum} из ${size} · всего ${size} ${unit}`}>
+              {currentNum}<span className={s.posWord}> из </span><span className={s.posSlash} aria-hidden>/</span>{size}
+            </span>
+          ) : (
+            <span data-tip={size + ' ' + unit}>{size}<span className={s.unit}> {unit}</span></span>
+          )}
           {time && <>
             <span aria-hidden>·</span>
-            <span className={s.remaining} title={'Осталось ' + time + ' без учёта повторов и пауз'}>
-              <span className={s.remainingPrefix}>Осталось </span>{time}
+            <span className={s.remaining} data-tip={`Осталось ${time} (${remainingTracks} ${remainingUnit}) без учёта повторов и пауз`}>
+              <span className={s.remainingPrefix}>Осталось </span>
+              <span className={s.remainingShort} aria-hidden>ост. </span>
+              {time}
             </span>
           </>}
         </div>
@@ -91,6 +163,9 @@ function QueueHeader({ queue, locate, finder }: {
       </IconButton>
       <IconButton size={32} label="Сохранить очередь в плейлист" onClick={save}>
         <ListPlus size={18} aria-hidden />
+      </IconButton>
+      <IconButton size={32} label="Управление очередью" title="Управление очередью" onClick={openManageMenu}>
+        <MoreHorizontal size={17} aria-hidden />
       </IconButton>
     </>
   )
@@ -120,7 +195,7 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
   const lowPower = useSettings((st) => st.lowPower)
   const preset = useSettings((st) => st.queueEffect)
   const still = Boolean(useReducedMotion()) || lowPower || preset === 'off'
-  const { jumpTo, removeFromQueue, moveInQueue, playNextFromQueue } = usePlayer.getState()
+  const { jumpTo, removeFromQueue, restoreRemovedTrack, moveInQueue, playNextFromQueue } = usePlayer.getState()
   const list = useRef<HTMLOListElement>(null)
   const order = queue?.order
   const playPos = queue?.pos ?? 0
@@ -287,7 +362,7 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
                 data-unavailable={!available || undefined} data-can-drag={canDrag || undefined}
                 aria-current={active ? 'true' : undefined} aria-posinset={index + 1} aria-setsize={count}
                 aria-keyshortcuts={canDrag ? 'Alt+ArrowUp Alt+ArrowDown' + (available && !active ? ' Shift+Enter' : '') : undefined}
-                title={available ? t.title + ' · ' + t.artist : 'Трек недоступен'}
+                data-tip={available ? t.title + ' · ' + t.artist : 'Трек недоступен'}
                 onPointerDown={(e) => begin(e, index)}
                 onClick={(e) => { if (!ignoreClick.current && e.detail <= 1) play() }}
                 onContextMenu={(e) => {
@@ -325,7 +400,7 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
                   </>
                 ) : (
                   <div className={s.trailing}>
-                    <span className={s.duration} title={time === '—' ? 'Длительность неизвестна' : undefined}>{time}</span>
+                    <span className={s.duration} data-tip={time === '—' ? 'Длительность неизвестна' : undefined}>{time}</span>
                     {available && index !== pos + 1 && (
                       <IconButton className={s.next} size={28}
                         label="Воспроизвести следующим" title="Воспроизвести следующим · Shift + Enter"
@@ -339,7 +414,18 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
                       const live = usePlayer.getState().queue
                       if (!live || live.order !== order || live.pos === index || drag) return
                       capture()
-                      removeFromQueue(index)
+                      const removed = removeFromQueue(index)
+                      if (removed) {
+                        let undone = false
+                        toast(`Убрано: ${t.title}`, 'removed', {
+                          label: 'Отменить',
+                          run: () => {
+                            if (undone) return
+                            undone = true
+                            restoreRemovedTrack(removed)
+                          },
+                        })
+                      }
                       if (!e.detail) focusRow(Math.min(index, count - 2))
                     }}>
                       {removeIcon}

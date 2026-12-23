@@ -1,4 +1,5 @@
 .wrap {
+  --settings-ui: 'Segoe UI Variable Text', 'Segoe UI', var(--font);
   max-width: 1180px;
   margin-inline: auto;
   container: settings / inline-size;
@@ -29,7 +30,8 @@
   height: 36px;
   padding: 0 10px;
   border-radius: 9px;
-  font: 500 13px/1 var(--font);
+  font: 460 14px/18px var(--settings-ui);
+  letter-spacing: normal;
   color: var(--label-2);
   white-space: nowrap;
   cursor: pointer;
@@ -44,21 +46,22 @@
 .navBtn[aria-selected='true'] {
   background: var(--accent-soft);
   color: var(--accent-text);
-  font-weight: 550;
+  font-weight: 530;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), inset 0 0.5px 0 rgba(255, 255, 255, 0.1);
 }
 .navBtn[aria-selected='true'] svg {
   color: var(--accent-text);
 }
 
-@container settings (max-width: 820px) {
+@container settings (max-width: 960px) {
   .navBtn svg { display: none; }
-  .navBtn { padding: 0 5px; font-size: 12.5px; }
+  .navBtn { padding: 0 5px; font-size: 13px; }
   .nav { gap: 2px; }
 }
-@container settings (max-width: 571px) {
-  .nav { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .navBtn { white-space: normal; line-height: 1.25; }
+@container settings (max-width: 700px) {
+  .nav { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .navBtn { grid-column: span 3; white-space: normal; line-height: 1.25; }
+  .navBtn:nth-child(n+5) { grid-column: span 4; }
 }
 .panel {
   min-width: 0;
@@ -415,6 +418,204 @@
   background: rgba(255, 255, 255, 0.08);
   box-shadow: inset 0 0 0 1.5px var(--accent);
 }
+/* Use Windows text metrics at small sizes, including the examples and switches. */
+.panel[data-page='network'] {
+  --proxy-gutter: clamp(16px, 2.2cqw, 24px);
+  --proxy-caption: 400 14px/20px var(--settings-ui);
+  --proxy-muted: #b7bac9;
+  --proxy-ink: #eff1f8;
+  font: 400 15px/21px var(--settings-ui);
+  color: var(--proxy-ink);
+  letter-spacing: normal;
+  font-synthesis: none;
+  text-rendering: auto;
+}
+.proxyHeader {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 14px;
+  padding: 20px var(--proxy-gutter);
+  background: linear-gradient(105deg, color-mix(in oklab, var(--accent-soft) 64%, transparent), transparent 68%);
+}
+.proxyMark {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 14px;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  box-shadow: var(--mat-edge);
+}
+.proxyHeader .groupTitle {
+  font: 560 20px/26px var(--settings-ui);
+  color: var(--proxy-ink);
+  letter-spacing: normal;
+}
+.proxyHeader .rowSub, .panel[data-page='network'] .modeNotice {
+  font: var(--proxy-caption);
+  color: var(--proxy-muted);
+  text-wrap: pretty;
+}
+.proxyHeader .expandChoice { padding: 4px; border-radius: 12px; }
+.proxyHeader .expandChoice label {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+  font: 480 14px/19px var(--settings-ui);
+  white-space: nowrap;
+}
+.proxyBody {
+  padding: 19px var(--proxy-gutter) 20px;
+  border-top: 1px solid var(--separator-soft);
+}
+.proxyHeading {
+  display: flex;
+  align-items: baseline;
+  gap: 9px;
+  margin: 0 0 10px;
+  font: 540 17px/23px var(--settings-ui);
+}
+.proxyHeading span {
+  color: var(--proxy-muted);
+  font: var(--proxy-caption);
+  font-variant-numeric: tabular-nums;
+}
+.proxyEndpoint {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+}
+.proxyEndpoint > button, .proxyFooter > button {
+  min-width: 138px;
+  height: 40px;
+  border-radius: var(--r-md);
+  font: 520 15px/20px var(--settings-ui);
+}
+.proxyEndpoint > button { color: var(--proxy-ink); }
+.proxyFooter > button:disabled {
+  opacity: 1;
+  background: var(--fill-4);
+  color: var(--label-3);
+}
+.proxyAddress { position: relative; min-width: 0; }
+.proxyAddress input {
+  width: 100%;
+  height: 40px;
+  padding: 0 43px 0 13px;
+  border-radius: var(--r-md);
+  font: 400 15px/21px var(--settings-ui);
+  color: var(--proxy-ink);
+  background: #0c0c142e;
+  box-shadow: inset 0 0 0 1px #ffffff20;
+}
+.proxyAddress input::placeholder { color: #a4a8ba; }
+.proxyAddress input::-ms-reveal { display: none; }
+.proxyAddress input[aria-invalid='true'] { box-shadow: inset 0 0 0 1.5px #ffadaa; }
+.proxyAddress button { position: absolute; right: 3px; top: 3px; color: var(--label-2); }
+.proxyAddress .timerError { display: block; margin-top: 6px; line-height: 18px; }
+.proxyHelp {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 12px;
+  margin: 8px 0 21px;
+  color: var(--proxy-muted);
+  font: var(--proxy-caption);
+}
+.proxyHelp span + span::before { content: '·'; margin-right: 12px; }
+.proxyHelp code { color: #ced1df; font: inherit; overflow-wrap: anywhere; }
+.proxyServices, .proxyFields {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.proxyService {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 14px;
+  border-radius: var(--r-lg);
+  background: #ffffff09;
+  box-shadow: inset 0 0 0 1px #ffffff10;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+.proxyService:has(:enabled), .proxyService button:enabled { cursor: pointer; }
+.proxyService:has(:enabled):hover { background: #ffffff10; }
+.proxyService > span:first-child { display: flex; }
+.proxyServiceText {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  color: var(--proxy-muted);
+  font: 400 13.5px/18px var(--settings-ui);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.proxyServiceText > span:first-child {
+  font: 520 16px/21px var(--settings-ui);
+  color: var(--proxy-ink);
+}
+.proxyOverrides, .proxyFooter { border-top: 1px solid var(--separator-soft); }
+.proxyOverrides > summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  padding: 16px var(--proxy-gutter);
+  font: 480 15px/21px var(--settings-ui);
+}
+.proxyOverrides > summary svg { color: var(--label-2); flex: none; }
+.proxyOverrides > summary svg:last-child { margin-left: auto; }
+.proxyOverrides > summary:hover { background: #ffffff06; }
+.proxyOverrides > summary:focus-visible { outline: 2px solid var(--accent-text); outline-offset: -3px; }
+.proxyOverrides[open] > summary svg:last-child { transform: rotate(180deg); }
+.proxyFields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px 20px;
+  padding: 3px var(--proxy-gutter) 20px;
+}
+.proxyFields label { display: block; margin-bottom: 6px; font: 480 14px/20px var(--settings-ui); }
+.proxyFooter {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px var(--proxy-gutter);
+  background: #08081130;
+  font: var(--proxy-caption);
+  color: var(--proxy-muted);
+}
+.proxySuccess, .proxyFailure { display: inline-flex; gap: 4px; align-items: center; }
+.proxySuccess { color: #82dbb1; }
+.proxyFailure, .proxyErrors { color: #ffadaa; }
+.proxyErrors { display: grid; gap: 4px; margin-top: 12px; font: var(--proxy-caption); text-wrap: pretty; }
+.proxyErrors strong { font-weight: 540; }
+.panel[data-page='network'] .timerError { font: var(--proxy-caption); }
+.proxyPending { display: flex; align-items: center; gap: 8px; }
+.proxyPending::before { content: ''; width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent-text); }
+.panel[data-page='network'] .deviceBanner { flex-wrap: wrap; font: 450 15px/21px var(--settings-ui); }
+.panel[data-page='network'] .deviceBanner button { font: 520 14px/20px var(--settings-ui); }
+.panel[data-page='network'] .deviceBanner .rowText { flex: 1 1 220px; }
+@container settings (max-width: 1030px) {
+  .proxyServices { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container settings (max-width: 700px) {
+  .proxyHeader { grid-template-columns: auto minmax(0, 1fr); padding-block: 16px; }
+  .proxyHeader .expandChoice { grid-column: 1 / -1; }
+  .proxyHeader .expandChoice label { flex: 1; }
+  .proxyHelp { flex-direction: column; }
+  .proxyHelp span + span::before { content: none; }
+}
+@container settings (max-width: 535px) {
+  .proxyServices, .proxyFields, .proxyEndpoint { grid-template-columns: minmax(0, 1fr); }
+  .proxyService { padding: 10px 12px; }
+  .proxyServices { gap: 7px; }
+  .proxyFooter > button { min-width: 0; }
+}
 .timer, .minutes, .countdown {
   display: flex;
   align-items: center;
@@ -658,9 +859,11 @@
   .versionCard .accountIcon { width: 44px; height: 44px; }
   .versionCard .rowTitle { font-size: 21px; }
 }
+@container settings (max-width: 700px) {
+  .panel :is(button, input, select, [role='slider'], [data-setting]) { scroll-margin-top: calc(var(--titlebar-h) + 105px); }
+}
 @container settings (max-width: 575px) {
   .timer { max-width: 100%; justify-content: flex-start; }
-  .panel :is(button, input, select, [role='slider'], [data-setting]) { scroll-margin-top: calc(var(--titlebar-h) + 105px); }
   .kbd { min-width: 150px; }
   .groupTitle { font-size: 16.5px; }
 }

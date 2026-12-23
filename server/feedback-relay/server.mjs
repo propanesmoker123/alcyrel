@@ -175,6 +175,8 @@ export function createRelayStore(stateFile = '') {
 
   let state = empty()
   let lastPersistErrAt = 0
+  let flushPending = false
+  let flushInFlight = Promise.resolve()
 
   if (stateFile) {
     try {
@@ -197,17 +199,16 @@ export function createRelayStore(stateFile = '') {
     }
   }
 
-  function flush() {
-    if (!stateFile) return
-    const tmp = `${stateFile}.${process.pid}.tmp`
+  async function writeSnapshotAsync(serialized) {
+    const tmp = `${stateFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
     try {
       const dir = path.dirname(stateFile)
-      fs.mkdirSync(dir, { recursive: true })
-      fs.writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 })
-      fs.renameSync(tmp, stateFile)
+      await fs.promises.mkdir(dir, { recursive: true })
+      await fs.promises.writeFile(tmp, serialized, { mode: 0o600 })
+      await fs.promises.rename(tmp, stateFile)
     } catch (err) {
       try {
-        fs.rmSync(tmp, { force: true })
+        await fs.promises.rm(tmp, { force: true })
       } catch {}
       const now = Date.now()
       if (now - lastPersistErrAt >= 30_000) {
@@ -215,6 +216,24 @@ export function createRelayStore(stateFile = '') {
         console.error(`[relay-store] persist error (${stateFile}): ${err?.message || err}`)
       }
     }
+  }
+
+  function flush() {
+    if (!stateFile) return
+    if (flushPending) return
+    flushPending = true
+    flushInFlight = flushInFlight.then(async () => {
+      flushPending = false
+      const serialized = JSON.stringify(state)
+      await writeSnapshotAsync(serialized)
+    })
+  }
+
+  function touchClientLru(clientId) {
+    if (!Object.hasOwn(state.clientTokens, clientId)) return
+    const val = state.clientTokens[clientId]
+    delete state.clientTokens[clientId]
+    state.clientTokens[clientId] = val
   }
 
   function trimObject(obj, limit) {
@@ -248,22 +267,28 @@ export function createRelayStore(stateFile = '') {
     },
     setOwnerChatId(cid) {
       const clean = cid ? String(cid) : ''
-      if (clean && clean !== state.ownerChatId) {
+      // Once a numeric ownerChatId is pinned, never overwrite it from a mutable @username match.
+      if (clean && !state.ownerChatId) {
         state.ownerChatId = clean
         flush()
       }
     },
-    verifyOrRegisterClient(clientId, token) {
+    async waitForFlush() {
+      await flushInFlight
+    },
+    verifyOrRegisterClient(clientId, token, maxClients = MAX_CLIENTS) {
       if (!clientId) return { ok: true, registered: false }
       const incomingHash = hashToken(token)
       const existing = Object.hasOwn(state.clientTokens, clientId) ? state.clientTokens[clientId] : undefined
       if (typeof existing === 'string' && existing) {
-        return { ok: safeEqualHex(existing, incomingHash), registered: true }
+        const matched = safeEqualHex(existing, incomingHash)
+        if (matched) touchClientLru(clientId)
+        return { ok: matched, registered: true }
       }
       // A new token must never inherit reports or replies from an older registration.
       removeClientData(clientId)
       state.clientTokens[clientId] = incomingHash
-      for (const evicted of trimObject(state.clientTokens, MAX_CLIENTS)) {
+      for (const evicted of trimObject(state.clientTokens, maxClients)) {
         removeClientData(evicted)
       }
       flush()
@@ -273,7 +298,9 @@ export function createRelayStore(stateFile = '') {
       if (!clientId || !token) return 'invalid'
       const existing = Object.hasOwn(state.clientTokens, clientId) ? state.clientTokens[clientId] : undefined
       if (typeof existing !== 'string' || !existing) return 'unknown'
-      return safeEqualHex(existing, hashToken(token)) ? 'ok' : 'mismatch'
+      const matched = safeEqualHex(existing, hashToken(token))
+      if (matched) touchClientLru(clientId)
+      return matched ? 'ok' : 'mismatch'
     },
     recordReport({ reportId, clientId, kind, message, messageIds }) {
       const entry = {
@@ -439,7 +466,11 @@ function isOwnerMessage(msg, configuredChatId, knownOwnerChatId) {
   if (/^-?\d+$/.test(expected)) {
     return cid === expected
   }
-  if (knownOwnerChatId && cid === String(knownOwnerChatId)) return true
+  // Once a numeric ownerChatId has been bound, disable @username fallback so a handle takeover
+  // can never hijack owner commands or overwrite ownerChatId.
+  if (knownOwnerChatId) {
+    return cid === String(knownOwnerChatId)
+  }
   if (expected.startsWith('@')) {
     const handle = expected.slice(1).toLowerCase()
     if (msg?.chat?.username?.toLowerCase() === handle) return true

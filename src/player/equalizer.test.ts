@@ -18,12 +18,16 @@ vi.mock('../player/store', () => ({
 import { EqualizerPopover } from '../components/EqualizerPopover'
 import {
   computeAutoGainDb,
+  computeYtEqDockLayout,
   EQ_FREQUENCIES,
   EQ_PRESETS,
   isEqualizerActive,
+  isYtWebviewEqDocked,
+  markEqualizerOutsideDismiss,
   normalizationGain,
   sampleResponseCurveDb,
   useEqualizer,
+  wasEqualizerJustDismissed,
 } from './equalizer'
 
 describe('equalizer store, DSP math, and popover SSR', () => {
@@ -138,10 +142,115 @@ describe('equalizer store, DSP math, and popover SSR', () => {
     expect(tauriBuildRs).toContain('"audio_stream_register"')
     expect(tauriBuildRs).toContain('"yt_subscribe"')
     expect(tauriBuildRs).toContain('"window_is_fullscreen"')
+    expect(tauriBuildRs).toContain('"app_quit_ready"')
+    expect(tauriBuildRs).toContain('"secret_store_get"')
+    expect(tauriBuildRs).toContain('"secret_store_set"')
+    expect(tauriBuildRs).toContain('"deep_link_take_app_link"')
     expect(cap.permissions).toContain('allow-audio-stream-register')
     expect(cap.permissions).toContain('allow-yt-subscribe')
     expect(cap.permissions).toContain('allow-window-is-fullscreen')
+    expect(cap.permissions).toContain('allow-app-quit-ready')
+    expect(cap.permissions).toContain('allow-secret-store-get')
+    expect(cap.permissions).toContain('allow-secret-store-set')
+    expect(cap.permissions).toContain('allow-deep-link-take-app-link')
 
     expect(eqPopoverCss).toMatch(/\.presetsRow\s*\{[^}]*flex-wrap:\s*wrap/s)
+  })
+
+  test('YouTube WebView2 equalizer docking reserves strict non-overlapping space across desktop widths', () => {
+    for (const vw of [760, 960, 1080, 1240, 1440, 1920, 2560]) {
+      const dock = computeYtEqDockLayout(vw)
+      const videoRightBound = vw - dock.reserveRight
+      expect(dock.panelWidth).toBeGreaterThanOrEqual(300)
+      expect(dock.panelWidth).toBeLessThanOrEqual(620)
+      expect(dock.panelLeft + dock.panelWidth + dock.rightMargin).toBe(vw)
+      expect(videoRightBound).toBeLessThanOrEqual(dock.panelLeft - dock.gap)
+      expect(dock.compact).toBe(dock.panelWidth < 530)
+    }
+
+    expect(
+      isYtWebviewEqDocked({
+        eqOpen: true,
+        nowPlaying: true,
+        audioOnly: false,
+        currentService: 'youtube',
+        currentUrl: 'yt-webview:45Z8enCX3yM',
+      }),
+    ).toBe(true)
+    expect(
+      isYtWebviewEqDocked({
+        eqOpen: true,
+        nowPlaying: true,
+        audioOnly: true,
+        currentService: 'youtube',
+        currentUrl: 'yt-webview:45Z8enCX3yM',
+      }),
+    ).toBe(false)
+    expect(
+      isYtWebviewEqDocked({
+        eqOpen: true,
+        nowPlaying: true,
+        audioOnly: false,
+        currentService: 'youtube',
+        currentUrl: 'http://ytstream.localhost/yt/stream/abc',
+      }),
+    ).toBe(false)
+    expect(
+      isYtWebviewEqDocked({
+        eqOpen: false,
+        nowPlaying: true,
+        audioOnly: false,
+        currentService: 'youtube',
+        currentUrl: 'yt-webview:45Z8enCX3yM',
+      }),
+    ).toBe(false)
+    // Stays docked when track.url is transiently absent during switch or resolved via streamCache meta
+    expect(
+      isYtWebviewEqDocked({
+        eqOpen: true,
+        nowPlaying: true,
+        audioOnly: false,
+        currentService: 'youtube',
+        currentUrl: undefined,
+        metaAudioUrl: 'yt-webview:45Z8enCX3yM',
+      }),
+    ).toBe(true)
+    expect(
+      isYtWebviewEqDocked({
+        eqOpen: true,
+        nowPlaying: true,
+        audioOnly: false,
+        currentService: 'youtube',
+        currentUrl: undefined,
+        wasWebviewFallback: true,
+        isLoading: true,
+      }),
+    ).toBe(true)
+    expect(
+      isYtWebviewEqDocked({
+        eqOpen: true,
+        nowPlaying: true,
+        audioOnly: false,
+        currentService: 'youtube',
+        currentUrl: undefined,
+        wasWebviewFallback: true,
+        isLoading: false,
+      }),
+    ).toBe(false)
+  })
+
+  test('closing EqualizerPopover never triggers YouTube WebView2 overlay blocking', () => {
+    const ytStageSrc = readFileSync(new URL('../youtube/YouTubeVideoStage.tsx', import.meta.url), 'utf8')
+    const eqPopSrc = readFileSync(new URL('../components/EqualizerPopover.tsx', import.meta.url), 'utf8')
+    expect(eqPopSrc).toContain('data-eq-popover="true"')
+    expect(ytStageSrc).toContain("!eqOpenNow && node.closest('[data-eq-popover=\"true\"]')")
+    expect(ytStageSrc).toContain('data-yt-native-viewport=')
+  })
+
+  test('outside equalizer dismiss suppresses immediate click-through video toggle and expires cleanly', () => {
+    markEqualizerOutsideDismiss(1000)
+    expect(wasEqualizerJustDismissed(1050)).toBe(true)
+    expect(wasEqualizerJustDismissed(1350)).toBe(true)
+    expect(wasEqualizerJustDismissed(1400)).toBe(false)
   })
 })

@@ -5,6 +5,7 @@ import { IconPassage } from '../components/Icons'
 import { OPEN_PANEL_FIND } from '../components/PanelFind'
 import { cycleDialogFocus } from '../components/useModalFocus'
 import { choiceIndex } from '../lib/choiceNavigation'
+import { isFindKey } from '../lib/panelFind'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { playerBinding, type PlayerAction } from './playerBindings'
 import s from './PlayerGuide.module.css'
@@ -146,7 +147,11 @@ export function PlayerGuide(props: Props) {
       if (!event.repeat) dismiss()
       return
     }
-    const find = (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.code === 'KeyF'
+    const find = (event.ctrlKey || event.metaKey) && !event.altKey && isFindKey(event)
+    if (find && event.shiftKey) {
+      event.preventDefault()
+      return
+    }
     const action = find ? 'find' : binding
     if (action) {
       event.preventDefault()
@@ -170,7 +175,7 @@ export function PlayerGuide(props: Props) {
 
   return <>
     <button type="button" ref={trigger} data-player-guide className={s.trigger} aria-label="Управление плеером"
-      title="Управление плеером · Ctrl + /" aria-haspopup="dialog" aria-keyshortcuts="Control+/ Meta+/" aria-expanded={!!choices}
+      data-tip="Управление плеером · Ctrl + /" aria-haspopup="dialog" aria-keyshortcuts="Control+/ Meta+/" aria-expanded={!!choices}
       onClick={() => run('guide')}>
       <Keyboard size={18} aria-hidden />
     </button>
@@ -190,11 +195,20 @@ export function PlayerGuide(props: Props) {
               <button type="button" className={s.row} key={action} data-guide-option={action}
                 aria-label={name} aria-description={hint + '. ' + keys.join(' + ')} onClick={() => run(action)}>
                 <span className={s.icon}><Icon size={18} aria-hidden /></span>
-                <span className={s.text}><strong>{name}</strong><span dir="auto" title={hint}>{hint}</span></span>
+                <span className={s.text}><strong>{name}</strong><span dir="auto" data-tip={hint}>{hint}</span></span>
                 <span className={s.keys}>{keys.map(k => <kbd key={k}>{k}</kbd>)}</span>
               </button>
             )
           })}
+        </div>
+        <div style={{ marginTop: 10, paddingTop: 10, borderTop: '1px solid rgba(255,255,255,0.08)', display: 'flex', flexWrap: 'wrap', gap: '8px 14px', fontSize: 12, color: 'var(--label-3)' }}>
+          <span><kbd>Space</kbd> пауза</span>
+          <span><kbd>M</kbd> звук</span>
+          <span><kbd>S</kbd> перемешать</span>
+          <span><kbd>R</kbd> повтор</span>
+          <span><kbd>L</kbd> текст</span>
+          <span><kbd>Q</kbd> очередь</span>
+          <span><kbd>E</kbd> эквалайзер</span>
         </div>
       </div>
     </dialog>}

@@ -23,6 +23,7 @@ use crate::session_cookies::SessionCookie;
 pub const LABEL: &str = "yt-player";
 const YT_COOKIE_URLS: &[&str] = &["https://www.youtube.com/", "https://m.youtube.com/"];
 const SCRIPT_ERROR: &str = "Встроенный плеер YouTube не ответил.";
+const YT_PLAYER_IDLE_UNLOAD: Duration = Duration::from_secs(90);
 
 #[derive(Clone, Debug)]
 struct PendingPlayConfig {
@@ -72,6 +73,7 @@ pub struct YtPlayerState {
     last_cookie_pull: Mutex<Option<Instant>>,
     last_bounds: Mutex<Option<BoundsCacheKey>>,
     last_windowed_bounds: Mutex<Option<WindowedBounds>>,
+    idle_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
 }
 
 impl YtPlayerState {
@@ -86,7 +88,42 @@ impl YtPlayerState {
             last_cookie_pull: Mutex::new(None),
             last_bounds: Mutex::new(None),
             last_windowed_bounds: Mutex::new(None),
+            idle_task: Mutex::new(None),
         }
+    }
+
+    fn cancel_idle_unload(&self) {
+        if let Some(task) = self.idle_task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            task.abort();
+        }
+    }
+
+    fn arm_idle_unload(&self, app: &AppHandle) {
+        let mut slot = self.idle_task.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = slot.take() {
+            prev.abort();
+        }
+        let app_clone = app.clone();
+        *slot = Some(tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(YT_PLAYER_IDLE_UNLOAD).await;
+            let st = app_clone.state::<YtPlayerState>();
+            let _gate = st.gate.lock().await;
+            let active = {
+                let g = st.pending.lock().unwrap_or_else(|e| e.into_inner());
+                !g.video_id.is_empty() || g.want_play
+            };
+            if active {
+                return;
+            }
+            if let Some(view) = app_clone.get_webview(LABEL) {
+                pull_rotated_cookies_from_webview(&app_clone, &view, &st, true);
+                crate::stop_webview(&view).await;
+                let _ = view.close();
+                *st.last_bounds.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *st.last_cookie_fingerprint.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                crate::journal::write("youtube", "unloaded idle yt-player webview to reclaim memory");
+            }
+        }));
     }
 
     fn record_page_load_started(&self) -> u32 {
@@ -137,8 +174,32 @@ pub(crate) fn is_valid_video_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+pub(crate) fn is_embed_host_url(url: &url::Url) -> bool {
+    if url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.path() != super::stream_server::EMBED_HOST_PATH
+    {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        url.scheme() == "http"
+            && url
+                .host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("ytstream.localhost"))
+    }
+    #[cfg(not(windows))]
+    {
+        url.scheme() == "ytstream"
+            && url
+                .host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case("localhost"))
+    }
+}
+
 pub(crate) fn is_allowed_yt_player_nav(url: &url::Url) -> bool {
-    if url.as_str() == "about:blank" {
+    if url.as_str() == "about:blank" || is_embed_host_url(url) {
         return true;
     }
     if url.scheme() != "https" || url.port().is_some() || !url.username().is_empty() || url.password().is_some() {
@@ -306,9 +367,13 @@ fn pull_rotated_cookies_from_webview(app: &AppHandle, view: &Webview, st: &YtPla
     }
 
     let yt_state = app.state::<YouTubeState>();
-    let (Some(existing), gen) = yt_state.cookies_and_generation() else {
-        return;
+    let (has_existing, gen) = {
+        let (cks, g) = yt_state.cookies_and_generation();
+        (cks.is_some(), g)
     };
+    if !has_existing {
+        return;
+    }
     let Ok(url) = "https://www.youtube.com/".parse() else {
         return;
     };
@@ -346,9 +411,12 @@ fn pull_rotated_cookies_from_webview(app: &AppHandle, view: &Webview, st: &YtPla
         })
         .collect();
 
-    if let Some(merged) = merge_rotated_webview_cookies(&existing, &webview_cookies, now_secs()) {
+    let now = now_secs();
+    if let Some((merged, should_persist)) = yt_state.merge_rotated_with(gen, true, |current| {
+        merge_rotated_webview_cookies(current, &webview_cookies, now)
+    }) {
         let fp = cookie_fingerprint(&merged);
-        if yt_state.apply_rotated_cookies(gen, merged.clone(), true) {
+        if should_persist {
             super::persist_cookies_async(merged);
         }
         *st.last_cookie_fingerprint
@@ -451,12 +519,22 @@ fn ensure_webview(app: &AppHandle) -> Result<(Webview, bool), String> {
                 if let Some(cfg) = cfg {
                     if !cfg.video_id.is_empty() {
                         let _ = view.eval(build_configure_script(&cfg));
+                    } else if payload.url().as_str() != "about:blank" {
+                        // A stop arrived while /watch was still loading: halt playback immediately
+                        // and park on about:blank so zero sound can leak through.
+                        let _ = view.eval("(() => window.__alcyrelYtPlayer?.control('stop', null))()");
+                        if let Ok(blank) = "about:blank".parse::<url::Url>() {
+                            let _ = view.navigate(blank);
+                        }
                     }
                 }
             }
         });
     #[cfg(windows)]
-    let builder = builder.additional_browser_args("--autoplay-policy=no-user-gesture-required");
+    let builder = {
+        let args = crate::net_proxy::browser_args(app, "--autoplay-policy=no-user-gesture-required");
+        builder.additional_browser_args(args.as_deref().expect("autoplay policy"))
+    };
 
     let parent = app.get_window("main").ok_or("Главное окно закрыто")?;
     let child = parent
@@ -552,6 +630,7 @@ pub async fn yt_player_play(
         return Err("Некорректный идентификатор видео YouTube.".into());
     }
 
+    st.cancel_idle_unload();
     let my_gen = st.play_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
     {
         let mut g = st.pending.lock().unwrap_or_else(|e| e.into_inner());
@@ -632,40 +711,56 @@ pub async fn yt_player_play(
         return Ok(false);
     }
 
-    let on_watch_page = view
-        .url()
-        .ok()
-        .is_some_and(|u| u.host_str() == Some("www.youtube.com") && u.path() == "/watch");
+    let guest_mode = cookies.is_none();
+    let on_expected_page = view.url().ok().is_some_and(|u| {
+        if guest_mode {
+            is_embed_host_url(&u)
+        } else {
+            u.host_str() == Some("www.youtube.com") && u.path() == "/watch"
+        }
+    });
 
-    if !cookies_changed && on_watch_page && st.is_idle_loaded() {
+    if !cookies_changed && on_expected_page && st.is_idle_loaded() {
         let script = build_configure_script(&cfg);
         if let Ok(raw) = eval(&view, &script).await {
             let trimmed = raw.trim().trim_matches('"');
             if matches!(trimmed, "spa" | "same" | "ok") {
                 crate::journal::write(
                     "youtube",
-                    &format!("yt-player switched video in-place ({trimmed}) for {vid}"),
+                    &format!("yt-player switched video in-place ({trimmed}, guest={guest_mode}) for {vid}"),
                 );
                 return Ok(true);
             }
         }
     }
 
-    let watch_url_str = if cfg.start_at >= 1.0 {
-        format!(
-            "https://www.youtube.com/watch?v={vid}&t={}s",
-            cfg.start_at.floor() as u64
-        )
+    let target_url: url::Url = if guest_mode {
+        super::stream_server::embed_host_url()
+            .parse()
+            .map_err(script_error)?
     } else {
-        format!("https://www.youtube.com/watch?v={vid}")
+        let watch_url_str = if cfg.start_at >= 1.0 {
+            format!(
+                "https://www.youtube.com/watch?v={vid}&t={}s",
+                cfg.start_at.floor() as u64
+            )
+        } else {
+            format!("https://www.youtube.com/watch?v={vid}")
+        };
+        watch_url_str.parse().map_err(script_error)?
     };
-    let watch_url: url::Url = watch_url_str.parse().map_err(script_error)?;
     let app_for_seq = app.clone();
-    crate::navigate_after_seq(&view, watch_url, move || {
+    crate::navigate_after_seq(&view, target_url, move || {
         app_for_seq.state::<YtPlayerState>().page_started_seq()
     })
     .await?;
-    crate::journal::write("youtube", &format!("yt-player navigated to video {vid}"));
+    crate::journal::write(
+        "youtube",
+        &format!(
+            "yt-player navigated to {} for video {vid}",
+            if guest_mode { "guest embed host" } else { "watch page" }
+        ),
+    );
     Ok(true)
 }
 
@@ -703,7 +798,8 @@ pub async fn yt_player_control(
             "play" => g.want_play = true,
             "pause" => g.want_play = false,
             "stop" => {
-                st.play_gen.fetch_add(1, Ordering::AcqRel);
+                st.cancel_idle_unload();
+    st.play_gen.fetch_add(1, Ordering::AcqRel);
                 g.want_play = false;
                 g.video_id.clear();
             }
@@ -771,7 +867,24 @@ pub async fn yt_player_control(
     }
     if act == "stop" {
         park_hidden(&view, &st);
+        let _ = eval(&view, "(() => window.__alcyrelYtPlayer ? Boolean(window.__alcyrelYtPlayer.control('stop', null)) : false)()").await;
+        let _gate = st.gate.lock().await;
+        let still_stopped = st
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .video_id
+            .is_empty();
+        if still_stopped {
+            crate::stop_webview(&view).await;
+            if let Ok(blank) = "about:blank".parse::<url::Url>() {
+                let _ = view.navigate(blank);
+            }
+            st.arm_idle_unload(&app);
+        }
+        return Ok(true);
     }
+    st.cancel_idle_unload();
     let val_json = value.unwrap_or(Value::Null);
     let act_json = Value::String(act.to_owned());
     let script = format!(
@@ -867,6 +980,7 @@ pub async fn yt_player_bounds(
 /// Clears cookies, closes the child WebView2, and wipes its local profile on YouTube logout.
 pub async fn reset_on_logout(app: &AppHandle) {
     let st = app.state::<YtPlayerState>();
+    st.cancel_idle_unload();
     st.play_gen.fetch_add(1, Ordering::AcqRel);
     let _gate = st.gate.lock().await;
     *st.pending.lock().unwrap_or_else(|e| e.into_inner()) = PendingPlayConfig::default();
@@ -886,7 +1000,14 @@ pub async fn reset_on_logout(app: &AppHandle) {
         tokio::time::sleep(Duration::from_millis(120)).await;
     }
     if let Ok(profile) = yt_webview_profile(app) {
-        let _ = std::fs::remove_dir_all(profile);
+        for attempt in 0..6 {
+            if std::fs::remove_dir_all(&profile).is_ok() || !profile.exists() {
+                break;
+            }
+            if attempt < 5 {
+                tokio::time::sleep(Duration::from_millis(80)).await;
+            }
+        }
     }
     crate::journal::write("youtube", "reset yt-player webview on logout");
 }
@@ -928,6 +1049,30 @@ mod tests {
         ));
         assert!(!is_allowed_yt_player_nav(
             &"https://www.youtube.com:8443/watch?v=1Ue4_fqWGS8".parse().unwrap()
+        ));
+    }
+
+    #[test]
+    fn guest_embed_nav_allowlist_permits_only_embed_host_path() {
+        let embed: url::Url = super::super::stream_server::embed_host_url().parse().unwrap();
+        assert!(is_embed_host_url(&embed));
+        assert!(is_allowed_yt_player_nav(&embed));
+
+        let fake_token = "0".repeat(64);
+        assert!(!is_allowed_yt_player_nav(
+            &format!("http://ytstream.localhost/yt/stream/{fake_token}").parse().unwrap()
+        ));
+        assert!(!is_allowed_yt_player_nav(
+            &"http://ytstream.localhost/other".parse().unwrap()
+        ));
+        assert!(!is_allowed_yt_player_nav(
+            &"http://ytstream.localhost:8080/yt/embed".parse().unwrap()
+        ));
+        assert!(!is_allowed_yt_player_nav(
+            &"http://user@ytstream.localhost/yt/embed".parse().unwrap()
+        ));
+        assert!(!is_allowed_yt_player_nav(
+            &"https://ytstream.localhost/yt/embed".parse().unwrap()
         ));
     }
 
@@ -1053,6 +1198,40 @@ mod tests {
         assert_eq!(
             cookie_fingerprint(&[a.clone(), b.clone()]),
             cookie_fingerprint(&[b, a])
+        );
+    }
+
+    #[test]
+    fn guest_embed_bridge_and_player_bridge_do_not_conflict_in_subframes() {
+        let bridge = include_str!("player_bridge.js");
+        let embed = include_str!("embed_bridge.html");
+
+        let subframe_guard_pos = bridge
+            .find("window !== window.top")
+            .expect("player_bridge.js must guard against running in WebView2 subframes");
+        let bridge_export_pos = bridge
+            .find("window.__alcyrelYtPlayer =")
+            .expect("player_bridge.js must define window.__alcyrelYtPlayer");
+        assert!(
+            subframe_guard_pos < bridge_export_pos,
+            "subframe guard must exit before watch-page playback controller initializes"
+        );
+
+        assert!(
+            embed.contains("postCmd('addEventListener', ['onError'])"),
+            "embed_bridge.html must subscribe to onError events from YouTube iframe API"
+        );
+        assert!(
+            embed.contains("postCmd('addEventListener', ['onStateChange'])"),
+            "embed_bridge.html must subscribe to onStateChange events from YouTube iframe API"
+        );
+        assert!(
+            embed.contains("canAcceptEndedEvent()"),
+            "embed_bridge.html must ignore stale ended events during in-place video switching"
+        );
+        assert!(
+            embed.contains("!ctrl.lastError && (ctrl.playerState === -1"),
+            "embed_bridge.html tick must not spam playVideo after a fatal embed error"
         );
     }
 }

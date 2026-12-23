@@ -1,3 +1,11 @@
+/** Matches Ctrl/Cmd+F regardless of physical `code`, keyboard layout (`а`), or synthetic `keyCode` (`VK_F = 70`). */
+export function isFindKey(e: { code?: string; key?: string; keyCode?: number; which?: number }): boolean {
+  if (e.code === 'KeyF') return true
+  if (e.keyCode === 70 || e.which === 70) return true
+  const k = e.key?.toLowerCase()
+  return k === 'f' || k === 'а'
+}
+
 /** A local, literal match. Strip Latin accents, but keep Cyrillic й distinct from и. */
 export function foldForFind(value: string) {
   return value.normalize('NFKD').toLowerCase()

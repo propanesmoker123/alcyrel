@@ -89,9 +89,9 @@ function Cards({ visible, hits, grid }: {
     <>
       {pages > 1 && <div className={s.pagination} role="group" aria-label="Страницы плейлистов">
         <span role="status">{first + 1}–{last} из {count.toLocaleString('ru')}</span>
-        <button type="button" aria-disabled={!page} title="Предыдущая страница" aria-label="Предыдущая страница"
+        <button type="button" aria-disabled={!page} data-tip="Предыдущая страница" aria-label="Предыдущая страница"
           onClick={() => { if (page) setCursor(first - size) }}><ChevronLeft size={17} aria-hidden /></button>
-        <button type="button" aria-disabled={page + 1 === pages} title="Следующая страница" aria-label="Следующая страница"
+        <button type="button" aria-disabled={page + 1 === pages} data-tip="Следующая страница" aria-label="Следующая страница"
           onClick={() => { if (page + 1 < pages) setCursor(first + size) }}><ChevronRight size={17} aria-hidden /></button>
       </div>}
       <div className={p.group + ' ' + s.cards} ref={grid} role="group" aria-label="Сохранённые плейлисты" onKeyDown={navigate}>
@@ -106,7 +106,7 @@ function Cards({ visible, hits, grid }: {
             <div className={s.card} key={list.id + ':' + index} style={sleeveColor(list.id)} onFocus={() => setCursor(index)}>
               <button type="button" className={p.playlist + ' ' + s.open} data-open-at={index} tabIndex={tab}
                 aria-label={['Открыть «' + title + '»', meta, example || date].filter(Boolean).join(', ')}
-                title={title + (example ? ' · ' + example : '')}
+                data-tip={title + (example ? ' · ' + example : '')}
                 onClick={() => useRouter.getState().push({ name: 'saved-queues', id: list.id })}>
                 <Sleeve list={list} />
                 <span className={s.caption}>
@@ -117,7 +117,7 @@ function Cards({ visible, hits, grid }: {
                 </span>
               </button>
               {!!list.tracks.length && <button type="button" className={s.play} tabIndex={tab}
-                aria-label={'Слушать «' + title + '»'} title={'Слушать «' + title + '»'}
+                aria-label={'Слушать «' + title + '»'} data-tip={'Слушать «' + title + '»'}
                 onClick={() => usePlayer.getState().playList(unpackTracks(list), 0, { shuffle: false, source: playlistSource(list) })}>
                 <IconPlay size={14} />
               </button>}

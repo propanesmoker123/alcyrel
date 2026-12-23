@@ -18,7 +18,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -81,6 +81,7 @@ pub struct ExtensionBridgeStatus {
     pub extension_installed: bool,
     pub extension_disabled: bool,
     pub extension_outdated: bool,
+    pub extension_version: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -107,12 +108,16 @@ struct ConnectedClient {
 pub struct ExtensionBridgeState {
     next_id: AtomicU64,
     next_client_id: AtomicU64,
+    activity_seq: AtomicU64,
     active: Mutex<Option<ActivePair>>,
+    cli_opened_pair: Mutex<Option<(u64, Instant)>>,
+    cli_opened_hwnd: Mutex<Option<(u64, isize)>>,
     clients: Mutex<Vec<ConnectedClient>>,
     submit_in_flight: AtomicBool,
     yt_sync_paired: AtomicBool,
     yt_needs_sync: AtomicBool,
     host_registered: AtomicBool,
+    extension_version: Mutex<Option<String>>,
 }
 
 struct SubmitGuard<'a>(&'a AtomicBool);
@@ -128,13 +133,120 @@ impl ExtensionBridgeState {
         Self {
             next_id: AtomicU64::new(1),
             next_client_id: AtomicU64::new(1),
+            activity_seq: AtomicU64::new(0),
             active: Mutex::new(None),
+            cli_opened_pair: Mutex::new(None),
+            cli_opened_hwnd: Mutex::new(None),
             clients: Mutex::new(Vec::new()),
             submit_in_flight: AtomicBool::new(false),
             yt_sync_paired: AtomicBool::new(false),
             yt_needs_sync: AtomicBool::new(false),
             host_registered: AtomicBool::new(false),
+            extension_version: Mutex::new(None),
         }
+    }
+
+    fn bump_activity(&self) -> u64 {
+        self.activity_seq
+            .fetch_add(1, Ordering::AcqRel)
+            .wrapping_add(1)
+    }
+
+    fn activity_seq(&self) -> u64 {
+        self.activity_seq.load(Ordering::Acquire)
+    }
+
+    fn is_pair_unclaimed(&self, pair_id: u64) -> bool {
+        self.active
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .is_some_and(|a| a.id == pair_id && !a.claimed)
+    }
+
+    fn mark_cli_opened_pair(&self, pair_id: u64) {
+        *self
+            .cli_opened_pair
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((pair_id, Instant::now()));
+    }
+
+    fn is_cli_opened_pair(&self, pair_id: u64) -> bool {
+        self.cli_opened_pair
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .is_some_and(|(id, _)| id == pair_id)
+    }
+
+    fn set_cli_opened_hwnd(&self, pair_id: u64, hwnd: isize) {
+        *self
+            .cli_opened_hwnd
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some((pair_id, hwnd));
+    }
+
+    fn take_cli_opened_hwnd(&self, pair_id: Option<u64>) -> Option<isize> {
+        let mut g = self
+            .cli_opened_hwnd
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let matches = g.is_some_and(|(id, _)| pair_id.is_none_or(|pid| id == pid));
+        if matches {
+            g.take().map(|(_, hwnd)| hwnd)
+        } else {
+            None
+        }
+    }
+
+    fn clear_cli_opened_pair(&self, pair_id: u64) {
+        let mut g = self
+            .cli_opened_pair
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if g.is_some_and(|(id, _)| id == pair_id) {
+            *g = None;
+        }
+    }
+
+    fn should_suppress_hello_pairing(&self, pair_id: u64) -> bool {
+        let mut g = self
+            .cli_opened_pair
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        match *g {
+            Some((id, at)) if id == pair_id => {
+                if at.elapsed() < Duration::from_secs(15) {
+                    true
+                } else {
+                    *g = None;
+                    false
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn record_extension_version(&self, raw: Option<&str>) {
+        let Some(ver) = raw.map(str::trim) else {
+            return;
+        };
+        if ver.is_empty()
+            || ver.len() > 24
+            || !ver.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        {
+            return;
+        }
+        *self
+            .extension_version
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(ver.to_owned());
+    }
+
+    fn extension_version(&self) -> Option<String> {
+        self.extension_version
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     fn try_begin_submit(&self) -> Option<SubmitGuard<'_>> {
@@ -153,26 +265,48 @@ impl ExtensionBridgeState {
     }
 
     fn cancel_active(&self) -> Option<u64> {
-        let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        Self::take_and_signal(&mut g)
+        let id = {
+            let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
+            Self::take_and_signal(&mut g)
+        };
+        if let Some(pid) = id {
+            self.clear_cli_opened_pair(pid);
+        }
+        id
     }
 
     fn clear_if_id(&self, id: u64) -> bool {
-        let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        if g.as_ref().is_some_and(|a| a.id == id) {
-            Self::take_and_signal(&mut g).is_some()
-        } else {
-            false
+        let cleared = {
+            let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
+            if g.as_ref().is_some_and(|a| a.id == id) {
+                Self::take_and_signal(&mut g).is_some()
+            } else {
+                false
+            }
+        };
+        if cleared {
+            self.clear_cli_opened_pair(id);
+            let _ = self.take_cli_opened_hwnd(Some(id));
         }
+        cleared
     }
 
     fn cancel_unclaimed(&self, id: Option<u64>) -> bool {
-        let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
-        let matches = g
-            .as_ref()
-            .is_some_and(|a| !a.claimed && id.is_none_or(|pid| a.id == pid));
-        if matches {
-            Self::take_and_signal(&mut g).is_some()
+        let cancelled = {
+            let mut g = self.active.lock().unwrap_or_else(|p| p.into_inner());
+            let matches = g
+                .as_ref()
+                .is_some_and(|a| !a.claimed && id.is_none_or(|pid| a.id == pid));
+            if matches {
+                Self::take_and_signal(&mut g)
+            } else {
+                None
+            }
+        };
+        if let Some(pid) = cancelled {
+            self.clear_cli_opened_pair(pid);
+            let _ = self.take_cli_opened_hwnd(Some(pid));
+            true
         } else {
             false
         }
@@ -882,37 +1016,54 @@ pub fn init_in_background(app: &AppHandle) {
 }
 
 #[cfg(windows)]
+fn pipe_retry_delay_ms(attempt: u32) -> u64 {
+    match attempt {
+        0 => 200,
+        1 => 500,
+        2 => 1_000,
+        3 => 2_000,
+        _ => 5_000,
+    }
+}
+
+#[cfg(windows)]
+async fn create_pipe_with_retry(name: &str, mut first_instance: bool) -> tokio::net::windows::named_pipe::NamedPipeServer {
+    let mut attempt: u32 = 0;
+    loop {
+        match win_pipe::create_owner_only_pipe_server(name, first_instance) {
+            Ok(server) => return server,
+            Err(err) => {
+                if attempt.is_multiple_of(10) {
+                    crate::journal::write(
+                        "auth",
+                        &format!("native bridge pipe create failed (attempt {}): {err}", attempt + 1),
+                    );
+                }
+                // After the first failed bind (e.g. brief restart overlap), allow non-first instances.
+                first_instance = false;
+                let delay = pipe_retry_delay_ms(attempt);
+                attempt = attempt.saturating_add(1);
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
 async fn run_pipe_server_loop(app: AppHandle) {
     let name = pipe_name();
-    let mut server = match win_pipe::create_owner_only_pipe_server(&name, true) {
-        Ok(s) => s,
-        Err(err) => {
-            crate::journal::write("auth", &format!("failed to create native bridge pipe: {err}"));
-            return;
-        }
-    };
+    let mut server = create_pipe_with_retry(&name, true).await;
 
     loop {
         if let Err(err) = server.connect().await {
             crate::journal::write("auth", &format!("native bridge pipe accept failed: {err}"));
             tokio::time::sleep(Duration::from_millis(200)).await;
-            match win_pipe::create_owner_only_pipe_server(&name, false) {
-                Ok(next) => {
-                    server = next;
-                    continue;
-                }
-                Err(_) => return,
-            }
+            server = create_pipe_with_retry(&name, false).await;
+            continue;
         }
 
         let connected = server;
-        server = match win_pipe::create_owner_only_pipe_server(&name, false) {
-            Ok(next) => next,
-            Err(err) => {
-                crate::journal::write("auth", &format!("failed to recreate native bridge pipe: {err}"));
-                return;
-            }
-        };
+        server = create_pipe_with_retry(&name, false).await;
 
         if !win_pipe::verify_client_is_self(&connected) {
             crate::journal::write("auth", "rejected untrusted native bridge pipe client");
@@ -937,10 +1088,20 @@ where
     let client_id = st.register_client(out_tx.clone());
     emit_pair_state(&app);
 
+    let active_pair = st.active_snapshot();
+    let hello_pairing = active_pair
+        .as_ref()
+        .filter(|snap| !st.should_suppress_hello_pairing(snap.pair_id))
+        .cloned();
+    if let Some(ref snap) = hello_pairing {
+        win_pair_window::allow_browser_foreground();
+        spawn_pair_popup_raise_watcher(app.clone(), snap.pair_id, false, st.activity_seq());
+    }
+
     let hello = json!({
         "type": "hello",
-        "version": "1.2.0",
-        "pairing": st.active_snapshot(),
+        "version": "1.2.1",
+        "pairing": hello_pairing,
         "alreadyConnected": collect_already_connected(&app, None),
         "syncActive": st.is_youtube_sync_paired(),
         "needSync": st.youtube_needs_sync(),
@@ -990,6 +1151,9 @@ struct PairSubmitMsg {
 async fn dispatch_extension_message(app: &AppHandle, msg: Value) -> Option<Value> {
     let kind = msg.get("type").and_then(Value::as_str)?;
     let req_id = msg.get("reqId").and_then(Value::as_str).map(str::to_owned);
+    let bridge_st = app.state::<ExtensionBridgeState>();
+    bridge_st.bump_activity();
+    bridge_st.record_extension_version(msg.get("extVersion").and_then(Value::as_str));
 
     match kind {
         "ping" | "get_state" => {
@@ -998,7 +1162,7 @@ async fn dispatch_extension_message(app: &AppHandle, msg: Value) -> Option<Value
                 "type": "state",
                 "reqId": req_id,
                 "ok": true,
-                "version": "1.2.0",
+                "version": "1.2.1",
                 "pairing": st.active_snapshot(),
                 "alreadyConnected": collect_already_connected(app, None),
                 "syncActive": st.is_youtube_sync_paired(),
@@ -1456,10 +1620,44 @@ fn folder_has_v12_extension(ext_dir: &Path) -> bool {
     })
 }
 
+fn choose_better_install(
+    current: &mut InstalledExtensionState,
+    current_running: &mut bool,
+    candidate: InstalledExtensionState,
+    candidate_running: bool,
+) -> bool {
+    match candidate {
+        InstalledExtensionState::Enabled { .. } => {
+            if candidate_running {
+                *current = candidate;
+                *current_running = true;
+                return true;
+            }
+            if !matches!(current, InstalledExtensionState::Enabled { .. }) {
+                *current = candidate;
+                *current_running = false;
+            }
+        }
+        InstalledExtensionState::Disabled => {
+            if !matches!(current, InstalledExtensionState::Enabled { .. }) {
+                *current = InstalledExtensionState::Disabled;
+            }
+        }
+        InstalledExtensionState::Outdated => {
+            if matches!(current, InstalledExtensionState::NotInstalled) {
+                *current = InstalledExtensionState::Outdated;
+            }
+        }
+        InstalledExtensionState::NotInstalled => {}
+    }
+    false
+}
+
 #[cfg(windows)]
 fn inspect_extension_install() -> InstalledExtensionState {
     let browsers = crate::browser_login::detect_chromium_browsers();
     let mut best = InstalledExtensionState::NotInstalled;
+    let mut best_running = false;
 
     for cand in browsers {
         let Some(user_data_dir) = browser_user_data_dir(cand.kind) else {
@@ -1468,6 +1666,7 @@ fn inspect_extension_install() -> InstalledExtensionState {
         if !user_data_dir.is_dir() {
             continue;
         }
+        let running = is_user_data_locked(&user_data_dir);
 
         let mut profile_dirs: Vec<(PathBuf, Option<String>)> = Vec::new();
         if cand.kind == crate::browser_login::BrowserKind::Opera {
@@ -1503,22 +1702,17 @@ fn inspect_extension_install() -> InstalledExtensionState {
                 }
             });
 
-            match pref_status {
-                PrefExtensionStatus::Enabled => {
-                    return InstalledExtensionState::Enabled {
-                        exe: cand.exe,
-                        user_data_dir,
-                        profile_dir: profile_name,
-                    };
-                }
-                PrefExtensionStatus::Disabled => {
-                    best = InstalledExtensionState::Disabled;
-                }
-                PrefExtensionStatus::Outdated => {
-                    if matches!(best, InstalledExtensionState::NotInstalled) {
-                        best = InstalledExtensionState::Outdated;
-                    }
-                }
+            let next = match pref_status {
+                PrefExtensionStatus::Enabled => InstalledExtensionState::Enabled {
+                    exe: cand.exe.clone(),
+                    user_data_dir: user_data_dir.clone(),
+                    profile_dir: profile_name,
+                },
+                PrefExtensionStatus::Disabled => InstalledExtensionState::Disabled,
+                PrefExtensionStatus::Outdated => InstalledExtensionState::Outdated,
+            };
+            if choose_better_install(&mut best, &mut best_running, next, running) {
+                return best;
             }
         }
     }
@@ -1543,28 +1737,327 @@ fn is_user_data_locked(user_data_dir: &Path) -> bool {
         .is_err()
 }
 
-#[cfg(windows)]
-fn try_wake_closed_extension_browser(state: &InstalledExtensionState) -> bool {
-    let InstalledExtensionState::Enabled {
-        exe,
-        user_data_dir,
-        profile_dir,
-    } = state
-    else {
+fn is_pair_popup_window_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if trimmed == "Войти в Alcyrel" {
+        return true;
+    }
+    let Some(rest) = trimmed.strip_prefix("Войти в Alcyrel") else {
         return false;
     };
-    if is_user_data_locked(user_data_dir) {
-        return false;
-    }
-    let mut cmd = std::process::Command::new(exe);
-    if let Some(profile) = profile_dir.as_deref() {
+    rest.starts_with(" - ")
+        || rest.starts_with(" — ")
+        || rest.starts_with(" – ")
+        || rest.starts_with(" · ")
+        || rest.starts_with('-')
+        || rest.starts_with('—')
+}
+
+fn is_chromium_window_class(class_name: &str) -> bool {
+    class_name.starts_with("Chrome_WidgetWin_")
+}
+
+fn pair_page_url() -> String {
+    format!("chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/pair.html")
+}
+
+fn build_browser_wake_args(profile_dir: Option<&str>, open_pair_directly: bool) -> Vec<String> {
+    let mut args = Vec::new();
+    if let Some(profile) = profile_dir {
         if !profile.is_empty()
             && !profile.contains('\\')
             && !profile.contains('/')
             && !profile.chars().any(char::is_control)
         {
-            cmd.arg(format!("--profile-directory={profile}"));
+            args.push(format!("--profile-directory={profile}"));
         }
+    }
+    if open_pair_directly {
+        args.push(format!("--app={}", pair_page_url()));
+        args.push("--window-size=448,610".into());
+    }
+    args
+}
+
+/// When Chromium ignores `--window-size` on an already-running instance and opens `--app=pair.html`
+/// as an oversized or maximized window, computes a centered compact popup rect (`448×610` logical).
+fn compute_normalized_popup_rect(
+    work_area: (i32, i32, i32, i32),
+    cur_rect: (i32, i32, i32, i32),
+    dpi_scale: f64,
+    is_zoomed: bool,
+) -> Option<(i32, i32, i32, i32)> {
+    let scale = if dpi_scale.is_finite() && dpi_scale > 0.25 && dpi_scale < 8.0 {
+        dpi_scale
+    } else {
+        1.0
+    };
+    let cur_w = cur_rect.2 - cur_rect.0;
+    let cur_h = cur_rect.3 - cur_rect.1;
+    let max_reasonable_w = (640.0 * scale).round() as i32;
+    let max_reasonable_h = (820.0 * scale).round() as i32;
+    if !is_zoomed && cur_w <= max_reasonable_w && cur_h <= max_reasonable_h {
+        return None;
+    }
+    let work_w = (work_area.2 - work_area.0).max(320);
+    let work_h = (work_area.3 - work_area.1).max(320);
+    let target_w = ((448.0 * scale).round() as i32).min(work_w.saturating_sub(24).max(320));
+    let target_h = ((610.0 * scale).round() as i32).min(work_h.saturating_sub(24).max(320));
+    let x = work_area.0 + (work_w - target_w) / 2;
+    let y = work_area.1 + (work_h - target_h) / 2;
+    Some((x, y, target_w, target_h))
+}
+
+#[cfg(windows)]
+mod win_pair_window {
+    use super::{
+        compute_normalized_popup_rect, is_chromium_window_class, is_pair_popup_window_title,
+    };
+    use tauri::{AppHandle, Manager};
+    use windows_sys::core::BOOL;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows_sys::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GetClassNameW,
+        GetForegroundWindow, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
+        GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW,
+        SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST, HWND_TOPMOST,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+        WM_CLOSE,
+    };
+
+    const ASFW_ANY: u32 = u32::MAX;
+
+    pub fn allow_browser_foreground() {
+        unsafe {
+            AllowSetForegroundWindow(ASFW_ANY);
+        }
+    }
+
+    unsafe fn matches_pair_popup_hwnd(hwnd: HWND, self_pid: u32) -> Option<u32> {
+        if IsWindow(hwnd) == 0 {
+            return None;
+        }
+        let mut pid: u32 = 0;
+        GetWindowThreadProcessId(hwnd, &mut pid);
+        if pid == 0 || pid == self_pid {
+            return None;
+        }
+        let mut class_buf = [0u16; 64];
+        let class_len = GetClassNameW(hwnd, class_buf.as_mut_ptr(), class_buf.len() as i32);
+        if class_len <= 0 {
+            return None;
+        }
+        let class_name = String::from_utf16_lossy(&class_buf[..class_len as usize]);
+        if !is_chromium_window_class(&class_name) {
+            return None;
+        }
+        let title_len = GetWindowTextLengthW(hwnd);
+        if title_len <= 0 || title_len > 256 {
+            return None;
+        }
+        let mut title_buf = vec![0u16; (title_len + 1) as usize];
+        let copied = GetWindowTextW(hwnd, title_buf.as_mut_ptr(), title_buf.len() as i32);
+        if copied <= 0 {
+            return None;
+        }
+        let title = String::from_utf16_lossy(&title_buf[..copied as usize]);
+        is_pair_popup_window_title(&title).then_some(pid)
+    }
+
+    struct SearchCtx {
+        self_pid: u32,
+        found: Option<(isize, u32)>,
+    }
+
+    unsafe extern "system" fn enum_pair_popup(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = &mut *(lparam as *mut SearchCtx);
+        if IsWindowVisible(hwnd) == 0 {
+            return 1;
+        }
+        if let Some(pid) = matches_pair_popup_hwnd(hwnd, ctx.self_pid) {
+            ctx.found = Some((hwnd as isize, pid));
+            return 0;
+        }
+        1
+    }
+
+    pub fn find_pair_popup_window() -> Option<(isize, u32)> {
+        let mut ctx = SearchCtx {
+            self_pid: std::process::id(),
+            found: None,
+        };
+        unsafe {
+            EnumWindows(Some(enum_pair_popup), (&mut ctx as *mut SearchCtx) as LPARAM);
+        }
+        ctx.found
+    }
+
+    pub fn is_window_alive(hwnd_raw: isize) -> bool {
+        let hwnd = hwnd_raw as HWND;
+        unsafe { IsWindow(hwnd) != 0 && IsWindowVisible(hwnd) != 0 }
+    }
+
+    pub fn is_foreground_and_visible(hwnd_raw: isize) -> bool {
+        let hwnd = hwnd_raw as HWND;
+        unsafe { GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0 }
+    }
+
+    pub fn close_window_if_pair_popup(hwnd_raw: isize) {
+        let hwnd = hwnd_raw as HWND;
+        unsafe {
+            if matches_pair_popup_hwnd(hwnd, std::process::id()).is_some() {
+                let _ = PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            }
+        }
+    }
+
+    unsafe fn raise_external_popup_inner(hwnd: HWND, pid: u32) {
+        if IsWindow(hwnd) == 0 {
+            return;
+        }
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else {
+            ShowWindow(hwnd, SW_SHOW);
+        }
+        AllowSetForegroundWindow(pid);
+        let swp_flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+        // Always perform a TOPMOST -> NOTOPMOST z-order bump before SetForegroundWindow so the
+        // Chrome popup reliably rises above Alcyrel even across processes.
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
+        BringWindowToTop(hwnd);
+        if SetForegroundWindow(hwnd) != 0 && GetForegroundWindow() == hwnd {
+            return;
+        }
+
+        let cur_tid = GetCurrentThreadId();
+        let fg = GetForegroundWindow();
+        let fg_tid = if !fg.is_null() {
+            GetWindowThreadProcessId(fg, std::ptr::null_mut())
+        } else {
+            0
+        };
+        let target_tid = GetWindowThreadProcessId(hwnd, std::ptr::null_mut());
+
+        let attached_fg =
+            fg_tid != 0 && fg_tid != cur_tid && AttachThreadInput(cur_tid, fg_tid, 1) != 0;
+        let attached_target = target_tid != 0
+            && target_tid != cur_tid
+            && target_tid != fg_tid
+            && AttachThreadInput(cur_tid, target_tid, 1) != 0;
+
+        SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, swp_flags);
+        SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, swp_flags);
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+
+        if attached_target {
+            AttachThreadInput(cur_tid, target_tid, 0);
+        }
+        if attached_fg {
+            AttachThreadInput(cur_tid, fg_tid, 0);
+        }
+    }
+
+    unsafe fn normalize_oversized_popup_inner(hwnd: HWND, dpi_scale: f64) {
+        if IsWindow(hwnd) == 0 {
+            return;
+        }
+        let zoomed = IsZoomed(hwnd) != 0;
+        let mut rect: RECT = std::mem::zeroed();
+        if GetWindowRect(hwnd, &mut rect) == 0 {
+            return;
+        }
+        let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if mon.is_null() {
+            return;
+        }
+        let mut mi: MONITORINFO = std::mem::zeroed();
+        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(mon, &mut mi) == 0 {
+            return;
+        }
+        let work = (
+            mi.rcWork.left,
+            mi.rcWork.top,
+            mi.rcWork.right,
+            mi.rcWork.bottom,
+        );
+        let cur = (rect.left, rect.top, rect.right, rect.bottom);
+        if let Some((x, y, w, h)) = compute_normalized_popup_rect(work, cur, dpi_scale, zoomed) {
+            if zoomed {
+                ShowWindow(hwnd, SW_RESTORE);
+            }
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                x,
+                y,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE,
+            );
+        }
+    }
+
+    pub fn raise_pair_popup_on_main_thread(
+        app: &AppHandle,
+        hwnd_raw: isize,
+        pid: u32,
+        normalize_size: bool,
+    ) {
+        let dpi_scale = app
+            .get_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .filter(|s| s.is_finite() && *s > 0.25 && *s < 8.0)
+            .unwrap_or(1.0);
+        let _ = app.run_on_main_thread(move || {
+            let hwnd = hwnd_raw as HWND;
+            unsafe {
+                if normalize_size {
+                    normalize_oversized_popup_inner(hwnd, dpi_scale);
+                }
+                raise_external_popup_inner(hwnd, pid);
+            }
+        });
+    }
+}
+
+#[cfg(not(windows))]
+mod win_pair_window {
+    use tauri::AppHandle;
+
+    pub fn allow_browser_foreground() {}
+    pub fn find_pair_popup_window() -> Option<(isize, u32)> {
+        None
+    }
+    pub fn is_window_alive(_hwnd_raw: isize) -> bool {
+        false
+    }
+    pub fn is_foreground_and_visible(_hwnd_raw: isize) -> bool {
+        true
+    }
+    pub fn close_window_if_pair_popup(_hwnd_raw: isize) {}
+    pub fn raise_pair_popup_on_main_thread(
+        _app: &AppHandle,
+        _hwnd_raw: isize,
+        _pid: u32,
+        _normalize_size: bool,
+    ) {
+    }
+}
+
+#[cfg(windows)]
+fn spawn_browser_wake(exe: &Path, profile_dir: Option<&str>, open_pair_directly: bool) -> bool {
+    win_pair_window::allow_browser_foreground();
+    let mut cmd = std::process::Command::new(exe);
+    for arg in build_browser_wake_args(profile_dir, open_pair_directly) {
+        cmd.arg(arg);
     }
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -1573,7 +2066,11 @@ fn try_wake_closed_extension_browser(state: &InstalledExtensionState) -> bool {
         Ok(_) => {
             crate::journal::write(
                 "auth",
-                "woke closed Chromium browser so Alcyrel bridge 1.2 can open pairing window",
+                if open_pair_directly {
+                    "opened Alcyrel bridge pair.html directly in running Chromium browser"
+                } else {
+                    "woke closed Chromium browser so Alcyrel bridge 1.2 can open pairing window"
+                },
             );
             true
         }
@@ -1584,9 +2081,192 @@ fn try_wake_closed_extension_browser(state: &InstalledExtensionState) -> bool {
     }
 }
 
+#[cfg(windows)]
+fn try_wake_extension_browser(
+    app: &AppHandle,
+    state: &InstalledExtensionState,
+    pair_id: u64,
+) -> bool {
+    if let Some((hwnd, pid)) = win_pair_window::find_pair_popup_window() {
+        win_pair_window::raise_pair_popup_on_main_thread(app, hwnd, pid, false);
+        crate::journal::write("auth", "raised existing Alcyrel bridge pairing window to foreground");
+        return true;
+    }
+    let InstalledExtensionState::Enabled {
+        exe,
+        profile_dir,
+        ..
+    } = state
+    else {
+        return false;
+    };
+    app.state::<ExtensionBridgeState>().mark_cli_opened_pair(pair_id);
+    let ok = spawn_browser_wake(exe, profile_dir.as_deref(), true);
+    if !ok {
+        app.state::<ExtensionBridgeState>().clear_cli_opened_pair(pair_id);
+    }
+    ok
+}
+
 #[cfg(not(windows))]
-fn try_wake_closed_extension_browser(_state: &InstalledExtensionState) -> bool {
+fn try_wake_extension_browser(
+    _app: &AppHandle,
+    _state: &InstalledExtensionState,
+    _pair_id: u64,
+) -> bool {
     false
+}
+
+fn spawn_pair_popup_raise_watcher(
+    app: AppHandle,
+    pair_id: u64,
+    allow_stale_cli_recovery: bool,
+    activity_before: u64,
+) {
+    #[cfg(not(windows))]
+    {
+        let _ = (app, pair_id, allow_stale_cli_recovery, activity_before);
+        return;
+    }
+
+    #[cfg(windows)]
+    tauri::async_runtime::spawn(async move {
+        let started = Instant::now();
+        let mut recovery_attempted = false;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        while started.elapsed() < Duration::from_secs(12) {
+            let st = app.state::<ExtensionBridgeState>();
+            if !st.is_pair_unclaimed(pair_id) {
+                return;
+            }
+            if let Some((hwnd, pid)) = win_pair_window::find_pair_popup_window() {
+                let cli_opened = st.is_cli_opened_pair(pair_id);
+                if cli_opened {
+                    st.set_cli_opened_hwnd(pair_id, hwnd);
+                }
+                win_pair_window::raise_pair_popup_on_main_thread(&app, hwnd, pid, cli_opened);
+                // Confirm once after Chromium finishes its own activation pass, then stop raising
+                // so we never fight the user if they click back to Alcyrel later.
+                tokio::time::sleep(Duration::from_millis(240)).await;
+                if app.state::<ExtensionBridgeState>().is_pair_unclaimed(pair_id)
+                    && !win_pair_window::is_foreground_and_visible(hwnd)
+                {
+                    win_pair_window::raise_pair_popup_on_main_thread(&app, hwnd, pid, false);
+                }
+                // For CLI-launched `--app=pair.html` popups, extension 1.2.1 has `pairWindowId == null`
+                // and cannot send `pair_cancel` if the user closes the window via X. Detect window close
+                // here so Alcyrel stops waiting immediately instead of hanging until PAIR_TIMEOUT.
+                if cli_opened {
+                    while app.state::<ExtensionBridgeState>().is_pair_unclaimed(pair_id) {
+                        tokio::time::sleep(Duration::from_millis(350)).await;
+                        if !win_pair_window::is_window_alive(hwnd) {
+                            let st = app.state::<ExtensionBridgeState>();
+                            if st.cancel_unclaimed(Some(pair_id)) {
+                                emit_pair_state(&app);
+                            }
+                            break;
+                        }
+                    }
+                }
+                return;
+            }
+            if allow_stale_cli_recovery
+                && !recovery_attempted
+                && started.elapsed() >= Duration::from_millis(2_200)
+                && st.activity_seq() == activity_before
+            {
+                recovery_attempted = true;
+                let app_wake = app.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    if !app_wake.state::<ExtensionBridgeState>().is_pair_unclaimed(pair_id) {
+                        return;
+                    }
+                    let install = inspect_extension_install();
+                    if let InstalledExtensionState::Enabled {
+                        exe,
+                        user_data_dir,
+                        profile_dir,
+                    } = install
+                    {
+                        if is_user_data_locked(&user_data_dir) {
+                            app_wake
+                                .state::<ExtensionBridgeState>()
+                                .mark_cli_opened_pair(pair_id);
+                            if !spawn_browser_wake(&exe, profile_dir.as_deref(), true) {
+                                app_wake
+                                    .state::<ExtensionBridgeState>()
+                                    .clear_cli_opened_pair(pair_id);
+                            }
+                        }
+                    }
+                })
+                .await;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+}
+
+#[cfg(windows)]
+fn folder_extension_version(ext_dir: &Path) -> Option<String> {
+    let Ok(entries) = std::fs::read_dir(ext_dir) else {
+        return None;
+    };
+    entries
+        .flatten()
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().to_str()?.to_owned();
+            let ver = name.split('_').next().unwrap_or(&name).trim().to_owned();
+            (!ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit() || b == b'.')).then_some(ver)
+        })
+        .max()
+}
+
+#[cfg(windows)]
+fn detect_installed_extension_version() -> Option<String> {
+    let browsers = crate::browser_login::detect_chromium_browsers();
+    for cand in browsers {
+        let Some(user_data_dir) = browser_user_data_dir(cand.kind) else {
+            continue;
+        };
+        if !user_data_dir.is_dir() {
+            continue;
+        }
+        let mut profile_dirs: Vec<PathBuf> = Vec::new();
+        if cand.kind == crate::browser_login::BrowserKind::Opera {
+            profile_dirs.push(user_data_dir);
+        } else if let Ok(entries) = std::fs::read_dir(&user_data_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir()
+                    && entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|n| n == "Default" || n.starts_with("Profile "))
+                {
+                    profile_dirs.push(path);
+                }
+            }
+        }
+        for profile_path in profile_dirs {
+            let ext_dir = profile_path
+                .join("Extensions")
+                .join(CHROME_WEB_STORE_EXTENSION_ID);
+            if ext_dir.is_dir() {
+                if let Some(ver) = folder_extension_version(&ext_dir) {
+                    return Some(ver);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(windows))]
+fn detect_installed_extension_version() -> Option<String> {
+    None
 }
 
 #[tauri::command]
@@ -1596,12 +2276,23 @@ pub async fn extension_bridge_status(
 ) -> Result<ExtensionBridgeStatus, String> {
     main_only(&window)?;
     let online = st.has_online_client();
-    let install = if online {
-        None
+    let live_ver = st.extension_version();
+    let (install, detected_ver) = if online {
+        let ver = if live_ver.is_some() {
+            live_ver
+        } else {
+            tauri::async_runtime::spawn_blocking(detect_installed_extension_version)
+                .await
+                .ok()
+                .flatten()
+        };
+        (None, ver)
     } else {
-        tauri::async_runtime::spawn_blocking(inspect_extension_install)
-            .await
-            .ok()
+        tauri::async_runtime::spawn_blocking(|| {
+            (Some(inspect_extension_install()), detect_installed_extension_version())
+        })
+        .await
+        .unwrap_or((None, live_ver))
     };
     let (installed, disabled, outdated) = if online {
         (true, false, false)
@@ -1621,6 +2312,7 @@ pub async fn extension_bridge_status(
         extension_installed: installed,
         extension_disabled: disabled,
         extension_outdated: outdated,
+        extension_version: detected_ver,
     })
 }
 
@@ -1632,6 +2324,9 @@ pub fn extension_bridge_pair_cancel(
 ) -> Result<(), String> {
     main_only(&window)?;
     if let Some(pid) = st.cancel_active() {
+        if let Some(hwnd) = st.take_cli_opened_hwnd(Some(pid)) {
+            win_pair_window::close_window_if_pair_popup(hwnd);
+        }
         st.broadcast(json!({ "type": "cancel_pair", "pairId": pid }));
         emit_pair_state(&app);
     }
@@ -1663,6 +2358,9 @@ pub async fn extension_bridge_pair_start(
     }
 
     if let Some(prev_id) = st.cancel_active() {
+        if let Some(hwnd) = st.take_cli_opened_hwnd(Some(prev_id)) {
+            win_pair_window::close_window_if_pair_popup(hwnd);
+        }
         st.broadcast(json!({ "type": "cancel_pair", "pairId": prev_id }));
     }
 
@@ -1680,6 +2378,8 @@ pub async fn extension_bridge_pair_start(
         });
     }
 
+    let activity_before = st.activity_seq();
+    win_pair_window::allow_browser_foreground();
     let pushed = st.broadcast(json!({
         "type": "open_pair",
         "pairId": pair_id,
@@ -1708,11 +2408,13 @@ pub async fn extension_bridge_pair_start(
 
     let online = pushed > 0 || st.has_online_client();
     let (browser_confirmation, installed, disabled, outdated) = if online {
+        spawn_pair_popup_raise_watcher(app.clone(), pair_id, true, activity_before);
         (true, true, false, false)
     } else {
-        tauri::async_runtime::spawn_blocking(|| {
+        let app_wake = app.clone();
+        let res = tauri::async_runtime::spawn_blocking(move || {
             let install = inspect_extension_install();
-            let woke = try_wake_closed_extension_browser(&install);
+            let woke = try_wake_extension_browser(&app_wake, &install, pair_id);
             match install {
                 InstalledExtensionState::Enabled { .. } => (woke, true, false, false),
                 InstalledExtensionState::Disabled => (false, true, true, false),
@@ -1721,7 +2423,11 @@ pub async fn extension_bridge_pair_start(
             }
         })
         .await
-        .unwrap_or((false, false, false, false))
+        .unwrap_or((false, false, false, false));
+        if res.0 {
+            spawn_pair_popup_raise_watcher(app.clone(), pair_id, false, activity_before);
+        }
+        res
     };
 
     Ok(ExtensionBridgeStatus {
@@ -1732,6 +2438,7 @@ pub async fn extension_bridge_pair_start(
         extension_installed: installed,
         extension_disabled: disabled,
         extension_outdated: outdated,
+        extension_version: st.extension_version(),
     })
 }
 
@@ -2258,5 +2965,120 @@ mod tests {
         );
 
         assert_eq!(parse_extension_pref_state(r#"{"extensions":{"settings":{}}}"#, id), None);
+    }
+
+    #[test]
+    fn pair_popup_title_and_class_match_chromium_pair_windows_only() {
+        assert!(is_pair_popup_window_title("Войти в Alcyrel"));
+        assert!(is_pair_popup_window_title("Войти в Alcyrel - Google Chrome"));
+        assert!(is_pair_popup_window_title("Войти в Alcyrel — Microsoft Edge"));
+        assert!(!is_pair_popup_window_title("Alcyrel"));
+        assert!(!is_pair_popup_window_title("YouTube — Google Chrome"));
+        assert!(!is_pair_popup_window_title(""));
+
+        assert!(is_chromium_window_class("Chrome_WidgetWin_1"));
+        assert!(is_chromium_window_class("Chrome_WidgetWin_0"));
+        assert!(!is_chromium_window_class("MozillaWindowClass"));
+        assert!(!is_chromium_window_class("TauriWindow"));
+    }
+
+    #[test]
+    fn browser_wake_args_build_safe_profile_and_direct_pair_app_flags() {
+        assert_eq!(
+            build_browser_wake_args(Some("Default"), false),
+            vec!["--profile-directory=Default"]
+        );
+        assert_eq!(
+            build_browser_wake_args(Some("Profile 2"), true),
+            vec![
+                "--profile-directory=Profile 2",
+                &format!("--app=chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/pair.html"),
+                "--window-size=448,610",
+            ]
+        );
+        // Reject path traversal / control chars in profile_dir
+        assert_eq!(
+            build_browser_wake_args(Some(r"..\Evil"), true),
+            vec![
+                format!("--app=chrome-extension://{CHROME_WEB_STORE_EXTENSION_ID}/pair.html"),
+                "--window-size=448,610".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn cli_opened_pair_suppresses_duplicate_hello_pairing_only_for_matching_active_pair() {
+        let st = ExtensionBridgeState::new();
+        assert!(!st.should_suppress_hello_pairing(42));
+        st.mark_cli_opened_pair(42);
+        st.set_cli_opened_hwnd(42, 0x1234);
+        assert!(st.is_cli_opened_pair(42));
+        assert!(st.should_suppress_hello_pairing(42));
+        assert!(!st.should_suppress_hello_pairing(43));
+        assert_eq!(st.take_cli_opened_hwnd(Some(43)), None);
+        assert_eq!(st.take_cli_opened_hwnd(Some(42)), Some(0x1234));
+        assert_eq!(st.take_cli_opened_hwnd(None), None);
+        st.clear_cli_opened_pair(42);
+        assert!(!st.should_suppress_hello_pairing(42));
+    }
+
+    #[test]
+    fn choose_better_install_prefers_running_enabled_browser_over_closed() {
+        let mut best = InstalledExtensionState::NotInstalled;
+        let mut best_running = false;
+        let closed_chrome = InstalledExtensionState::Enabled {
+            exe: PathBuf::from(r"C:\Chrome\chrome.exe"),
+            user_data_dir: PathBuf::from(r"C:\Chrome\User Data"),
+            profile_dir: Some("Default".into()),
+        };
+        let running_edge = InstalledExtensionState::Enabled {
+            exe: PathBuf::from(r"C:\Edge\msedge.exe"),
+            user_data_dir: PathBuf::from(r"C:\Edge\User Data"),
+            profile_dir: Some("Default".into()),
+        };
+        assert!(!choose_better_install(
+            &mut best,
+            &mut best_running,
+            InstalledExtensionState::Outdated,
+            false
+        ));
+        assert_eq!(best, InstalledExtensionState::Outdated);
+
+        assert!(!choose_better_install(
+            &mut best,
+            &mut best_running,
+            closed_chrome.clone(),
+            false
+        ));
+        assert_eq!(best, closed_chrome);
+        assert!(!best_running);
+
+        assert!(choose_better_install(
+            &mut best,
+            &mut best_running,
+            running_edge.clone(),
+            true
+        ));
+        assert_eq!(best, running_edge);
+        assert!(best_running);
+    }
+
+    #[test]
+    fn compute_normalized_popup_rect_resizes_only_oversized_or_maximized_windows() {
+        // Already compact popup window (448x610 at 100% DPI) -> untouched
+        assert_eq!(
+            compute_normalized_popup_rect((0, 0, 1920, 1040), (700, 200, 1160, 820), 1.0, false),
+            None
+        );
+        // Oversized window (1200x900) -> centered 448x610
+        assert_eq!(
+            compute_normalized_popup_rect((0, 0, 1920, 1040), (100, 50, 1300, 950), 1.0, false),
+            Some((736, 215, 448, 610))
+        );
+        // Maximized window even at 150% DPI -> centered 672x915
+        assert_eq!(
+            compute_normalized_popup_rect((0, 0, 2560, 1392), (0, 0, 2560, 1392), 1.5, true),
+            Some((944, 238, 672, 915))
+        );
     }
 }

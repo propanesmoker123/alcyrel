@@ -13,6 +13,7 @@ body,
 #root {
   height: 100%;
   margin: 0;
+  overflow: clip;
 }
 
 body {
@@ -24,7 +25,6 @@ body {
   font-feature-settings: 'cv05' 1, 'calt' 1;
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
-  overflow: hidden;
   user-select: none;
   cursor: default;
 }

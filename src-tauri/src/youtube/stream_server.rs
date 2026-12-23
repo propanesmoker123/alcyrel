@@ -10,8 +10,8 @@
 //! 2. `googlevideo.com` binds signed stream URLs to the InnerTube client's `User-Agent` and throttles
 //!    open-ended `Range: bytes=0-` requests; capping each `206 Partial Content` response to 1 MiB
 //!    gives unthrottled CDN throughput, tiny memory usage, and instant timeline seeking.
-//! 3. Each stream is gated behind a short-lived 256-bit random capability token and strictly allows
-//!    `https://*.googlevideo.com` upstream URLs only.
+//! 3. Each stream is gated behind a short-lived 256-bit random capability token and pinned
+//!    to the original service's media hosts. Images have a separate, bounded HTTPS-only route.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -20,9 +20,12 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use url::Url;
 
+use crate::{http::Http, net_proxy::NetworkProxy, proxy::Origin};
+
 const MAX_ENTRIES: usize = 512;
 const ENTRY_TTL: Duration = Duration::from_secs(4 * 3600);
 const MAX_REDIRECT_HOPS: usize = 4;
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
 /// 1 MiB slice per `206 Partial Content` response: avoids YouTube CDN open-range throttling
 /// and keeps IPC/protocol buffers small while Chromium's MultiBufferDataSource streams seamlessly.
 const MAX_SLICE_BYTES: u64 = 1024 * 1024;
@@ -115,7 +118,8 @@ pub fn is_allowed_googlevideo_url(raw: &str) -> bool {
     let Some(host) = u.host_str().map(str::to_ascii_lowercase) else {
         return false;
     };
-    host == "googlevideo.com" || host.ends_with(".googlevideo.com")
+    crate::net_proxy::valid_domain(&host)
+        && (host == "googlevideo.com" || host.ends_with(".googlevideo.com"))
 }
 
 /// Validates direct VK or SoundCloud CDN audio URLs allowed for CORS-clean equalization streaming.
@@ -276,20 +280,12 @@ fn empty_response(status: u16, cors_origin: &str, extra_headers: &[(&str, &str)]
 #[derive(Clone)]
 pub struct StreamServer {
     registry: Arc<Mutex<Registry>>,
-    client: reqwest::Client,
 }
 
 impl StreamServer {
     pub fn new() -> Self {
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(10))
-            .read_timeout(Duration::from_secs(25))
-            .build()
-            .expect("yt stream http client");
         Self {
             registry: Arc::new(Mutex::new(Registry::default())),
-            client,
         }
     }
 
@@ -405,6 +401,7 @@ impl StreamServer {
 
     pub async fn serve(
         &self,
+        network: &NetworkProxy,
         method: &str,
         path: &str,
         raw_range: Option<&str>,
@@ -472,10 +469,12 @@ impl StreamServer {
             }
         };
 
-        let upstream_range = if is_head && !client_sent_range {
-            "bytes=0-0".to_owned()
+        let upstream_range: Option<String> = if is_head && !client_sent_range {
+            Some("bytes=0-0".to_owned())
+        } else if client_sent_range {
+            Some(format!("bytes={start}-{end}"))
         } else {
-            format!("bytes={start}-{end}")
+            None
         };
 
         let Ok(mut current) = Url::parse(&entry.url) else {
@@ -483,12 +482,14 @@ impl StreamServer {
         };
         let mut hops = 0usize;
         let mut upstream = loop {
-            let mut req = self
-                .client
+            let mut req = network
+                .stream_client_for_url(&current)
                 .get(current.clone())
                 .header(reqwest::header::USER_AGENT, &entry.user_agent)
-                .header(reqwest::header::ACCEPT_ENCODING, "identity")
-                .header(reqwest::header::RANGE, &upstream_range);
+                .header(reqwest::header::ACCEPT_ENCODING, "identity");
+            if let Some(ref rh) = upstream_range {
+                req = req.header(reqwest::header::RANGE, rh.as_str());
+            }
             let hop_headers = is_allowed_cdn_audio_url(current.as_str()).map(crate::proxy::headers_for);
             if let Some(orig) = hop_headers.map(|(o, _)| o).or(entry.origin_header) {
                 req = req.header(reqwest::header::ORIGIN, orig);
@@ -629,7 +630,7 @@ impl StreamServer {
         }
         let actual_len = body_vec.len();
 
-        let cr_out = if upstream_status == 206 {
+        let cr_out = if client_sent_range && upstream_status == 206 {
             upstream_cr.or_else(|| {
                 if actual_len == 0 {
                     return None;
@@ -667,6 +668,182 @@ impl StreamServer {
     }
 }
 
+pub const EMBED_HOST_PATH: &str = "/yt/embed";
+const EMBED_BRIDGE_HTML: &str = include_str!("embed_bridge.html");
+
+pub fn embed_host_url() -> &'static str {
+    #[cfg(windows)]
+    {
+        "http://ytstream.localhost/yt/embed"
+    }
+    #[cfg(not(windows))]
+    {
+        "ytstream://localhost/yt/embed"
+    }
+}
+
+fn serve_embed_for_label(
+    webview_label: &str,
+    method: &str,
+    path: &str,
+) -> Option<tauri::http::Response<Vec<u8>>> {
+    if webview_label != super::player::LABEL {
+        return None;
+    }
+    let clean_path = path.split('?').next().unwrap_or(path);
+    if clean_path != EMBED_HOST_PATH || !matches!(method, "GET" | "HEAD") {
+        return None;
+    }
+    let body = if method == "HEAD" {
+        Vec::new()
+    } else {
+        EMBED_BRIDGE_HTML.as_bytes().to_vec()
+    };
+    tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", "text/html; charset=utf-8")
+        .header("Content-Length", EMBED_BRIDGE_HTML.len().to_string())
+        .header("Cache-Control", "no-store")
+        .header("Referrer-Policy", "strict-origin-when-cross-origin")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(body)
+        .ok()
+}
+
+/// Accept one encoded CDN URL. Decode only the outer query, preserving the CDN signature.
+pub(crate) fn image_target(query: &str) -> Option<(Url, Origin)> {
+    let mut params = url::form_urlencoded::parse(query.as_bytes());
+    let (key, value) = params.next()?;
+    if key != "u" || params.next().is_some() {
+        return None;
+    }
+    let origin = crate::proxy::origin_for(&value)?;
+    Some((Url::parse(&value).ok()?, origin))
+}
+
+fn image_redirect(current: &Url, expected: Origin, location: &str) -> Option<Url> {
+    let loc = location.trim();
+    if loc.is_empty() || loc.contains('\\') || loc.chars().any(char::is_control) {
+        return None;
+    }
+    // Validate absolute authorities before join() normalises :443 or empty user info away.
+    let absolute;
+    let raw = if loc.starts_with("//") {
+        absolute = format!("https:{loc}");
+        &absolute
+    } else if Url::parse(loc).is_ok() {
+        loc
+    } else {
+        absolute = current.join(loc).ok()?.into();
+        &absolute
+    };
+    if crate::proxy::origin_for(raw)? != expected {
+        return None;
+    }
+    Url::parse(raw).ok()
+}
+
+pub(crate) fn image_content_type(raw: &str) -> Option<String> {
+    let media = raw.split(';').next()?.trim().to_ascii_lowercase();
+    let subtype = media.strip_prefix("image/")?;
+    if subtype.is_empty()
+        || !subtype.bytes().all(|b| b.is_ascii_alphanumeric() || b"+.-_".contains(&b))
+    {
+        return None;
+    }
+    Some(media)
+}
+
+async fn image_response(
+    mut upstream: reqwest::Response,
+    cors: &str,
+) -> tauri::http::Response<Vec<u8>> {
+    if upstream.status() != reqwest::StatusCode::OK {
+        return empty_response(502, cors, &[]);
+    }
+    let Some(mime) = upstream
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(image_content_type)
+    else {
+        return empty_response(415, cors, &[]);
+    };
+    if upstream.content_length().is_some_and(|n| n > MAX_IMAGE_BYTES as u64) {
+        return empty_response(413, cors, &[]);
+    }
+    let mut body = Vec::new();
+    loop {
+        match upstream.chunk().await {
+            Ok(Some(chunk)) if chunk.len() <= MAX_IMAGE_BYTES - body.len() => body.extend_from_slice(&chunk),
+            Ok(Some(_)) => return empty_response(413, cors, &[]),
+            Ok(None) => break,
+            Err(_) => return empty_response(502, cors, &[]),
+        }
+    }
+    tauri::http::Response::builder()
+        .status(200)
+        .header("Content-Type", mime)
+        .header("Content-Length", body.len())
+        .header("Cache-Control", "public, max-age=86400")
+        .header("Access-Control-Allow-Origin", cors)
+        .header("Vary", "Origin")
+        .header("Content-Security-Policy", "default-src 'none'; sandbox")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(body)
+        .unwrap_or_else(|_| empty_response(500, cors, &[]))
+}
+
+async fn serve_image(
+    http: &Http,
+    method: &str,
+    query: &str,
+    cors: &str,
+) -> tauri::http::Response<Vec<u8>> {
+    if method == "OPTIONS" {
+        return empty_response(204, cors, &[]);
+    }
+    if method != "GET" {
+        return empty_response(405, cors, &[]);
+    }
+    let Some((mut current, expected)) = image_target(query) else {
+        return empty_response(403, cors, &[]);
+    };
+    let (origin, referer) = crate::proxy::headers_for(expected);
+    let ua = http.user_agent();
+    for hop in 0..=MAX_REDIRECT_HOPS {
+        let Ok(response) = http
+            .client_for_url(&current)
+            .get(current.clone())
+            .header(reqwest::header::USER_AGENT, &ua)
+            .header(reqwest::header::ORIGIN, origin)
+            .header(reqwest::header::REFERER, referer)
+            .header(reqwest::header::ACCEPT, "image/*")
+            .timeout(Duration::from_secs(15))
+            .send()
+            .await
+        else {
+            return empty_response(502, cors, &[]);
+        };
+        if !crate::http::is_redirect_status(response.status()) {
+            return image_response(response, cors).await;
+        }
+        if hop >= MAX_REDIRECT_HOPS {
+            break;
+        }
+        let Some(next) = response
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|loc| image_redirect(&current, expected, loc))
+        else {
+            return empty_response(403, cors, &[]);
+        };
+        current = next;
+    }
+    empty_response(502, cors, &[])
+}
+
 pub async fn handle_protocol_request(
     app: &AppHandle,
     webview_label: &str,
@@ -676,18 +853,33 @@ pub async fn handle_protocol_request(
         .headers()
         .get(tauri::http::header::ORIGIN)
         .and_then(|v| v.to_str().ok());
+    let method = request.method().as_str();
+    let path = request.uri().path();
+    if webview_label == super::player::LABEL {
+        return serve_embed_for_label(webview_label, method, path)
+            .unwrap_or_else(|| empty_response(403, allowed_cors_origin(req_origin), &[]));
+    }
+    if path == "/img"
+        && matches!(webview_label, "main" | crate::island::LABEL | crate::quicksearch::LABEL | crate::tray::LABEL)
+    {
+        return serve_image(
+            &app.state::<Http>(),
+            method,
+            request.uri().query().unwrap_or_default(),
+            allowed_cors_origin(req_origin),
+        )
+        .await;
+    }
     if webview_label != "main" {
         return empty_response(403, allowed_cors_origin(req_origin), &[]);
     }
     let st = app.state::<super::YouTubeState>();
-    let method = request.method().as_str();
-    let path = request.uri().path();
     let range_hdr = request
         .headers()
         .get(tauri::http::header::RANGE)
         .and_then(|v| v.to_str().ok());
     st.streamer()
-        .serve(method, path, range_hdr, req_origin, false)
+        .serve(&app.state::<Http>().network, method, path, range_hdr, req_origin, false)
         .await
 }
 
@@ -696,6 +888,60 @@ mod tests {
     use super::*;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[test]
+    fn image_query_preserves_signed_parameters_and_pins_redirects() {
+        let url = "https://i.ytimg.com/a.jpg?token=red%2Bblue&quality=1";
+        let query = format!("u={}", urlencoding::encode(url));
+        let (start, origin) = image_target(&query).unwrap();
+        assert_eq!(start.as_str(), url);
+        assert_eq!(origin, Origin::YouTube);
+        assert!(image_target(&format!("{query}&{query}")).is_none());
+        assert!(image_target("x=https://i.ytimg.com/x").is_none());
+        for loc in ["../better", "//yt3.ggpht.com/a", "https://i.ytimg.com/b"] {
+            assert!(image_redirect(&start, origin, loc).is_some(), "{loc}");
+        }
+        for loc in [
+            "http://i.ytimg.com/b",
+            "https://i.ytimg.com:443/x",
+            "//@i.ytimg.com/a",
+            "//i.scdn.co/image/b",
+            "https://i.ytimg.com.evil.example/a",
+            "//127.0.0.1/x",
+            "//localhost/x",
+            "https://[::1]/a",
+            "data:image/png,x",
+        ] {
+            assert!(image_redirect(&start, origin, loc).is_none(), "{loc}");
+        }
+    }
+
+    #[tokio::test]
+    async fn only_bounded_image_responses_can_be_cached() {
+        let upstream = |mime: &str, size: usize| {
+            tauri::http::Response::builder()
+                .header("Content-Type", mime)
+                .body(vec![7u8; size])
+                .unwrap()
+                .into()
+        };
+        let cors = default_app_origin();
+        let response = image_response(upstream("image/webp", 8), cors).await;
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.headers()["Content-Type"], "image/webp");
+        assert_eq!(response.headers()["Cache-Control"], "public, max-age=86400");
+        assert_eq!(response.body().len(), 8);
+        for (mime, size, status) in [
+            ("text/html", 8, 415),
+            ("image/png, text/html", 8, 415),
+            ("image/jpeg", MAX_IMAGE_BYTES + 1, 413),
+        ] {
+            let response = image_response(upstream(mime, size), cors).await;
+            assert_eq!(response.status().as_u16(), status);
+            assert_eq!(response.headers()["Cache-Control"], "no-store");
+            assert!(response.body().is_empty());
+        }
+    }
 
     #[test]
     fn allows_only_clean_https_googlevideo_hosts() {
@@ -775,13 +1021,14 @@ mod tests {
 
         let path = Url::parse(&stream_url).unwrap().path().to_owned();
 
+        let network = NetworkProxy::new();
         let bad = srv
-            .serve("GET", &format!("/yt/stream/{}", "0".repeat(64)), Some("bytes=0-10"), None, true)
+            .serve(&network, "GET", &format!("/yt/stream/{}", "0".repeat(64)), Some("bytes=0-10"), None, true)
             .await;
         assert_eq!(bad.status().as_u16(), 404);
 
         let ok = srv
-            .serve("GET", &path, Some("bytes=10-19"), Some("http://tauri.localhost"), true)
+            .serve(&network, "GET", &path, Some("bytes=10-19"), Some("http://tauri.localhost"), true)
             .await;
         assert_eq!(ok.status().as_u16(), 206);
         assert_eq!(
@@ -835,7 +1082,7 @@ mod tests {
             .unwrap();
         let path = Url::parse(&stream_url).unwrap().path().to_owned();
         let resp = srv
-            .serve("GET", &path, Some("bytes=0-"), Some("https://evil.example"), true)
+            .serve(&NetworkProxy::new(), "GET", &path, Some("bytes=0-"), Some("https://evil.example"), true)
             .await;
         assert_eq!(resp.status().as_u16(), 200);
         assert_eq!(
@@ -907,7 +1154,7 @@ mod tests {
             .unwrap();
         let path = Url::parse(&stream_url).unwrap().path().to_owned();
         let resp = srv
-            .serve("GET", &path, Some("bytes=0-10"), Some("http://tauri.localhost"), true)
+            .serve(&NetworkProxy::new(), "GET", &path, Some("bytes=0-10"), Some("http://tauri.localhost"), true)
             .await;
         assert_eq!(resp.status().as_u16(), 502);
     }
@@ -929,5 +1176,79 @@ mod tests {
             .allows_hop("https://cf-media.sndcdn.com/track.mp3"));
         assert!(!StreamKind::Cdn(crate::proxy::Origin::Sc)
             .allows_hop("https://cs9-4v4.vkuseraudio.net/track.mp3"));
+    }
+
+    #[tokio::test]
+    async fn plain_get_without_range_returns_200_full_body_without_range_header() {
+        let payload = vec![b'A'; 128];
+        let payload_srv = payload.clone();
+        let up = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = up.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = up.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                assert!(!req.contains("range:"), "plain GET must not send synthetic Range header");
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    payload_srv.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+                let _ = s.write_all(&payload_srv).await;
+            }
+        });
+
+        let srv = StreamServer::new();
+        let stream_url = srv
+            .register_for_test(
+                &format!("http://{up_addr}/full.mp3"),
+                "UA/1.0",
+                "audio/mpeg",
+                Some(payload.len() as u64),
+            )
+            .unwrap();
+        let path = Url::parse(&stream_url).unwrap().path().to_owned();
+        let resp = srv
+            .serve(&NetworkProxy::new(), "GET", &path, None, Some("http://tauri.localhost"), true)
+            .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        assert!(resp.headers().get("content-range").is_none());
+        assert_eq!(resp.body().as_slice(), payload.as_slice());
+    }
+
+    #[test]
+    fn embed_host_route_serves_html_only_to_yt_player_and_blocks_streams() {
+        let ok = serve_embed_for_label(super::super::player::LABEL, "GET", EMBED_HOST_PATH)
+            .expect("yt-player must receive guest embed host HTML");
+        assert_eq!(ok.status().as_u16(), 200);
+        assert_eq!(
+            ok.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("text/html; charset=utf-8")
+        );
+        assert_eq!(
+            ok.headers().get("referrer-policy").and_then(|v| v.to_str().ok()),
+            Some("strict-origin-when-cross-origin")
+        );
+        let body = String::from_utf8_lossy(ok.body());
+        assert!(body.contains("window.__alcyrelYtPlayer"));
+        assert!(body.contains("https://www.youtube.com"));
+
+        let head = serve_embed_for_label(super::super::player::LABEL, "HEAD", EMBED_HOST_PATH)
+            .expect("HEAD /yt/embed should succeed");
+        assert_eq!(head.status().as_u16(), 200);
+        assert!(head.body().is_empty());
+
+        // yt-player must NEVER be served stream endpoints or arbitrary paths, and main must not serve /yt/embed.
+        let fake_token = "a".repeat(64);
+        assert!(serve_embed_for_label(
+            super::super::player::LABEL,
+            "GET",
+            &format!("/yt/stream/{fake_token}")
+        )
+        .is_none());
+        assert!(serve_embed_for_label(super::super::player::LABEL, "POST", EMBED_HOST_PATH).is_none());
+        assert!(serve_embed_for_label("main", "GET", EMBED_HOST_PATH).is_none());
+        assert!(serve_embed_for_label("other", "GET", EMBED_HOST_PATH).is_none());
     }
 }

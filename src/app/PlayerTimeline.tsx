@@ -2,7 +2,8 @@ import { Check, ChevronLeft, ChevronRight, X } from 'lucide-react'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { IconButton } from '../components/controls'
 import { WaveformScrubber } from '../components/Waveform'
-import { formatTime } from '../lib/format'
+import { formatTime, remainingTime } from '../lib/format'
+import { isFindKey } from '../lib/panelFind'
 import { chapterAt, chapterMarkers, orderedChapters, parseSeekTime, type Chapter } from './timeline'
 import { PassagePicker } from './PassagePicker'
 import { PassageHandles } from './PassageHandles'
@@ -49,7 +50,7 @@ export function PlayerTimeline({ trackKey, occurrence, compact, position, durati
   const shown = drag !== null ? drag * length : length ? Math.min(length, elapsed) : elapsed
   // Use one integer clock for both labels; flooring each side independently
   // makes a 3:12 track appear to have only 3:11 left immediately after start.
-  const remaining = Math.max(0, Math.floor(length) - Math.floor(shown))
+  const remaining = remainingTime(length, shown)
   const loop = usePassage({
     trackKey, occurrence, length, pausedAt: elapsed, source: locked ? undefined : passage,
     dragging: drag !== null, covered: Boolean(covered), seek: onSeek,
@@ -102,7 +103,7 @@ export function PlayerTimeline({ trackKey, occurrence, compact, position, durati
       {cues.length > 0 && (
         <div className={s.chapters}>
           <button type="button" className={s.chapter + ' truncate'} disabled={locked || active < 0 || drag !== null}
-            title={active < 0 ? title : 'К началу главы: ' + title} onClick={() => jump(cues[active].startSec)}>
+            data-tip={active < 0 ? title : 'К началу главы: ' + title} onClick={() => jump(cues[active].startSec)}>
             {title}
           </button>
           <IconButton size={24} label="Предыдущая глава" disabled={locked || active < 1 || drag !== null}
@@ -134,6 +135,11 @@ export function PlayerTimeline({ trackKey, occurrence, compact, position, durati
             onBlur={e => { if (!e.currentTarget.contains(e.relatedTarget)) close(false) }}
             onKeyDown={e => {
               if (e.nativeEvent.isComposing) return
+              if ((e.ctrlKey || e.metaKey) && !e.altKey && isFindKey(e)) {
+                e.preventDefault()
+                e.stopPropagation()
+                return
+              }
               if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(true) }
               if (e.key === 'Enter' && e.target === input.current) {
                 e.preventDefault()
@@ -157,14 +163,14 @@ export function PlayerTimeline({ trackKey, occurrence, compact, position, durati
           <>
             <button type="button" ref={timeButton} data-player-command="time" disabled={locked || drag !== null}
               aria-label={'Перейти к моменту. Сейчас ' + formatTime(shown)}
-              title="Перейти к моменту · 1:23, 83 или +10"
+              data-tip="Перейти к моменту · 1:23, 83 или +10"
               onClick={() => setEditor({ origin: shown, text: formatTime(shown), error: false })}>
               {formatTime(shown)}
             </button>
             {loop.enabled && passage && trackKey && <PassagePicker trackKey={trackKey} model={loop} source={passage} duration={length}
               position={elapsed} dragging={drag !== null} />}
             <button type="button" disabled={!length}
-              title={total ? 'Показать оставшееся время' : 'Показать длительность трека'}
+              data-tip={total ? 'Показать оставшееся время' : 'Показать длительность трека'}
               aria-label={!length ? 'Длительность неизвестна' : total ? 'Длительность ' + formatTime(length) + '. Показать остаток'
                 : 'Осталось ' + formatTime(remaining) + '. Показать длительность'}
               onClick={() => setTotal(value => !value)}>

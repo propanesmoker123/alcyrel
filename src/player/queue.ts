@@ -100,6 +100,15 @@ export function append<T>(q: QueueState<T>, items: T[]): QueueState<T> {
   return { ...q, items: [...q.items, ...items], order: [...q.order, ...items.map((_, i) => base + i)] }
 }
 
+/** Inserts `item` at play position `orderPos` (clamped), shifting `pos` if inserted at or before current. */
+export function insertAt<T>(q: QueueState<T>, item: T, orderPos: number): QueueState<T> {
+  const at = Math.max(0, Math.min(Math.trunc(orderPos), q.order.length))
+  const idx = q.items.length
+  const order = [...q.order.slice(0, at), idx, ...q.order.slice(at)]
+  const pos = at <= q.pos ? q.pos + 1 : q.pos
+  return { ...q, items: [...q.items, item], order, pos }
+}
+
 export function removeAt<T>(q: QueueState<T>, orderPos: number): QueueState<T> {
   const removed = q.order[orderPos]
   if (removed === undefined) return q
@@ -150,4 +159,47 @@ export function hasUpcoming<T>(q: QueueState<T>, playable: (track: T) => boolean
 /** The whole queue in play order, each track marked as already played, playing now or still to come. */
 export function allInOrder<T>(q: QueueState<T>): { orderPos: number; item: T; part: 'played' | 'current' | 'next' }[] {
   return q.order.map((i, orderPos) => ({ orderPos, item: q.items[i], part: orderPos < q.pos ? 'played' : orderPos === q.pos ? 'current' : 'next' }))
+}
+
+/** Keeps everything up to and including the current track, dropping all upcoming tracks. */
+export function clearUpcoming<T>(q: QueueState<T>): QueueState<T> {
+  if (q.pos >= q.order.length - 1) return q
+  const keptIndices = q.order.slice(0, q.pos + 1)
+  const items = keptIndices.map((i) => q.items[i])
+  const order = items.map((_, i) => i)
+  return { ...q, items, order, pos: Math.min(q.pos, Math.max(0, order.length - 1)) }
+}
+
+/** Shuffles only the tracks after the current position, leaving history and current track untouched. */
+export function shuffleUpcoming<T>(q: QueueState<T>, rnd: () => number = Math.random): QueueState<T> {
+  const tail = q.order.slice(q.pos + 1)
+  if (tail.length < 2) return q
+  return { ...q, order: [...q.order.slice(0, q.pos + 1), ...shuffled(tail, rnd)] }
+}
+
+/** Removes duplicate upcoming tracks (matching `keyOf` with the current track or an earlier upcoming track). */
+export function dedupeUpcoming<T>(q: QueueState<T>, keyOf: (t: T) => string): { queue: QueueState<T>; removed: number } {
+  const seen = new Set<string>()
+  const cur = current(q)
+  if (cur !== null) seen.add(keyOf(cur))
+  const keepPositions: number[] = []
+  let removed = 0
+  for (let p = 0; p < q.order.length; p++) {
+    if (p <= q.pos) {
+      keepPositions.push(p)
+      continue
+    }
+    const k = keyOf(q.items[q.order[p]])
+    if (seen.has(k)) {
+      removed++
+      continue
+    }
+    seen.add(k)
+    keepPositions.push(p)
+  }
+  if (!removed) return { queue: q, removed: 0 }
+  const keptItemOrder = keepPositions.map((p) => q.order[p])
+  const items = keptItemOrder.map((i) => q.items[i])
+  const order = items.map((_, i) => i)
+  return { queue: { ...q, items, order, pos: q.pos }, removed }
 }

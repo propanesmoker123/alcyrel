@@ -74,6 +74,7 @@ const Row = memo(function Row({ track, index, top, isCurrent, isPlaying, showAlb
     const svc = serviceOf(track)
     if (svc === 'sc') return unplayableHint(track, scPhase)
     if (svc === 'spotify') return spPhase === 'signed-out' ? 'Войдите в Spotify, чтобы слушать' : 'Трек сейчас недоступен'
+    if (svc === 'youtube') return 'Видео YouTube сейчас недоступно'
     return vkPhase === 'none' ? 'Войдите в VK, чтобы слушать' : 'Трек сейчас недоступен'
   })()
   return (
@@ -84,7 +85,7 @@ const Row = memo(function Row({ track, index, top, isCurrent, isPlaying, showAlb
       tabIndex={0}
       data-current={isCurrent || undefined}
       data-disabled={!track.playable || undefined}
-      title={disabledHint}
+      data-tip={disabledHint}
       onClick={(e) => playClick(e) && track.playable && onPlay(index)}
       onKeyDown={(e) => {
         if (enterPlays(e) && track.playable) onPlay(index)

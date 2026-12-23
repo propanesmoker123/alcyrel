@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-proxy-get-config"
+description = "Enables the proxy_get_config command without any pre-configured scope."
+commands.allow = ["proxy_get_config"]
+
+[[permission]]
+identifier = "deny-proxy-get-config"
+description = "Denies the proxy_get_config command without any pre-configured scope."
+commands.deny = ["proxy_get_config"]

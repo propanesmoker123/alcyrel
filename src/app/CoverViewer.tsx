@@ -1,8 +1,10 @@
 import { ImageOff, Minus, Plus, X } from 'lucide-react'
 import { useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
 import { cycleDialogFocus } from '../components/useModalFocus'
+import { isFindKey } from '../lib/panelFind'
 import { maxZoom, type Size } from './coverLens'
 import { useCoverLens } from './useCoverLens'
+import { useArtworkSrc } from '../lib/artworkProxy'
 import s from './CoverViewer.module.css'
 
 interface CoverProps {
@@ -37,6 +39,11 @@ function Picture({ src, alt, title, artist, tint, onClose }: CoverProps & { src:
       if (el?.closest('[role="menu"], [role="listbox"]')) return
       const modals = Array.from(document.querySelectorAll('[aria-modal="true"]'))
       if (modals.some((m) => m !== viewer && m !== sheet && !(m instanceof HTMLElement && m.inert))) return
+      if ((event.ctrlKey || event.metaKey) && !event.altKey && isFindKey(event)) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+        return
+      }
       if (event.key === 'Tab') {
         cycleDialogFocus(viewer, event)
         return
@@ -76,10 +83,10 @@ function Picture({ src, alt, title, artist, tint, onClose }: CoverProps & { src:
     <div ref={panel} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Обложка" aria-describedby={guide}
       className={s.viewer} data-cover-viewer="" style={tint} onKeyDown={key}>
       <span className={s.sr} id={guide}>Колесо или плюс и минус меняют масштаб. Стрелки перемещают увеличенную обложку. 0 — уместить, Esc — закрыть.</span>
-      <button type="button" className={s.close} aria-label="Закрыть" title="Закрыть · Esc" onClick={onClose}>
+      <button type="button" className={s.close} aria-label="Закрыть" data-tip="Закрыть · Esc" onClick={onClose}>
         <X size={20} aria-hidden />
       </button>
-      <button ref={surface} type="button" className={s.surface} data-lens="" aria-label={hint} title={hint}
+      <button ref={surface} type="button" className={s.surface} data-lens="" aria-label={hint} data-tip={hint}
         data-enlarged={enlarged || undefined} data-dragging={view.dragging || undefined}
         onClick={event => view.tap(event, onClose)} {...gestures}>
         {!failed ? <img src={src} alt={alt} referrerPolicy="no-referrer" decoding="async" draggable={false}
@@ -93,16 +100,16 @@ function Picture({ src, alt, title, artist, tint, onClose }: CoverProps & { src:
       </button>
       <footer className={s.rail} style={frame ? { '--art-fit': frame.fit.width + 'px' } as CSSProperties : undefined}>
         <div className={s.caption} aria-live="polite">
-          <strong dir="auto" title={title || alt}>{title || alt}</strong>
-          {artist && <span dir="auto" title={artist}>{artist}</span>}
+          <strong dir="auto" data-tip={title || alt}>{title || alt}</strong>
+          {artist && <span dir="auto" data-tip={artist}>{artist}</span>}
         </div>
         {frame && !failed && (
           <div className={s.tools} role="group" aria-label="Масштаб обложки">
-            <button type="button" aria-label="Уменьшить обложку" title="Уменьшить · −"
+            <button type="button" aria-label="Уменьшить обложку" data-tip="Уменьшить · −"
               aria-disabled={!enlarged} onClick={() => step(-1)}><Minus size={17} aria-hidden /></button>
-            <button type="button" className={s.zoom} title="Уместить целиком · 0"
+            <button type="button" className={s.zoom} data-tip="Уместить целиком · 0"
               aria-label={'Уместить целиком. Масштаб ' + zoom} onClick={reset}>{zoom}</button>
-            <button type="button" aria-label="Увеличить обложку" title="Увеличить · +"
+            <button type="button" aria-label="Увеличить обложку" data-tip="Увеличить · +"
               aria-disabled={lens.scale >= maxZoom} onClick={() => step(1)}><Plus size={17} aria-hidden /></button>
           </div>
         )}
@@ -114,5 +121,6 @@ function Picture({ src, alt, title, artist, tint, onClose }: CoverProps & { src:
 /** Keep the top window controls reachable and discard the previous transform
  * and pointer state even for a new track sharing the same cover. */
 export function CoverViewer(props: CoverProps) {
-  return props.src ? <Picture key={props.src} {...props} src={props.src} /> : null
+  const src = useArtworkSrc(props.src)
+  return src ? <Picture key={src} {...props} src={src} /> : null
 }

@@ -467,12 +467,13 @@ pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     }
 }
 
-fn remove_dir_with_retries(target: &Path) -> bool {
-    for attempt in 0..15 {
+fn remove_dir_with_retries_max(target: &Path, max_attempts: usize) -> bool {
+    let attempts = max_attempts.max(1);
+    for attempt in 0..attempts {
         if std::fs::remove_dir_all(target).is_ok() || !target.exists() {
             return true;
         }
-        if attempt < 14 {
+        if attempt + 1 < attempts {
             let wait_ms = if attempt < 5 { 60 } else { 120 };
             std::thread::sleep(Duration::from_millis(wait_ms));
         }
@@ -480,7 +481,11 @@ fn remove_dir_with_retries(target: &Path) -> bool {
     !target.exists()
 }
 
-fn remove_profile(root: &Path, profile: &Path) {
+fn remove_dir_with_retries(target: &Path) -> bool {
+    remove_dir_with_retries_max(target, 15)
+}
+
+fn remove_profile_with_retries(root: &Path, profile: &Path, max_attempts: usize) {
     let Ok(meta) = std::fs::symlink_metadata(profile) else {
         return;
     };
@@ -503,7 +508,11 @@ fn remove_profile(root: &Path, profile: &Path) {
     if !valid_uuid {
         return;
     }
-    let _ = remove_dir_with_retries(&profile_canon);
+    let _ = remove_dir_with_retries_max(&profile_canon, max_attempts);
+}
+
+fn remove_profile(root: &Path, profile: &Path) {
+    remove_profile_with_retries(root, profile, 15);
 }
 
 #[cfg(test)]
@@ -1258,7 +1267,8 @@ impl OwnedBrowserHandle {
         }
         let _ = std::fs::remove_file(self.profile.join("DevToolsActivePort"));
         if self.ephemeral {
-            remove_profile(&self.root, &self.profile);
+            let max_attempts = if wait_gracefully { 15 } else { 3 };
+            remove_profile_with_retries(&self.root, &self.profile, max_attempts);
         }
     }
 }

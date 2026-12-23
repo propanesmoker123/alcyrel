@@ -286,4 +286,28 @@ describe('parseLrclibFile', () => {
     const lines = parseLrclibFile(yaml)
     expect(lines).toEqual([{ text: 'Пока не устал музыка играла', begin: 31610, end: 34200 }])
   })
+
+  test('parseNeteaseYrc preserves parenthesized backing vocals, merges Latin syllables, and joins CJK without stray spaces', () => {
+    const raw = [
+      '[1000,2000](1000,400,0)Hello (1400,400,0)(Yeah)(1800,400,0)world',
+      '[4000,2000](4000,500,0)你(4500,500,0)好(5000,500,0)世(5500,500,0)界',
+      '[7000,1000](7000,200,0)to(7200,200,0)ge(7400,200,0)ther (7600,400,0)now',
+    ].join('\n')
+    const lines = parseNeteaseYrc(raw)
+    expect(lines).toHaveLength(3)
+    expect(lines[0].text).toBe('Hello (Yeah) world')
+    expect(lines[1].text).toBe('你好世界')
+    expect(lines[1].words).toHaveLength(4)
+    expect(lines[2].text).toBe('together now')
+    expect(lines[2].words).toEqual([
+      { text: 'together', begin: 7000, end: 7600 },
+      { text: 'now', begin: 7600, end: 8000 },
+    ])
+  })
+
+  test('parseLrc with large positive offset preserves strictly monotonic line begins', () => {
+    const raw = ['[offset:5000]', '[00:01.00]First', '[00:02.00]Second', '[00:08.00]Third'].join('\n')
+    const lines = parseLrc(raw)
+    expect(lines.map((l) => l.begin)).toEqual([0, 1, 3000])
+  })
 })

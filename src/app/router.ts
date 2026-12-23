@@ -93,7 +93,7 @@ interface RouterState {
   canForward: boolean
 }
 
-const same = (a: Route, b: Route) => JSON.stringify(a) === JSON.stringify(b)
+export const sameRoute = (a: Route, b: Route) => JSON.stringify(a) === JSON.stringify(b)
 
 export const useRouter = create<RouterState>((set, get) => ({
   stack: [{ name: 'home' }],
@@ -104,7 +104,7 @@ export const useRouter = create<RouterState>((set, get) => ({
   canForward: false,
   push(r) {
     const { stack, scrolls, index } = get()
-    if (same(stack[index], r)) return
+    if (sameRoute(stack[index], r)) return
     const next = [...stack.slice(0, index + 1), r].slice(-50)
     const nextScrolls = [...scrolls.slice(0, index + 1), 0].slice(-50)
     set({ stack: next, scrolls: nextScrolls, index: next.length - 1, route: r, canBack: next.length > 1, canForward: false })

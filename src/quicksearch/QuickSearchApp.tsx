@@ -3,12 +3,22 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { ServiceLogo } from '../components/ServiceLogo'
 import { Artwork } from '../components/Artwork'
 import { EqualizerBars, Spinner } from '../components/controls'
+import { TooltipHost } from '../components/Hint'
 import { IconCheck, IconPause } from '../components/Icons'
 import { EV, type QuickPlay, type QuickQuery, type QuickResults, type QuickTrack } from '../lib/events'
 import { formatTime } from '../lib/format'
 import { emitTo, invoke, isTauri, listen } from '../lib/tauri'
+import type { ServiceId } from '../vk/models'
 import { buildRows, firstTrack, indexOfKey, keyIntent, serviceSectionLabel, step } from './model'
 import s from './quicksearch.module.css'
+
+const SERVICE_META: Record<ServiceId, string> = {
+  vk: 'VK',
+  sc: 'SoundCloud',
+  spotify: 'Spotify',
+  youtube: 'YouTube',
+}
+const ALL_SERVICES: ServiceId[] = ['vk', 'sc', 'spotify', 'youtube']
 
 /** How the panel talks to the main window; the browser demo swaps in a fake one. */
 export interface QuickTransport {
@@ -85,7 +95,7 @@ function TrackRow({
         <button
           type="button"
           className={s.nextBtn}
-          title="Включить после текущего (Shift+Enter)"
+          data-tip="Включить после текущего (Shift+Enter)"
           onMouseDown={(e) => e.preventDefault()}
           onClick={(e) => {
             e.stopPropagation()
@@ -109,6 +119,8 @@ function TrackRow({
 export function QuickSearchApp() {
   const [q, setQ] = useState('')
   const [res, setRes] = useState<QuickResults | null>(null)
+  const [serviceOverride, setServiceOverride] = useState<ServiceId | undefined>(undefined)
+  const [availableServices, setAvailableServices] = useState<ServiceId[]>(ALL_SERVICES)
   const [selKey, setSelKey] = useState<string | null>(null)
   const [queued, setQueued] = useState<ReadonlySet<string>>(new Set())
   const transport = useRef(tauriTransport)
@@ -116,6 +128,7 @@ export function QuickSearchApp() {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
+  const activeService = serviceOverride ?? res?.service
 
   const rows = useMemo(() => {
     if (!res) return []
@@ -124,14 +137,14 @@ export function QuickSearchApp() {
   const at = indexOfKey(rows, selKey)
   const sel = at >= 0 ? at : firstTrack(rows)
 
-  const sendQuery = useCallback((value: string) => {
+  const sendQuery = useCallback((value: string, svc?: ServiceId) => {
     clearTimeout(timer.current)
     // Invalidate the previous result before the debounce window. Enter must never play the old query.
     const seq = ++sent.current
     setRes(null)
     setSelKey(null)
     timer.current = setTimeout(
-      () => transport.current.query({ seq, q: value }),
+      () => transport.current.query({ seq, q: value, ...(svc ? { service: svc } : {}) }),
       value.trim().length < MIN_QUERY ? 0 : DEBOUNCE,
     )
   }, [])
@@ -140,18 +153,29 @@ export function QuickSearchApp() {
     if (r.seq !== sent.current) return
     if (r.accent) document.documentElement.style.setProperty('--accent', r.accent)
     document.documentElement.toggleAttribute('data-low-power', !!r.lowPower)
+    if (Array.isArray(r.availableServices) && r.availableServices.length > 0) {
+      setAvailableServices(r.availableServices)
+    }
     setRes(r)
   }, [])
+
+  const switchService = useCallback((nextSvc: ServiceId) => {
+    setServiceOverride(nextSvc)
+    setQueued(new Set())
+    sendQuery(input.current?.value ?? q, nextSvc)
+    input.current?.focus()
+  }, [q, sendQuery])
 
   // Shown again: keep the last query but select it, so typing starts a new one.
   // Clear stale results immediately so Enter during debounce never plays a track from a previous service.
   const onOpen = useCallback(() => {
     setQueued(new Set())
+    setServiceOverride(undefined)
     const el = input.current
     if (!el) return
     el.focus()
     el.select()
-    if (el.value.trim().length >= MIN_QUERY) sendQuery(el.value)
+    sendQuery(el.value)
     // No entrance animation: Windows shows the window with its last frame already on screen,
     // so fading in from transparent would flash the panel away and back.
   }, [sendQuery])
@@ -193,6 +217,16 @@ export function QuickSearchApp() {
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.ctrlKey || e.metaKey || e.altKey) return
+    if (e.key === 'Tab') {
+      const pool = availableServices.length > 0 ? availableServices : ALL_SERVICES
+      if (pool.length > 1) {
+        e.preventDefault()
+        const idx = activeService ? pool.indexOf(activeService) : -1
+        const nextIdx = (idx + (e.shiftKey ? -1 : 1) + pool.length) % pool.length
+        switchService(pool[nextIdx]!)
+      }
+      return
+    }
     const intent = keyIntent(e)
     if (!intent) return
     e.preventDefault()
@@ -210,7 +244,7 @@ export function QuickSearchApp() {
   const searching = q.trim().length >= MIN_QUERY
   const loading = searching && (!res || res.loading)
   const selected = rows[sel]
-  const retry = () => { input.current?.focus(); sendQuery(q) }
+  const retry = () => { input.current?.focus(); sendQuery(q, serviceOverride) }
   const retryButton = <button className={s.retry} type="button" onClick={retry}>
     <RotateCw size={14} aria-hidden />Повторить
   </button>
@@ -243,18 +277,37 @@ export function QuickSearchApp() {
             aria-activedescendant={selected?.kind === 'track' ? selected.id : undefined}
             onChange={(e) => {
               setQ(e.target.value)
-              sendQuery(e.target.value)
+              sendQuery(e.target.value, serviceOverride)
             }}
             onKeyDown={onKeyDown}
           />
           <div className={s.tools}>
             {loading && <Spinner size={15} />}
-            {q && <button type="button" aria-label="Очистить поиск" title="Очистить поиск"
-              onClick={() => { setQ(''); sendQuery(''); input.current?.focus() }}>
+            {q && <button type="button" aria-label="Очистить поиск" data-tip="Очистить поиск"
+              onClick={() => { setQ(''); sendQuery('', serviceOverride); input.current?.focus() }}>
               <X size={16} aria-hidden />
             </button>}
           </div>
         </div>
+        {availableServices.length > 1 && (
+          <div className={s.serviceChips} role="tablist" aria-label="Площадка поиска">
+            {availableServices.map((svc) => (
+              <button
+                key={svc}
+                type="button"
+                role="tab"
+                aria-selected={activeService === svc}
+                className={s.serviceChip}
+                data-active={activeService === svc || undefined}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => switchService(svc)}
+              >
+                <ServiceLogo id={svc} size={13} />
+                <span>{SERVICE_META[svc]}</span>
+              </button>
+            ))}
+          </div>
+        )}
 
         {searching && rows.length > 0 && (
           <div ref={list} id="quick-results" className={s.list} role="listbox" aria-label="Найденные треки">
@@ -311,11 +364,17 @@ export function QuickSearchApp() {
           <span>
             <kbd className={s.kbd}>Shift</kbd>+<kbd className={s.kbd}>Enter</kbd> следующим
           </span>
+          {availableServices.length > 1 && (
+            <span>
+              <kbd className={s.kbd}>Tab</kbd> площадка
+            </span>
+          )}
           <span className={s.footerEnd}>
             <kbd className={s.kbd}>Esc</kbd> закрыть
           </span>
         </div>
       </div>
+      <TooltipHost />
     </div>
   )
 }

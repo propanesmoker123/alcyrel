@@ -3,12 +3,12 @@ import { beforeEach, describe, expect, test, vi } from 'vitest'
 const store = vi.hoisted(() => ({ data: null as unknown, saved: [] as unknown[] }))
 vi.mock('../lib/persist', () => ({ loadJSON: async () => store.data, saveJSON: async (_: string, d: unknown) => void store.saved.push(d) }))
 
-const { useDevices, loadDevices, ensureCode, joinGroup, renameDevice, unlinkHere, unlinkAll, onUnlink } = await import('./devices')
+const { useDevices, loadDevices, ensureCode, markPaired, cancelPendingLink, joinGroup, renameDevice, unlinkHere, unlinkAll, onUnlink } = await import('./devices')
 
 beforeEach(() => {
   store.data = null
   store.saved = []
-  useDevices.setState({ ready: false, deviceId: '', name: 'Компьютер', code: null, devices: {}, remoteId: null })
+  useDevices.setState({ ready: false, deviceId: '', name: 'Компьютер', code: null, paired: false, devices: {}, remoteId: null })
 })
 
 describe('the linked devices of this one', () => {
@@ -66,5 +66,32 @@ describe('unlinking and who listens', () => {
     off()
     unlinkAll()
     expect(heard).toEqual(['all', 'here'])
+  })
+
+  test('creating a code does not mark paired until joined or another device connects; canceling pending link does not wipe albums', () => {
+    const heard: string[] = []
+    const off = onUnlink((kind) => heard.push(kind))
+    try {
+      const code = ensureCode()
+      expect(code).toBeTruthy()
+      expect(useDevices.getState().paired).toBe(false)
+
+      cancelPendingLink()
+      expect(useDevices.getState().code).toBeNull()
+      expect(useDevices.getState().paired).toBe(false)
+      expect(heard).toEqual([])
+
+      ensureCode()
+      markPaired()
+      expect(useDevices.getState().paired).toBe(true)
+
+      // Once paired, cancelPendingLink is a no-op; only explicit unlinkHere notifies listeners
+      cancelPendingLink()
+      expect(useDevices.getState().code).not.toBeNull()
+      unlinkHere()
+      expect(heard).toEqual(['here'])
+    } finally {
+      off()
+    }
   })
 })

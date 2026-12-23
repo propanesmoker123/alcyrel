@@ -2,7 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { ChartNoAxesColumn } from 'lucide-react'
 import { Bell, Clock3, Compass, Disc3, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users, X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Artwork } from '../components/Artwork'
+import { Artwork, ServiceImage } from '../components/Artwork'
 import { ActionButton, IconButton } from '../components/controls'
 import { ServiceLogo } from '../components/ServiceLogo'
 import * as sc from '../sc/api'
@@ -18,7 +18,7 @@ import s from './Sidebar.module.css'
 import appIcon from '../assets/app-icon.png'
 import { albumArt } from '../albums/model'
 import { useAlbums } from '../albums/store'
-import { routeSection, useRouter, type Route } from './router'
+import { routeSection, sameRoute, useRouter, type Route } from './router'
 import { accountFor, serviceInfo, useService } from './service'
 import { useSession } from './session'
 import { useSheet } from './sheetStore'
@@ -37,10 +37,12 @@ import { scKeys } from '../sc/queries'
 const ic = { size: 18, strokeWidth: 2 } as const
 
 function NavItem({ route, icon, label, compact }: { route: Route; icon: ReactNode; label: string; compact?: boolean }) {
-  const active = useRouter((r) => r.route.name === route.name)
+  const current = useRouter((r) => r.route)
+  const active = current.name === route.name
+  const exact = sameRoute(current, route)
   const push = useRouter.getState().push
   const onClick = () => {
-    if (active) {
+    if (exact) {
       if (route.name === 'library') void queryClient.invalidateQueries({ queryKey: myTracksKey() })
       else if (route.name === 'sc-likes') {
         const me = sc.getScMeId()
@@ -52,7 +54,7 @@ function NavItem({ route, icon, label, compact }: { route: Route; icon: ReactNod
   }
   return (
     <button type="button" className={s.item} aria-current={active ? 'page' : undefined} onClick={onClick}
-      aria-label={compact ? label : undefined} title={compact ? label : undefined}>
+      aria-label={compact ? label : undefined} data-tip={compact ? label : undefined}>
       <span className={s.itemIcon}>{icon}</span>
       {!compact && <span className={`${s.itemLabel} truncate`}>{label}</span>}
     </button>
@@ -104,9 +106,11 @@ function SearchField() {
     return () => clearTimeout(timer)
   }, [here, value, recordHistory])
 
+  const unified = route.name === 'all-search' || mine
   const all = route.name === 'all-search' && !route.filter
-  const searchService = route.name === 'all-search' ? route.filter : mine ? undefined : service
+  const searchService = unified ? undefined : service
   const scopeName = searchService && serviceInfo(searchService).name
+  const activeFilterName = route.name === 'all-search' && route.filter ? serviceInfo(route.filter).name : undefined
 
   const update = (q: string) => {
     if (route.name === 'all-search') replace({ ...route, q })
@@ -155,7 +159,13 @@ function SearchField() {
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
-          aria-label={scopeName ? `Поиск: ${scopeName}` : 'Поиск на всех площадках'}
+          aria-label={
+            scopeName
+              ? `Поиск: ${scopeName}`
+              : activeFilterName
+                ? `Поиск на всех площадках (фильтр результатов: ${activeFilterName})`
+                : 'Поиск на всех площадках'
+          }
           aria-keyshortcuts="Control+f"
           aria-autocomplete="list"
           aria-expanded={historyOpen}
@@ -310,7 +320,12 @@ function PlaylistLinks() {
   const q = useQuery({ queryKey: myPlaylistsKey(), queryFn: () => vk.getPlaylists(vk.getMeId(), 0, 200), enabled: vkPhase === 'ready' })
   if (vkPhase !== 'ready') return null
   if (q.isLoading) return <div className={s.hint}>Загружаем…</div>
-  if (q.isError) return <div className={s.hint}>Плейлисты не загрузились</div>
+  if (q.isError) return (
+    <div className={s.hintRow}>
+      <span>Плейлисты не загрузились</span>
+      <button type="button" className={s.retryInline} onClick={() => void q.refetch()}>Повторить</button>
+    </div>
+  )
   const items = q.data?.items ?? []
   if (!items.length) return <div className={s.hint}>Плейлистов пока нет</div>
   return (
@@ -348,7 +363,12 @@ function ScPlaylistLinks() {
   if (phase !== 'signed-in') return null
   if (!me) return <div className={s.hint}>Загружаем…</div>
   if (q.isLoading) return <div className={s.hint}>Загружаем…</div>
-  if (q.isError) return <div className={s.hint}>Плейлисты не загрузились</div>
+  if (q.isError) return (
+    <div className={s.hintRow}>
+      <span>Плейлисты не загрузились</span>
+      <button type="button" className={s.retryInline} onClick={() => void q.refetch()}>Повторить</button>
+    </div>
+  )
   const items = q.data ?? []
   if (!items.length) return <div className={s.hint}>Плейлистов пока нет</div>
   return (
@@ -462,16 +482,19 @@ function MineNav() {
 }
 
 function UpdateCard() {
-  const { phase, version, notes, progress, install, dismissed } = useUpdates()
-  const visible = phase === 'downloading' || (phase === 'available' && !dismissed)
+  const { phase, version, notes, progress, error, install, dismissed } = useUpdates()
+  const isRetryableError = phase === 'error' && Boolean(version) && !dismissed
+  const visible = phase === 'downloading' || (phase === 'available' && !dismissed) || isRetryableError
   const theme = useReleaseTheme(visible)
   if (!visible) return null
   return (
     <div className={s.update} {...theme}>
       <div className={s.updateText}>
-        <div className={s.updateTitle} title={'Alcyrel ' + version}>Alcyrel {version}</div>
+        <div className={s.updateTitle} data-tip={'Alcyrel ' + version}>Alcyrel {version}</div>
         {phase === 'downloading' ? (
           <div className={s.updateSub}>Загружаем… {Math.round(progress * 100)}%</div>
+        ) : isRetryableError ? (
+          <div className={s.updateSub} data-tip={error}>{error || 'Ошибка загрузки'}</div>
         ) : notes?.trim() ? (
           <button
             type="button"
@@ -484,14 +507,17 @@ function UpdateCard() {
           <div className={s.updateSub}>Новая версия</div>
         )}
       </div>
-      {phase === 'available' && (
-        <button type="button" className={s.dismissUpdate} onClick={() => void dismissUpdateBanner()}
-          aria-label={'Скрыть уведомление о версии ' + version} title="Скрыть эту версию. Обновить можно в настройках">
+      {(phase === 'available' || isRetryableError) && (
+        <button type="button" className={s.dismissUpdate} onClick={() => {
+          if (phase === 'available') void dismissUpdateBanner()
+          else useUpdates.setState({ dismissed: true })
+        }}
+          aria-label={'Скрыть уведомление о версии ' + version} data-tip="Скрыть эту версию. Обновить можно в настройках">
           <X size={15} aria-hidden="true" />
         </button>
       )}
       <button type="button" className={s.updateBtn} disabled={phase === 'downloading'} onClick={() => void install()}>
-        {phase === 'downloading' ? <Spinner size={14} /> : 'Обновить'}
+        {phase === 'downloading' ? <Spinner size={14} /> : isRetryableError ? 'Повторить' : 'Обновить'}
       </button>
     </div>
   )
@@ -551,11 +577,11 @@ export function Sidebar() {
       </div>
       <UpdateCard />
       <div className={s.footer}>
-        <button type="button" className={s.user} title="Аккаунты и настройки" data-active={onSettings || undefined} onClick={() => push({ name: 'settings' })}>
+        <button type="button" className={s.user} data-tip="Аккаунты и настройки" onClick={() => push({ name: 'settings' })}>
           {mine ? (
             <img className={s.avatarApp} src={appIcon} alt="" />
           ) : signedIn && user?.photo ? (
-            <img className={s.avatar} src={user.photo} alt="" referrerPolicy="no-referrer" />
+            <ServiceImage className={s.avatar} src={user.photo} alt="" referrerPolicy="no-referrer" />
           ) : signedIn ? (
             <span className={s.avatarFallback} aria-hidden="true">
               <UserRound size={15} strokeWidth={2} />
@@ -566,12 +592,18 @@ export function Sidebar() {
             </span>
           )}
           <span className={s.userMeta}>
-            <div className={`${s.userName} truncate`} title={footerTitle}>{footerTitle}</div>
+            <div className={`${s.userName} truncate`} data-tip={footerTitle}>{footerTitle}</div>
             <div className={`${s.userSub} truncate`} data-action={(!mine && signedOut) || undefined}>{footerSub}</div>
           </span>
         </button>
         <div className={s.footerActions}>
-          <IconButton size={30} active={onSettings} label="Настройки" onClick={() => push({ name: 'settings' })}>
+          <IconButton
+            size={30}
+            active={onSettings}
+            className={s.settingsBtn}
+            label="Настройки"
+            onClick={() => push({ name: 'settings' })}
+          >
             <Settings size={17} strokeWidth={2} />
           </IconButton>
           <IconButton
@@ -602,7 +634,12 @@ function SpotifyPlaylistLinks() {
   const q = useQuery({ queryKey: spKeys.myPlaylists(), queryFn: spotify.getMyPlaylists, enabled: phase === 'signed-in' })
   if (phase !== 'signed-in') return null
   if (q.isLoading) return <div className={s.hint}>Загружаем…</div>
-  if (q.isError) return <div className={s.hint}>Плейлисты не загрузились</div>
+  if (q.isError) return (
+    <div className={s.hintRow}>
+      <span>Плейлисты не загрузились</span>
+      <button type="button" className={s.retryInline} onClick={() => void q.refetch()}>Повторить</button>
+    </div>
+  )
   const items = q.data ?? []
   if (!items.length) return <div className={s.hint}>Плейлистов пока нет</div>
   return (
@@ -691,7 +728,12 @@ function YtPlaylistLinks() {
   })
   if (phase !== 'signed-in') return null
   if (q.isLoading) return <div className={s.hint}>Загружаем…</div>
-  if (q.isError) return <div className={s.hint}>Плейлисты не загрузились</div>
+  if (q.isError) return (
+    <div className={s.hintRow}>
+      <span>Плейлисты не загрузились</span>
+      <button type="button" className={s.retryInline} onClick={() => void q.refetch()}>Повторить</button>
+    </div>
+  )
   const items = q.data?.playlists ?? []
   if (!items.length) return <div className={s.hint}>Плейлистов пока нет</div>
   return (

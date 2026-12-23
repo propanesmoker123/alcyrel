@@ -1,17 +1,16 @@
-import { Clock3, MoreVertical } from 'lucide-react'
+import { MoreVertical } from 'lucide-react'
 import { useState, type MouseEvent } from 'react'
 import { openTrackMenu } from '../../app/trackActions'
 import { useRouter } from '../../app/router'
-import { toast } from '../../app/toast'
 import { useUi } from '../../app/ui'
 import { EqualizerBars, IconButton } from '../../components/controls'
+import { ServiceImage } from '../../components/Artwork'
+import { useArtworkSrc } from '../../lib/artworkProxy'
 import { IconPlay } from '../../components/Icons'
 import { ServiceLogo } from '../../components/ServiceLogo'
 import { formatTime } from '../../lib/format'
 import { usePlayer } from '../../player/store'
 import type { Playlist, Track } from '../../vk/models'
-import { toggleYouTubeWatchLater } from '../../youtube/api'
-import { useYtLocal } from '../../youtube/localStore'
 import type { YtChannelItem } from '../../youtube/types'
 import s from './yt.module.css'
 
@@ -29,13 +28,13 @@ export function playYouTubeTracks(tracks: Track[], index: number, label = 'YouTu
     },
   })
   const ui = useUi.getState()
-  ui.setVideoTheater(true)
   ui.setTab('queue')
   ui.openNowPlaying()
 }
 
 /** No broken-image glyph or blank slot when an old thumbnail expires. */
-function PreviewImage({ src, playlist = false }: { src?: string; playlist?: boolean }) {
+function PreviewImage({ src: original, playlist = false }: { src?: string; playlist?: boolean }) {
+  const src = useArtworkSrc(original)
   const [unavailable, setUnavailable] = useState<string>()
   const className = playlist ? s.playlistThumb : s.thumbImg
   return src && unavailable !== src ? (
@@ -71,7 +70,6 @@ export function YtVideoCard({
   const isCurrent = usePlayer((p) => p.current?.key === track.key)
   const isPlaying = usePlayer((p) => p.current?.key === track.key && p.isPlaying)
   const push = useRouter((r) => r.push)
-  const inWatchLater = useYtLocal((x) => x.isInWatchLater(track.key))
 
   const play = () => playYouTubeTracks(list, index, sourceLabel)
 
@@ -88,17 +86,6 @@ export function YtVideoCard({
       list,
       index,
       source: { kind: 'mix', service: 'youtube', seed: track.youtubeId, label: sourceLabel ?? 'YouTube' },
-      extra: [
-        {
-          label: inWatchLater ? 'Убрать из «Смотреть позже»' : 'Смотреть позже',
-          icon: <Clock3 size={16} strokeWidth={1.9} />,
-          onSelect: () => {
-            void toggleYouTubeWatchLater(track).then((added) => {
-              toast(added ? 'Добавлено в «Смотреть позже»' : 'Убрано из «Смотреть позже»', added ? 'added' : 'removed')
-            })
-          },
-        },
-      ],
     })
   }
 
@@ -134,9 +121,9 @@ export function YtVideoCard({
 
       <div className={s.cardBody}>
         {!hideChannel && (
-          <button type="button" className={s.avatarBtn} aria-label={`Канал: ${track.artist}`} title={track.artist} onClick={goChannel}>
+          <button type="button" className={s.avatarBtn} aria-label={`Канал: ${track.artist}`} data-tip={track.artist} onClick={goChannel}>
             {track.channelAvatar ? (
-              <img className={s.avatarImg} src={track.channelAvatar} alt="" referrerPolicy="no-referrer" />
+              <ServiceImage className={s.avatarImg} src={track.channelAvatar} alt="" referrerPolicy="no-referrer" />
             ) : (
               <ServiceLogo id="youtube" size={28} tone="dark" shape="circle" />
             )}
@@ -144,7 +131,7 @@ export function YtVideoCard({
         )}
 
         <div className={s.cardText}>
-          <button type="button" className={s.videoTitleBtn} title={track.title} onClick={play}>
+          <button type="button" className={s.videoTitleBtn} data-tip={track.title} onClick={play}>
             {track.title}
           </button>
           {!hideChannel && (
@@ -176,7 +163,7 @@ export function YtPlaylistCard({ playlist }: { playlist: Playlist }) {
       }}
     >
       <PreviewImage src={playlist.cover} playlist />
-      <div className={s.playlistTitle} title={playlist.title}>{playlist.title}</div>
+      <div className={s.playlistTitle} data-tip={playlist.title}>{playlist.title}</div>
       <div className={`${s.playlistMeta} truncate`}>
         {[playlist.ownerName, playlist.description].filter(Boolean).join(' · ')}
       </div>
@@ -193,12 +180,12 @@ export function YtChannelCard({ channel }: { channel: YtChannelItem }) {
       onClick={() => push({ name: 'yt-channel', id: channel.id, title: channel.name })}
     >
       {channel.avatar ? (
-        <img className={s.channelCardAvatar} src={channel.avatar} alt="" referrerPolicy="no-referrer" />
+        <ServiceImage className={s.channelCardAvatar} src={channel.avatar} alt="" referrerPolicy="no-referrer" />
       ) : (
         <ServiceLogo id="youtube" size={44} tone="dark" shape="circle" />
       )}
       <div>
-        <div className={s.playlistTitle} title={channel.name}>{channel.name}</div>
+        <div className={s.playlistTitle} data-tip={channel.name}>{channel.name}</div>
         <div className={s.playlistMeta}>
           {[channel.handle, channel.subscribersText].filter(Boolean).join(' · ') || 'Канал YouTube'}
         </div>

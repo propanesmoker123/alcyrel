@@ -64,7 +64,7 @@ export const LyricLine = memo(function LyricLine({
     <button type="button" className={s.line} data-active={active || undefined} data-past={past || undefined}
       data-dist={distance} data-line-mode={analysis?.mode} data-line={index} tabIndex={tabStop ? 0 : -1}
       aria-current={active || undefined} aria-label={line.text}
-      title={'Перейти к ' + formatTime(Math.max(0, line.begin ?? 0) / 1000)}
+      data-tip={'Перейти к ' + formatTime(Math.max(0, line.begin ?? 0) / 1000)}
       ref={el => {
         if (el) lineRefs.current.set(index, el)
         else lineRefs.current.delete(index)

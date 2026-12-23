@@ -167,10 +167,11 @@ fn place(win: &WebviewWindow, monitor: Option<&str>, saved: Option<IslandPos>) {
     let _ = win.set_size(PhysicalSize::new((WIDTH * scale).round() as u32, (HEIGHT * scale).round() as u32));
 }
 
-/// True when an exclusive D3D game runs, or the foreground window (not ours, not the
-/// desktop) covers the whole monitor the island sits on.
+/// True when an exclusive D3D game runs, our own main window is in fullscreen on the island's
+/// monitor, or the foreground window (not ours, not the desktop) covers the whole monitor the
+/// island sits on.
 #[cfg(windows)]
-fn fullscreen_on(island_pos: (i32, i32)) -> bool {
+fn fullscreen_on(app: &AppHandle, island_pos: (i32, i32)) -> bool {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     use windows_sys::Win32::UI::Shell::{SHQueryUserNotificationState, QUNS_RUNNING_D3D_FULL_SCREEN};
@@ -178,6 +179,33 @@ fn fullscreen_on(island_pos: (i32, i32)) -> bool {
 
     // SAFETY: plain Win32 queries with valid out-pointers; handles are only read.
     unsafe {
+        if crate::is_main_fullscreen(app) {
+            if let Some(main_win) = app.get_window("main") {
+                let visible = main_win.is_visible().unwrap_or(false)
+                    && !main_win.is_minimized().unwrap_or(false);
+                if visible {
+                    if let Ok(hwnd) = main_win.hwnd() {
+                        let mut mi: MONITORINFO = std::mem::zeroed();
+                        mi.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+                        let mon = MonitorFromWindow(
+                            hwnd.0 as windows_sys::Win32::Foundation::HWND,
+                            MONITOR_DEFAULTTONEAREST,
+                        );
+                        if GetMonitorInfoW(mon, &mut mi) != 0 {
+                            let m = (
+                                mi.rcMonitor.left,
+                                mi.rcMonitor.top,
+                                mi.rcMonitor.right,
+                                mi.rcMonitor.bottom,
+                            );
+                            if contains(m, island_pos) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let mut state = 0;
         if SHQueryUserNotificationState(&mut state) == 0 && state == QUNS_RUNNING_D3D_FULL_SCREEN {
             return true;
@@ -212,8 +240,8 @@ fn fullscreen_on(island_pos: (i32, i32)) -> bool {
 }
 
 #[cfg(not(windows))]
-fn fullscreen_on(_island_pos: (i32, i32)) -> bool {
-    false
+fn fullscreen_on(app: &AppHandle, _island_pos: (i32, i32)) -> bool {
+    crate::is_main_fullscreen(app)
 }
 
 fn main_active(app: &AppHandle) -> bool {
@@ -259,7 +287,7 @@ pub fn start(app: &AppHandle) {
                 force_env_check = false;
                 let w = win.outer_size().map(|s| s.width as i32).unwrap_or(WIDTH as i32);
                 let pos = win.outer_position().map(|p| (p.x + w / 2, p.y + 8)).unwrap_or((0, 0));
-                let now_full = fullscreen_on(pos);
+                let now_full = fullscreen_on(&app, pos);
                 if now_full != fullscreen {
                     trace!("full screen on island monitor: {now_full}");
                 }

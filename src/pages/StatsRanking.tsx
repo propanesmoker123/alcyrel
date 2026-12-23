@@ -1,12 +1,24 @@
 import { ChevronDown, ChevronLeft, ChevronRight, Headphones, Mic2, Music2, Search, X } from 'lucide-react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react'
+import { useService } from '../app/service'
 import { Artwork } from '../components/Artwork'
+import { useArtworkSrc } from '../lib/artworkProxy'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { pluralRu } from '../lib/format'
 import { runFind, type FindPlan } from '../lib/panelFind'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { rankedCoverLookup, rankedSongKey, type RecentArt } from '../player/listeningReport'
 import { initials, rankingFindPlan, rankingPage, rankingPageSize, rankingTarget, type RankedEntry } from '../player/rankingFind'
+import { useScSession } from '../sc/session'
+import { useSpotifySession } from '../spotify/session'
+import {
+  getCachedArtistAvatar,
+  normalizeArtistName,
+  rankedArtistHistoryLookup,
+  resolveArtistAvatarsBatch,
+  selectArtistAvatarLayers,
+  type ArtistHistoryInfo,
+} from './artistAvatars'
 import type { ListeningView } from './useListeningView'
 import s from './Stats.module.css'
 
@@ -67,6 +79,93 @@ function usePageCovers(history: RecentArt, rows: RankedEntry[], indices: number[
   return resolved?.id === preview.id ? resolved.covers : preview.covers
 }
 
+function useArtistPageAvatars(
+  enabled: boolean,
+  history: RecentArt,
+  rows: RankedEntry[],
+  indices: number[] | null,
+  start: number,
+  end: number,
+) {
+  const visible = useWindowVisibility(state => state.visible)
+  const activeService = useService(state => state.current)
+  const spotifyReady = useSpotifySession(state => state.phase === 'signed-in' && !state.regionBlocked)
+  const scReady = useScSession(state => state.phase === 'signed-in')
+
+  const visibleArtists = useMemo(() => {
+    if (!enabled) return [] as string[]
+    const out: string[] = []
+    for (let i = start; i < end; i++) {
+      const row = rows[indices?.[i] ?? i]
+      if (row && !row.title && row.artist) out.push(row.artist)
+    }
+    return out
+  }, [enabled, rows, indices, start, end])
+
+  const preview = useMemo(() => {
+    if (!enabled || !visibleArtists.length) {
+      return { id: Symbol(), lookup: null, done: true, entries: new Map<string, ArtistHistoryInfo>() }
+    }
+    const lookup = rankedArtistHistoryLookup(history, visibleArtists)
+    const done = lookup.step()
+    return { id: Symbol(), lookup, done, entries: done ? lookup.entries : new Map(lookup.entries) }
+  }, [enabled, history, visibleArtists])
+
+  const [resolvedHistory, setResolvedHistory] = useState<{ id: symbol; entries: Map<string, ArtistHistoryInfo> }>()
+  const historyReady = preview.done || resolvedHistory?.id === preview.id
+
+  useEffect(() => {
+    if (!enabled || historyReady || !visible || !preview.lookup) return
+    const { id, lookup } = preview
+    let frame: number
+    const scan = () => {
+      const until = performance.now() + 2
+      do {
+        if (lookup.step()) {
+          setResolvedHistory({ id, entries: lookup.entries })
+          return
+        }
+      } while (performance.now() < until)
+      frame = requestAnimationFrame(scan)
+    }
+    frame = requestAnimationFrame(scan)
+    return () => cancelAnimationFrame(frame)
+  }, [enabled, preview, historyReady, visible])
+
+  const historyEntries = resolvedHistory?.id === preview.id ? resolvedHistory.entries : preview.entries
+  const [photos, setPhotos] = useState<Map<string, string | null>>(() => new Map())
+
+  useEffect(() => {
+    if (!enabled || !visible || !historyReady || !visibleArtists.length) return
+    const controller = new AbortController()
+    const requests = visibleArtists.map(artist => ({
+      artist,
+      info: historyEntries.get(normalizeArtistName(artist)),
+    }))
+    void resolveArtistAvatarsBatch(requests, controller.signal, (key, url) => {
+      setPhotos(prev => {
+        if (prev.get(key) === url) return prev
+        const next = new Map(prev)
+        next.set(key, url)
+        return next
+      })
+    })
+    return () => controller.abort()
+  }, [enabled, visible, historyReady, visibleArtists, historyEntries, activeService, spotifyReady, scReady])
+
+  return {
+    getPhoto(artist: string): string | null | undefined {
+      const key = normalizeArtistName(artist)
+      const cached = getCachedArtistAvatar(artist)
+      if (cached !== undefined) return cached
+      return photos.get(key)
+    },
+    getCover(artist: string): string | undefined {
+      return historyEntries.get(normalizeArtistName(artist))?.cover
+    },
+  }
+}
+
 function ArtistMark({ artist }: { artist: string }) {
   const mark = initials(artist)
   const hues = [212, 280, 344, 172, 238, 317, 148, 193]
@@ -74,6 +173,56 @@ function ArtistMark({ artist }: { artist: string }) {
   return (
     <span className={s.artistMark} aria-hidden style={{ '--hue': hues[hash % hues.length] } as CSSProperties}>
       {mark || <Mic2 size={16} />}
+    </span>
+  )
+}
+
+function ArtistAvatar({ artist, photo, fallbackCover }: { artist: string; photo?: string | null; fallbackCover?: string }) {
+  const [failed, setFailed] = useState<Record<string, true>>({})
+  const [loaded, setLoaded] = useState<Record<string, true>>({})
+  const resolvedPhoto = useArtworkSrc(photo)
+  const resolvedCover = useArtworkSrc(fallbackCover)
+  const { primary, underlay } = selectArtistAvatarLayers(resolvedPhoto, resolvedCover, failed, loaded)
+
+  const markLoaded = (url: string) =>
+    setLoaded(prev => {
+      if (prev[url]) return prev
+      const keys = Object.keys(prev)
+      return keys.length >= 6 ? { [url]: true } : { ...prev, [url]: true }
+    })
+
+  const markFailed = (url: string) =>
+    setFailed(prev => {
+      if (prev[url]) return prev
+      const keys = Object.keys(prev)
+      return keys.length >= 6 ? { [url]: true } : { ...prev, [url]: true }
+    })
+
+  if (!primary) return <ArtistMark artist={artist} />
+
+  const renderImg = (url: string) => (
+    <img
+      key={url}
+      ref={el => {
+        if (el?.complete && el.naturalWidth > 0 && !loaded[url]) markLoaded(url)
+      }}
+      src={url}
+      alt=""
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      draggable={false}
+      data-loaded={loaded[url] || undefined}
+      onLoad={() => markLoaded(url)}
+      onError={() => markFailed(url)}
+    />
+  )
+
+  return (
+    <span className={s.artistAvatar} aria-hidden>
+      <ArtistMark artist={artist} />
+      {underlay && renderImg(underlay)}
+      {renderImg(primary)}
     </span>
   )
 }
@@ -95,6 +244,7 @@ export function StatsRanking({ view, history, onSearch }: Props) {
   const { indices, busy, count } = useRankingMatches(rows, expanded ? query : '')
   const { page, start, end, pages } = rankingPage(count, requested)
   const covers = usePageCovers(history, rows, indices, start, end)
+  const artistAvatars = useArtistPageAvatars(artists, history, rows, indices, start, end)
   const stop = cursor >= start && cursor < end ? cursor : start
 
   const clear = (value = '') => {
@@ -181,7 +331,7 @@ export function StatsRanking({ view, history, onSearch }: Props) {
       {!!r.namedPlays && <div className={s.diversity}>
         <span>Разных треков <b>{n(r.distinctSongs)}</b></span>
         {!!r.distinctArtists && <span>Исполнителей <b>{n(r.distinctArtists)}</b></span>}
-        {r.namedPlays <= r.plays && <span title="Дополнительные прослушивания тех же названий у тех же исполнителей">
+        {r.namedPlays <= r.plays && <span data-tip="Дополнительные прослушивания тех же названий у тех же исполнителей">
           Повторов <b>{n(r.namedPlays - r.distinctSongs)}</b>
         </span>}
         {(distinct > 5 || expanded) && <button type="button" ref={more} className={s.showAll} aria-expanded={expanded} onClick={toggle}>
@@ -193,21 +343,21 @@ export function StatsRanking({ view, history, onSearch }: Props) {
           <Search size={16} aria-hidden />
           <input ref={input} value={query} aria-label="Поиск в рейтинге" spellCheck={false} autoComplete="off" maxLength={128}
             placeholder={artists ? 'Исполнитель или #место' : 'Трек, исполнитель или #место'}
-            title="Поиск в этом списке. Вниз — к результатам. Esc — очистить или свернуть."
+            data-tip="Поиск в этом списке. Вниз — к результатам. Esc — очистить или свернуть."
             onChange={event => clear(event.target.value)} onKeyDown={event => {
               if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
               if (event.key !== 'Enter' && event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
               event.preventDefault()
               if (count && !event.repeat) move(event.key === 'ArrowUp' ? end - 1 : start)
             }} />
-          {query && <button type="button" title="Очистить" aria-label="Очистить поиск в рейтинге"
+          {query && <button type="button" data-tip="Очистить" aria-label="Очистить поиск в рейтинге"
             onClick={() => { clear(); input.current?.focus() }}><X size={15} aria-hidden /></button>}
         </div>
         <div className={s.rankPager}>
           <span role="status" aria-atomic="true">{range}</span>
-          <button type="button" aria-label="Предыдущая страница" title="Предыдущая страница" aria-disabled={page <= 0}
+          <button type="button" aria-label="Предыдущая страница" data-tip="Предыдущая страница" aria-disabled={page <= 0}
             onClick={() => { if (page > 0) setRequested(page - 1) }}><ChevronLeft size={16} aria-hidden /></button>
-          <button type="button" aria-label="Следующая страница" title="Следующая страница" aria-disabled={page + 1 >= pages}
+          <button type="button" aria-label="Следующая страница" data-tip="Следующая страница" aria-disabled={page + 1 >= pages}
             onClick={() => { if (page + 1 < pages) setRequested(page + 1) }}><ChevronRight size={16} aria-hidden /></button>
         </div>
       </div>}
@@ -221,12 +371,12 @@ export function StatsRanking({ view, history, onSearch }: Props) {
             const q = [item.artist, title].filter(Boolean).join(' ')
             const key = rankedSongKey(item.artist, title)
             return (
-              <button type="button" key={key} title={'Найти ' + q} data-rank-at={position} data-first={rank === 0 || undefined}
+              <button type="button" key={key} data-tip={'Найти ' + q} data-rank-at={position} data-first={rank === 0 || undefined}
                 tabIndex={position === stop ? 0 : -1} onFocus={() => setCursor(position)}
                 aria-label={n(rank + 1) + ' место. Найти: ' + q + '. ' + plays(item.plays)} onClick={() => onSearch(q)}>
                 <span className={s.place} data-long={rank >= 999 || undefined}>{n(rank + 1)}</span>
                 {title ? <Artwork className={s.rankCover} src={covers.get(key)} seed={key} size={38} radius={9} />
-                  : <ArtistMark artist={item.artist} />}
+                  : <ArtistAvatar artist={item.artist} photo={artistAvatars.getPhoto(item.artist)} fallbackCover={artistAvatars.getCover(item.artist)} />}
                 <span className={s.song}><strong dir="auto">{title || item.artist}</strong>
                   {title && item.artist && <small dir="auto">{item.artist}</small>}
                 </span>

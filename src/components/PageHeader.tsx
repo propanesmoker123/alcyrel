@@ -11,7 +11,7 @@ export function PageHeader({ title, subtitle, actions, navigation }: {
   useEffect(() => setTitle(title), [title, setTitle])
   return (
     <div className={s.header} data-empty={navigation && !subtitle && !actions || undefined}>
-      <h1 className={navigation ? s.hidden : s.title} title={title}>{title}</h1>
+      <h1 className={navigation ? s.hidden : s.title} data-tip={title}>{title}</h1>
       {subtitle && <p className={s.subtitle}>{subtitle}</p>}
       {actions && <div className={s.headerActions}>{actions}</div>}
     </div>

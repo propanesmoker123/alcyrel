@@ -16,7 +16,8 @@ export const periodTitle = (period: Period) => ({ 7: 'Моя неделя', 30: 
 const normal = (s: string) => s.normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ')
 export const rankedSongKey = (artist: string, title: string) => JSON.stringify([normal(artist), normal(title)])
 
-export type RecentArt = readonly Pick<Track, 'artist' | 'title' | 'subtitle' | 'cover'>[]
+export type RecentArt = readonly (Pick<Track, 'artist' | 'title' | 'subtitle' | 'cover'> &
+  Partial<Pick<Track, 'service' | 'artists' | 'channelId' | 'channelAvatar'>>)[]
 
 /** The recent history already contains cover URLs, newest first. Do not fetch metadata. */
 export function recentSongCovers(history: RecentArt, wanted?: { keys: ReadonlySet<string>; artists: ReadonlySet<string> }) {

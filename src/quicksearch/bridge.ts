@@ -171,10 +171,12 @@ function ytOwnTracks(): Promise<Track[]> {
   return Promise.resolve(merged)
 }
 
+const SERVICE_ORDER: ServiceId[] = ['vk', 'sc', 'spotify', 'youtube']
+
 function searchAccount(service: ServiceId): string | number | null {
   if (service === 'youtube') {
     const yt = useYtSession.getState()
-    return yt.phase === 'signed-in' ? (yt.user?.channelId ?? 'yt_user') : null
+    return yt.phase === 'signed-in' ? (yt.user?.channelId ?? 'yt_user') : 'yt_guest'
   }
   if (service === 'spotify') {
     const s = useSpotifySession.getState()
@@ -184,14 +186,18 @@ function searchAccount(service: ServiceId): string | number | null {
   return useSession.getState().phase === 'ready' ? vk.getMeId() : null
 }
 
+function availableQuickServices(): ServiceId[] {
+  return SERVICE_ORDER.filter((svc) => searchAccount(svc) !== null)
+}
+
 let activeReq = 0
 let shown: { q: string; service: ServiceId; account: string | number | null; own: Track[]; others: Track[] } | null = null
 
-function answer({ seq, q }: QuickQuery) {
+function answer({ seq, q, service: requestedService }: QuickQuery) {
   // Use a bridge-local request counter so quicksearch WebView reloads (which reset seq to 1) never stall permanently.
   const reqId = ++activeReq
   const term = q.trim()
-  const service = useService.getState().current
+  const service = requestedService ?? useService.getState().current
   const account = searchAccount(service)
   shown = null
   if (service !== 'sc' && scLikesFill) scLikesFill.onProgress = null
@@ -201,7 +207,7 @@ function answer({ seq, q }: QuickQuery) {
   let error: string | null = null
   const publish = () => {
     if (reqId !== activeReq) return
-    const sameAccount = service === useService.getState().current && account === searchAccount(service)
+    const sameAccount = (requestedService ? true : service === useService.getState().current) && account === searchAccount(service)
     const found = sameAccount ? quickResults(own ?? [], global ?? [], term) : { own: [], others: [] }
     shown = sameAccount ? { q: term, service, account, ...found } : null
     const payload: QuickResults = {
@@ -210,6 +216,7 @@ function answer({ seq, q }: QuickQuery) {
       own: found.own.map(toQuickTrack),
       others: found.others.map(toQuickTrack),
       service,
+      availableServices: availableQuickServices(),
       ownPartial: (sameAccount && ownPartial) || undefined,
       loading: sameAccount && (own === null || (global === null && error === null)),
       error: sameAccount ? error : 'Аккаунт или площадка изменились. Повторите поиск.',
@@ -278,7 +285,7 @@ function answer({ seq, q }: QuickQuery) {
 }
 
 function play({ key, next }: QuickPlay) {
-  if (!shown || shown.service !== useService.getState().current || shown.account === null || shown.account !== searchAccount(shown.service)) return
+  if (!shown || shown.account === null || shown.account !== searchAccount(shown.service)) return
   const at = shown.own.findIndex((t) => t.key === key)
   const list = at >= 0 ? shown.own : shown.others
   const index = at >= 0 ? at : shown.others.findIndex((t) => t.key === key)
@@ -294,7 +301,6 @@ function play({ key, next }: QuickPlay) {
     })
     if (shown.service === 'youtube') {
       const ui = useUi.getState()
-      ui.setVideoTheater(true)
       ui.setTab('queue')
       ui.openNowPlaying()
     }

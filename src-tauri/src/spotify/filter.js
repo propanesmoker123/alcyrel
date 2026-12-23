@@ -127,6 +127,18 @@
     lastTokenWasAnonymous: false,
   };
   const anonymousTokens = new Set();
+  const rejectedTokens = new Set();
+  function rememberRejectedToken(tok) {
+    if (!tok) return;
+    rejectedTokens.add(tok);
+    if (rejectedTokens.size > 16) rejectedTokens.delete(rejectedTokens.values().next().value);
+  }
+  function invalidateAuthToken() {
+    if (auth.token) rememberRejectedToken(auth.token);
+    auth.token = '';
+    auth.tokenExpiresAt = 0;
+    lastTokenFallbackAt = 0;
+  }
   const hashes = {
     profileAttributes: '08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0',
     fetchLibraryTracks: '087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240',
@@ -145,10 +157,8 @@
     decorateContextTracks: '383de00240775c39a6afe0b1055dc562b2a3930894201f9762f3fc32a74971c7',
     editablePlaylists: 'd5c4b8096437dcc2ac9528c91dfcd299e35b747cda2f8f75d28f41f49c5092ba',
     addToPlaylist: 'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
-    removeFromPlaylist: 'b907ad6b088d5bf7680fa81198996d58398c2d55dfcdf59fcc959e0be98a418a',
     areEntitiesInLibrary: '134337999233cc6fdd6b1e6dbf94841409f04a946c5c7b744b09ba0dfe5a85ed',
     addToLibrary: '896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148',
-    removeFromLibrary: '896ebcb47815681340860d121cb5d494e157e2a78d3950385cd54e0393c67148',
     getTrack: 'e7b1bf4e95cb3d733d48b442f93006e9712fd504e8b88d7a82e6e3bac9306a6b',
     trackPreview: 'fc26ffc7a1a4f93bd4c2d705649f7dba1de34005b3dc2915549847a9959405d8',
     internalLinkRecommenderTrack: '642923b2e705fceb9984697c1620fecd42615fd8b116b8a9faf2786b389d3e4a',
@@ -916,7 +926,7 @@
     if (typeof name !== 'string' || typeof value !== 'string') return;
     const lower = name.toLowerCase();
     if (lower === 'authorization' && value.startsWith('Bearer ') && value.length > 30) {
-      if (anonymousTokens.has(value) || testid('login-button') || testid('signup-button')) return;
+      if (anonymousTokens.has(value) || rejectedTokens.has(value) || testid('login-button') || testid('signup-button')) return;
       if (auth.token !== value || !auth.tokenExpiresAt) {
         auth.tokenExpiresAt = Date.now() + 30 * 60_000;
       }
@@ -949,6 +959,7 @@
       const m = !isAnon ? tokenMatch : null;
       if (m) {
         const bearer = 'Bearer ' + m[1];
+        if (rejectedTokens.has(bearer)) return;
         anonymousTokens.delete(bearer);
         auth.lastTokenWasAnonymous = false;
         auth.token = bearer;
@@ -1266,7 +1277,18 @@
         const audioRes = await fetch.call(window, cdnUrl, {
           headers: { Range: `bytes=0-${PRELOAD_AUDIO_RANGE_END}` },
         });
-        if (gen !== preloadGen || (audioRes.status !== 206 && audioRes.status !== 200)) return;
+        if (gen !== preloadGen || (audioRes.status !== 206 && audioRes.status !== 200)) {
+          try { audioRes.body?.cancel?.(); } catch {}
+          return;
+        }
+        const declaredLen = Number(audioRes.headers.get('content-length'));
+        if (
+          (Number.isFinite(declaredLen) && declaredLen > PRELOAD_MAX_BYTES) ||
+          (audioRes.status === 200 && (!Number.isFinite(declaredLen) || declaredLen <= 0))
+        ) {
+          try { audioRes.body?.cancel?.(); } catch {}
+          return;
+        }
         const buf = await audioRes.arrayBuffer();
         if (gen !== preloadGen || !buf || buf.byteLength === 0 || buf.byteLength > PRELOAD_MAX_BYTES) return;
         state.audioBytes = new Uint8Array(buf);
@@ -1901,9 +1923,9 @@
     })();
     return clientTokenPromise;
   }
-  async function tryFetchSessionTokenOnce() {
+  async function tryFetchSessionTokenOnce(force = false) {
     const now = Date.now();
-    if (tokenValid() || now - lastTokenFallbackAt < 15_000) return auth.token;
+    if (!force && (tokenValid() || now - lastTokenFallbackAt < 15_000)) return auth.token;
     lastTokenFallbackAt = now;
     try {
       const res = await fetch.call(window, 'https://open.spotify.com/api/token?reason=init&productType=web-player', {
@@ -1918,7 +1940,15 @@
     } catch {}
     return auth.token;
   }
-  async function ensureToken(timeoutMs = 5000) {
+  async function ensureToken(timeoutMs = 5000, forceFresh = false) {
+    if (forceFresh) {
+      await tryFetchSessionTokenOnce(true);
+      if (tokenValid()) {
+        await ensureClientToken(false);
+        return auth.token;
+      }
+      return '';
+    }
     if (readDomSessionToken()) {
       await ensureClientToken(false);
       return auth.token;
@@ -2041,7 +2071,7 @@
       if (opts.fresh) return null;
       const stale = pfTtl.get(key)?.data || (cKey ? pfCache[cKey] : null);
       if (stale) return stale;
-      if (operationName === 'libraryV3' && (Number(variables?.offset) || 0) === 0 && pfCache['libraryV3:all']) return pfCache['libraryV3:all'];
+      if (operationName === 'libraryV3' && (Number(variables?.offset) || 0) === 0 && pfCache['libraryV3:all:0:50']) return pfCache['libraryV3:all:0:50'];
       if (operationName === 'fetchLibraryTracks' && (Number(variables?.offset) || 0) === 0 && pfCache.fetchLibraryTracks) return pfCache.fetchLibraryTracks;
       return null;
     };
@@ -2073,8 +2103,9 @@
       }
       await ensureToken(4500);
       await ensureClientToken(false);
+      if (!auth.token) throw new Error('SIGNED_OUT');
       const sha256Hash = hashes[operationName];
-      if (!sha256Hash || !auth.token) throw new Error('SIGNED_OUT');
+      if (!sha256Hash) throw new Error('MISSING_HASH');
 
       await acquirePfSlot();
       try {
@@ -2114,9 +2145,8 @@
             if ((res.status === 401 || res.status === 403) && !retriedAuth) {
               retriedAuth = true;
               if (res.status === 401) {
-                auth.token = '';
-                auth.tokenExpiresAt = 0;
-                await ensureToken(4500);
+                invalidateAuthToken();
+                await ensureToken(4500, true);
               }
               await ensureClientToken(true);
               const retryHeaders = { ...apiHeaders(), 'Content-Type': 'application/json;charset=UTF-8' };
@@ -2129,7 +2159,7 @@
                 }
               }
               lastErr = `HTTP_${retryRes.status}`;
-              if (retryRes.status === 401) { auth.token = ''; auth.tokenExpiresAt = 0; break; }
+              if (retryRes.status === 401) { invalidateAuthToken(); break; }
               continue;
             }
             if (!res.ok) {
@@ -2794,15 +2824,19 @@
 
     async function mutateLibrary(add, uris) {
       const op = add ? 'addToLibrary' : 'removeFromLibrary';
-      const attempts = add
-        ? [{ libraryItemUris: uris, interactionId: null }, { libraryItemUris: uris }, { uris }]
-        : [{ libraryItemUris: uris }, { uris }];
-      for (const vars of attempts) {
-        try {
-          return await queryPathfinder(op, vars, { fresh: true, ttlMs: 0 });
-        } catch (err) {
-          const msg = String(err?.message || '');
-          if (msg === 'SIGNED_OUT' || msg === 'HTTP_429') throw err;
+      // Only use Pathfinder when we have a real (distinct) APQ hash for this operation;
+      // otherwise go directly to the Web API without wasted or wrong-op POST requests.
+      if (hashes[op] && (!add ? hashes[op] !== hashes.addToLibrary : true)) {
+        const attempts = add
+          ? [{ libraryItemUris: uris, interactionId: null }, { libraryItemUris: uris }, { uris }]
+          : [{ libraryItemUris: uris }, { uris }];
+        for (const vars of attempts) {
+          try {
+            return await queryPathfinder(op, vars, { fresh: true, ttlMs: 0 });
+          } catch (err) {
+            const msg = String(err?.message || '');
+            if (msg === 'SIGNED_OUT' || msg === 'HTTP_429') throw err;
+          }
         }
       }
       return await changeLibraryViaWebApi(add ? 'PUT' : 'DELETE', uris);
@@ -2843,38 +2877,64 @@
         seenIds.add(id);
         items.push(raw);
       };
+      const reqOffset = Number(params.get('offset')) || 0;
+      const explicitPage = params.has('offset') || params.has('limit');
+      const pageLimit = Math.min(50, Math.max(1, Number(params.get('limit')) || 50));
       let libraryErr = null;
-      let data = null;
+      let totalCount = 0;
+      let gotLibrary = false;
       try {
-        data = await queryPathfinder('libraryV3', {
-          filters: ['Playlists'],
-          order: null,
-          textFilter: null,
-          features: ['YOUR_EPISODES_V2'],
-          limit: 50,
-          offset: 0,
-          flatten: false,
-          expandedFolders: [],
-          folderUri: null,
-          includeFoldersWhenFlattening: true,
-        });
+        let off = reqOffset;
+        const maxPages = explicitPage ? 1 : 10;
+        for (let page = 0; page < maxPages; page++) {
+          const data = await queryPathfinder('libraryV3', {
+            filters: ['Playlists'],
+            order: null,
+            textFilter: null,
+            features: ['YOUR_EPISODES_V2'],
+            limit: pageLimit,
+            offset: off,
+            flatten: false,
+            expandedFolders: [],
+            folderUri: null,
+            includeFoldersWhenFlattening: true,
+          });
+          const libItems = data?.me?.libraryV3?.items;
+          if (!Array.isArray(libItems)) break;
+          gotLibrary = true;
+          totalCount = Number(data?.me?.libraryV3?.totalCount) || totalCount;
+          for (const entry of libItems) {
+            const it = entry?.item;
+            if (it?.__typename === 'PlaylistResponseWrapper' && it?.data) {
+              pushItem({ ...it.data, uri: it.data.uri || it._uri });
+            }
+          }
+          off += libItems.length;
+          if (libItems.length < pageLimit || (totalCount > 0 && off >= totalCount)) break;
+        }
       } catch (err) {
         libraryErr = err;
-        data = pfCache['libraryV3:Playlists'] || pfCache['libraryV3:all'] || pfCache.libraryV3 || null;
-      }
-      const libItems = data?.me?.libraryV3?.items;
-      if (Array.isArray(libItems)) {
-        for (const entry of libItems) {
-          const it = entry?.item;
-          if (it?.__typename === 'PlaylistResponseWrapper' && it?.data) {
-            pushItem({ ...it.data, uri: it.data.uri || it._uri });
+        if (!gotLibrary) {
+          const cached = pfCache['libraryV3:Playlists:0:50'] || pfCache['libraryV3:all:0:50'] || pfCache.libraryV3 || null;
+          const libItems = cached?.me?.libraryV3?.items;
+          if (Array.isArray(libItems)) {
+            gotLibrary = true;
+            totalCount = Number(cached?.me?.libraryV3?.totalCount) || libItems.length;
+            for (const entry of libItems) {
+              const it = entry?.item;
+              if (it?.__typename === 'PlaylistResponseWrapper' && it?.data) {
+                pushItem({ ...it.data, uri: it.data.uri || it._uri });
+              }
+            }
           }
         }
-        return { items };
+      }
+      if (gotLibrary) {
+        return { items, total: totalCount || items.length };
       }
       for (const d of domPlaylists().items) pushItem(d);
       if (!items.length && libraryErr) throw libraryErr;
-      return { items };
+      return { items, total: items.length };
     }
 
     if (route === '/me/albums' && method === 'GET') {
@@ -2943,19 +3003,27 @@
       };
       try {
         const probeUri = params.get('track_uri') || 'spotify:track:4cOdK2wGLETKBW3PvgPWqT';
-        const data = await queryPathfinder('editablePlaylists', {
-          offset: 0,
-          limit: 50,
-          textFilter: '',
-          folderUri: null,
-          uris: [probeUri],
-          features: [],
-        });
-        for (const entry of data?.me?.editablePlaylists?.items ?? []) {
-          const it = entry?.item;
-          if (it?.__typename === 'PlaylistResponseWrapper' && it?.data) {
-            pushPl({ ...it.data, uri: it.data.uri || it._uri });
+        let off = 0;
+        const pageLimit = 50;
+        for (let page = 0; page < 10; page++) {
+          const data = await queryPathfinder('editablePlaylists', {
+            offset: off,
+            limit: pageLimit,
+            textFilter: '',
+            folderUri: null,
+            uris: [probeUri],
+            features: [],
+          });
+          const batch = data?.me?.editablePlaylists?.items ?? [];
+          for (const entry of batch) {
+            const it = entry?.item;
+            if (it?.__typename === 'PlaylistResponseWrapper' && it?.data) {
+              pushPl({ ...it.data, uri: it.data.uri || it._uri });
+            }
           }
+          const total = Number(data?.me?.editablePlaylists?.totalCount) || 0;
+          off += batch.length;
+          if (batch.length < pageLimit || (total > 0 && off >= total)) break;
         }
       } catch {}
       if (!items.length) {
@@ -3126,9 +3194,8 @@
           });
           if (res.status === 401 || res.status === 403) {
             if (res.status === 401) {
-              auth.token = '';
-              auth.tokenExpiresAt = 0;
-              await ensureToken(4500);
+              invalidateAuthToken();
+              await ensureToken(4500, true);
             }
             await ensureClientToken(true);
             res = await fetch.call(window, rootUrl, {
@@ -3186,14 +3253,22 @@
       if (sub === 'tracks' && method === 'DELETE') {
         const uids = (params.get('uids') || '').split(',').map(s => s.trim()).filter(Boolean).slice(0, 100);
         if (!uids.length) throw new Error('MISSING_TRACK_UIDS');
-        try {
-          await queryPathfinder('removeFromPlaylist', {
-            playlistUri: `spotify:playlist:${pid}`,
-            uids,
-          }, { fresh: true, ttlMs: 0 });
-        } catch (err) {
-          const msg = String(err?.message || '');
-          if (msg === 'SIGNED_OUT' || msg === 'HTTP_429') throw err;
+        let removedViaPf = false;
+        let lastErr = new Error('PLAYLIST_REMOVE_FAILED');
+        if (hashes.removeFromPlaylist && hashes.removeFromPlaylist !== hashes.addToPlaylist) {
+          try {
+            await queryPathfinder('removeFromPlaylist', {
+              playlistUri: `spotify:playlist:${pid}`,
+              uids,
+            }, { fresh: true, ttlMs: 0 });
+            removedViaPf = true;
+          } catch (err) {
+            lastErr = err;
+            const msg = String(err?.message || '');
+            if (msg === 'SIGNED_OUT' || msg === 'HTTP_429') throw err;
+          }
+        }
+        if (!removedViaPf) {
           if (!await ensureToken(2500)) throw new Error('SIGNED_OUT');
           await ensureClientToken(false);
           const res = await fetch.call(window, `https://spclient.wg.spotify.com/playlist/v2/playlist/${pid}/changes`, {
@@ -3209,7 +3284,7 @@
               nonces: [],
             }),
           });
-          if (!res.ok) throw err;
+          if (!res.ok) throw lastErr;
         }
         invalidatePfCache('fetchPlaylist:');
         invalidatePfCache('editablePlaylists');
@@ -3306,13 +3381,26 @@
         endpoints.push(`https://spclient.wg.spotify.com/color-lyrics/v2/track/${tid}?format=json&vocalRemoval=false&market=from_token`);
         for (const ep of endpoints) {
           try {
-            const res = await fetch.call(window, ep, { headers: apiHeaders() });
-            if (res.status === 404) return { lyrics: null };
+            let res = await fetch.call(window, ep, { headers: apiHeaders() });
+            if (res.status === 401) {
+              invalidateAuthToken();
+              await ensureToken(4500, true);
+              await ensureClientToken(true);
+              if (!auth.token) throw new Error('SIGNED_OUT');
+              res = await fetch.call(window, ep, { headers: apiHeaders() });
+              if (res.status === 401) {
+                invalidateAuthToken();
+                throw new Error('SIGNED_OUT');
+              }
+            }
+            if (res.status === 404) continue;
             if (res.ok) {
               const json = await res.json();
               return { lyrics: json?.lyrics ?? null };
             }
-          } catch {}
+          } catch (err) {
+            if (String(err?.message || '') === 'SIGNED_OUT') throw err;
+          }
         }
         return { lyrics: null };
       }

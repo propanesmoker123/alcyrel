@@ -7,6 +7,13 @@ export function formatTime(sec: number): string {
   return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`
 }
 
+/** Remaining whole seconds matching `formatTime(position)` so elapsed + remaining === floor(duration). */
+export function remainingTime(duration: number, position: number): number {
+  const len = Number.isFinite(duration) && duration > 0 ? duration : 0
+  const pos = Number.isFinite(position) && position > 0 ? Math.min(len, position) : 0
+  return Math.max(0, Math.floor(len) - Math.floor(pos))
+}
+
 function compact(value: number, suffix: string): string {
   const rounded = value >= 100 ? Math.round(value) : Math.round(value * 10) / 10
   return `${String(rounded).replace('.', ',')}${suffix}`

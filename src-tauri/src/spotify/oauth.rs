@@ -18,6 +18,7 @@ use tokio::{
 use url::Url;
 
 use crate::deep_link::{AuthService, DeepLinkGuard, DeepLinkState};
+use crate::http::Http;
 use crate::oauth_loopback::{self, CallbackOutcome, ParsedCallback};
 
 const CALLBACK: &str = "/spotify/callback";
@@ -342,11 +343,12 @@ async fn receive_code(
 }
 
 async fn tokens(
-    http: &reqwest::Client,
+    http: &Http,
     form: &[(&str, &str)],
 ) -> Result<TokenResponse, TokenFailure> {
     let response = http
         .post("https://accounts.spotify.com/api/token")
+        .map_err(|_| TokenFailure::Other(RETRY))?
         .form(form)
         .timeout(HTTP_LIMIT)
         .send()
@@ -373,9 +375,10 @@ async fn tokens(
     Ok(result)
 }
 
-async fn api(http: &reqwest::Client, url: &str, token: &str) -> Result<Value, String> {
+async fn api(http: &Http, url: &str, token: &str) -> Result<Value, String> {
     let response = http
         .get(url)
+        .map_err(|_| RETRY)?
         .bearer_auth(token)
         .timeout(HTTP_LIMIT)
         .send()
@@ -391,7 +394,7 @@ async fn api(http: &reqwest::Client, url: &str, token: &str) -> Result<Value, St
 }
 
 async fn session_from_token(
-    http: &reqwest::Client,
+    http: &Http,
     response: TokenResponse,
 ) -> Result<Session, String> {
     let profile = api(
@@ -420,7 +423,7 @@ async fn session_from_token(
 
 async fn sign_in(
     app: &AppHandle,
-    http: &reqwest::Client,
+    http: &Http,
     client_id: &str,
     redirect_mode: &RedirectMode,
 ) -> Result<(Session, String), String> {
@@ -500,6 +503,7 @@ fn credential(client_id: &str) -> Result<keyring::Entry, String> {
 
 #[cfg(windows)]
 fn read_refresh(client_id: &str) -> Result<Option<String>, String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match credential(client_id)?.get_password() {
         Ok(value) => Ok(Some(value)),
         Err(keyring::Error::NoEntry) => Ok(None),
@@ -509,6 +513,7 @@ fn read_refresh(client_id: &str) -> Result<Option<String>, String> {
 
 #[cfg(windows)]
 fn store_refresh(client_id: &str, refresh_token: &str) -> Result<(), String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     credential(client_id)?
         .set_password(refresh_token)
         .map_err(|_| CREDENTIALS.into())
@@ -516,6 +521,7 @@ fn store_refresh(client_id: &str, refresh_token: &str) -> Result<(), String> {
 
 #[cfg(windows)]
 fn delete_refresh(client_id: &str) -> Result<(), String> {
+    let _kr = crate::KEYRING_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     match credential(client_id)?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(_) => Err(CREDENTIALS.into()),
@@ -537,7 +543,7 @@ fn delete_refresh(_client_id: &str) -> Result<(), String> {
 
 async fn ensure_session(
     state: &mut SessionState,
-    http: &reqwest::Client,
+    http: &Http,
     client_id: &str,
 ) -> Result<(), String> {
     if !state.checked_store {
@@ -649,7 +655,7 @@ pub(crate) async fn spotify_browser(
     app: AppHandle,
     window: Webview,
     browser: State<'_, BrowserSession>,
-    http: State<'_, crate::http::Http>,
+    http: State<'_, Http>,
     request: BrowserRequest,
 ) -> Result<Value, String> {
     super::main_only(&window)?;
@@ -662,7 +668,7 @@ pub(crate) async fn spotify_browser(
     };
     match request {
         BrowserRequest::Status => {
-            let result = ensure_session(&mut state, &http.client, client_id).await;
+            let result = ensure_session(&mut state, &http, client_id).await;
             let mut reply = status(true, &state);
             if let Err(error) = result {
                 reply["error"] = json!(error);
@@ -695,7 +701,7 @@ pub(crate) async fn spotify_browser(
             let result = tokio::select! {
                 biased;
                 _ = cancel => Err(CANCELLED.into()),
-                result = timeout(SIGN_IN_LIMIT, sign_in(&app, &http.client, client_id, &browser.redirect)) =>
+                result = timeout(SIGN_IN_LIMIT, sign_in(&app, &http, client_id, &browser.redirect)) =>
                     result.unwrap_or_else(|_| Err("Время входа в Spotify истекло. Попробуйте снова.".into())),
             };
             drop(_release);
@@ -749,10 +755,10 @@ pub(crate) async fn spotify_browser(
             );
             let revision = state.revision;
             for retry in [false, true] {
-                ensure_session(&mut state, &http.client, client_id).await?;
+                ensure_session(&mut state, &http, client_id).await?;
                 let access = state.session.as_ref().ok_or(EXPIRED)?.access_token.clone();
                 drop(state);
-                let result = api(&http.client, &url, &access).await;
+                let result = api(&http, &url, &access).await;
                 state = browser.state.lock().await;
                 if state.revision != revision || state.session.is_none() {
                     return Err(EXPIRED.into());

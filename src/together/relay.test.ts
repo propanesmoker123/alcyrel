@@ -183,4 +183,31 @@ describe('listening together over relays', () => {
     expect(H.msgs).toEqual([])
     expect(H.joins).toHaveLength(1)
   })
+
+  test('sending bye immediately before leave delivers bye before ctl:leave', async () => {
+    const H = recorder()
+    const L = recorder()
+    const order: string[] = []
+    const open = opener()
+    const host = await open({ roomId: 'r1', password: CODE, role: 'host' }, H.ev)
+    const origMsg = L.ev.onMessage
+    const origLeave = L.ev.onPeerLeave
+    L.ev.onMessage = (m, p) => {
+      const msg = m as { type?: string }
+      order.push(`msg:${msg?.type ?? ''}`)
+      origMsg(m, p)
+    }
+    L.ev.onPeerLeave = (p) => {
+      order.push('leave')
+      origLeave(p)
+    }
+    await open({ roomId: 'r1', password: CODE, role: 'listener' }, L.ev)
+    await until(() => H.joins.length > 0 && L.joins.length > 0)
+
+    host.send({ v: 1, type: 'bye' })
+    host.leave()
+
+    await until(() => L.leaves.length > 0)
+    expect(order).toEqual(['msg:bye', 'leave'])
+  })
 })

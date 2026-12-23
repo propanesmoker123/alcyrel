@@ -11,6 +11,8 @@ use tokio::sync::oneshot;
 
 pub const LABEL: &str = "spotify-player";
 const HOME_RELOAD_COOLDOWN: Duration = Duration::from_secs(3);
+const SPOTIFY_IDLE_UNLOAD: Duration = Duration::from_secs(5 * 60);
+const SPOTIFY_COOKIE_URLS: &[&str] = &["https://open.spotify.com/", "https://accounts.spotify.com/"];
 pub struct SpotifyState {
     enabled: AtomicBool,
     ready: AtomicBool,
@@ -18,10 +20,12 @@ pub struct SpotifyState {
     cookie_checked: AtomicBool,
     has_cookie: AtomicBool,
     applying_extension: AtomicBool,
+    is_playing: AtomicBool,
     page_started: AtomicU32,
     page_finished_seq: AtomicU32,
     last_home_reload: Mutex<Option<Instant>>,
     login_window: Mutex<Option<String>>,
+    idle_task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
     gate: tokio::sync::Mutex<()>,
     playback_revision: AtomicU32,
     playback_dispatch: tokio::sync::Mutex<()>,
@@ -35,10 +39,12 @@ impl SpotifyState {
             cookie_checked: AtomicBool::new(false),
             has_cookie: AtomicBool::new(false),
             applying_extension: AtomicBool::new(false),
+            is_playing: AtomicBool::new(false),
             page_started: AtomicU32::new(0),
             page_finished_seq: AtomicU32::new(0),
             last_home_reload: Mutex::new(None),
             login_window: Mutex::new(None),
+            idle_task: Mutex::new(None),
             gate: tokio::sync::Mutex::new(()),
             playback_revision: AtomicU32::new(0),
             playback_dispatch: tokio::sync::Mutex::new(()),
@@ -47,6 +53,44 @@ impl SpotifyState {
 
     pub fn is_signed_in(&self) -> bool {
         self.has_cookie.load(Ordering::Relaxed)
+    }
+
+    fn cancel_idle_unload(&self) {
+        if let Some(task) = self.idle_task.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            task.abort();
+        }
+    }
+
+    fn arm_idle_unload(&self, app: &AppHandle) {
+        let mut slot = self.idle_task.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(prev) = slot.take() {
+            prev.abort();
+        }
+        let app_clone = app.clone();
+        *slot = Some(tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(SPOTIFY_IDLE_UNLOAD).await;
+            let st = app_clone.state::<SpotifyState>();
+            if st.is_playing.load(Ordering::Acquire)
+                || st.applying_extension.load(Ordering::Acquire)
+                || player_login::is_open(&st)
+            {
+                return;
+            }
+            let Ok(_gate) = st.gate.try_lock() else { return };
+            if st.is_playing.load(Ordering::Acquire)
+                || st.applying_extension.load(Ordering::Acquire)
+                || player_login::is_open(&st)
+            {
+                return;
+            }
+            if let Some(view) = app_clone.get_webview(LABEL) {
+                st.ready.store(false, Ordering::Relaxed);
+                st.harmony_ready.store(false, Ordering::Relaxed);
+                crate::stop_webview(&view).await;
+                let _ = view.close();
+                crate::journal::write("spotify", "unloaded idle spotify-player webview to reclaim memory");
+            }
+        }));
     }
 
     fn record_page_load_started(&self) -> u32 {
@@ -176,6 +220,10 @@ fn ensure_webview(app: &AppHandle, st: &SpotifyState, url: url::Url) -> Result<(
                 }
             }
         });
+    let builder = match crate::net_proxy::browser_args(app, "") {
+        Some(args) => builder.additional_browser_args(&args),
+        None => builder,
+    };
     let parent = app.get_window("main").ok_or("Главное окно закрыто")?;
     let child = parent.add_child(builder, target_rect.position, target_rect.size).map_err(script_error)?;
     let _ = child.show();
@@ -362,6 +410,24 @@ pub async fn spotify_filter(app: AppHandle, window: Webview, enabled: bool, st: 
 pub async fn spotify_control(app: AppHandle, window: Webview, action: String, value: Option<f64>, st: State<'_, SpotifyState>) -> Result<bool,String> {
     main_only(&window)?;
     if !rules::control_allowed(&action, value) { return Err("Неизвестное действие Spotify".into()); }
+    match action.as_str() {
+        "play" | "next" | "previous" => {
+            st.is_playing.store(true, Ordering::Release);
+            st.cancel_idle_unload();
+        }
+        "toggle" => {
+            st.cancel_idle_unload();
+        }
+        "pause" => {
+            st.is_playing.store(false, Ordering::Release);
+            st.arm_idle_unload(&app);
+        }
+        _ => {
+            if !st.is_playing.load(Ordering::Acquire) {
+                st.arm_idle_unload(&app);
+            }
+        }
+    }
     let _dispatch = if matches!(action.as_str(), "pause" | "play" | "toggle" | "next" | "previous" | "reload") {
         let revision = st.next_playback_revision();
         let lock = st.playback_dispatch.lock().await;
@@ -403,6 +469,7 @@ async fn login_via_browser(app: &AppHandle, st: &SpotifyState) -> Result<bool, S
     }
 
     let wrote_cookies = Arc::new(AtomicBool::new(false));
+    st.cancel_idle_unload();
     let wrote_cookies_inner = Arc::clone(&wrote_cookies);
     let app_inner = app.clone();
     let authenticated = crate::browser_login::run_service_login(
@@ -636,21 +703,40 @@ pub(crate) async fn apply_extension_cookies(
     }
 
     let st = app.state::<SpotifyState>();
+    st.cancel_idle_unload();
     st.applying_extension.store(true, Ordering::Release);
     let _applying = ApplyingGuard(&st);
 
     let home_url = rules::target_url("home", None)?;
-    let (view, started_before) = {
+    let (view, started_before, had_prev_session, prev_cookies) = {
         let _gate = st.gate.lock().await;
         let (view, _) = ensure_webview(app, &st, home_url.clone())?;
+        let had_prev_session = st.has_cookie.load(Ordering::Relaxed) || has_sp_dc(&view);
+        let prev_cookies = if had_prev_session {
+            crate::session_cookies::read_for_urls(&view, SPOTIFY_COOKIE_URLS)
+        } else {
+            Vec::new()
+        };
         crate::stop_webview(&view).await;
         let _ = crate::clear_webview_profile(&view).await;
-        crate::session_cookies::write(
+        if let Err(err) = crate::session_cookies::write(
             &view,
             cookies,
             "Не удалось передать вход в плеер Spotify.",
         )
-        .await?;
+        .await
+        {
+            if had_prev_session && !prev_cookies.is_empty() {
+                let _ = crate::session_cookies::write(
+                    &view,
+                    prev_cookies,
+                    "Не удалось восстановить сессию Spotify.",
+                )
+                .await;
+                let _ = view.navigate(home_url);
+            }
+            return Err(err);
+        }
         st.ready.store(false, Ordering::Relaxed);
         st.harmony_ready.store(false, Ordering::Relaxed);
         st.cookie_checked.store(false, Ordering::Relaxed);
@@ -661,7 +747,7 @@ pub(crate) async fn apply_extension_cookies(
         })
         .await
         .map_err(script_error)?;
-        (view, started_before)
+        (view, started_before, had_prev_session, prev_cookies)
     };
 
     let mut retried = false;
@@ -779,10 +865,26 @@ pub(crate) async fn apply_extension_cookies(
             let _gate = st.gate.lock().await;
             st.ready.store(false, Ordering::Relaxed);
             st.harmony_ready.store(false, Ordering::Relaxed);
-            st.cookie_checked.store(false, Ordering::Relaxed);
-            st.has_cookie.store(false, Ordering::Relaxed);
             crate::stop_webview(&view).await;
             let _ = crate::clear_webview_profile(&view).await;
+            if had_prev_session && !prev_cookies.is_empty() {
+                let restored = crate::session_cookies::write(
+                    &view,
+                    prev_cookies,
+                    "Не удалось восстановить сессию Spotify.",
+                )
+                .await
+                .is_ok();
+                st.cookie_checked.store(restored, Ordering::Relaxed);
+                st.has_cookie.store(restored, Ordering::Relaxed);
+                crate::journal::write(
+                    "spotify",
+                    "extension bridge handoff failed; preserved previous Spotify session cookies",
+                );
+            } else {
+                st.cookie_checked.store(false, Ordering::Relaxed);
+                st.has_cookie.store(false, Ordering::Relaxed);
+            }
             if let Ok(url) = rules::target_url("home", None) {
                 let _ = view.navigate(url);
             }
@@ -795,6 +897,7 @@ pub(crate) async fn apply_extension_cookies(
 pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Value>, st: State<'_,SpotifyState>) -> Result<Value,String> {
     main_only(&window)?;
     if let Some(req) = request {
+        st.cancel_idle_unload();
         let kind = req["kind"].as_str().unwrap_or_default();
         if kind == "login_start" {
             if app
@@ -847,11 +950,13 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
             st.harmony_ready.store(false, Ordering::Relaxed);
             st.cookie_checked.store(false, Ordering::Relaxed);
             st.has_cookie.store(false, Ordering::Relaxed);
+            st.is_playing.store(false, Ordering::Release);
             let home_url = rules::target_url("home", None)?;
             let (view, _) = ensure_webview(&app, &st, home_url.clone())?;
             crate::clear_webview_profile(&view).await.map_err(|_| "Не удалось очистить сессию Spotify. Повторите выход.")?;
             view.navigate(home_url).map_err(script_error)?;
             crate::browser_login::clear_saved_profiles(&app).await;
+            st.arm_idle_unload(&app);
             return Ok(json!({ "ok": true }));
         }
         let view = hidden_ready_view(&app, &st, kind == "init").await?;
@@ -905,10 +1010,14 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
                     }
                     if !ok {
                         crate::journal::write("spotify", "playTrack rejected");
-                    } else if res["hasHarmony"].as_bool() == Some(false) {
-                        crate::journal::write("spotify", &format!("play requested without Harmony handle (method={})", res["method"].as_str().unwrap_or("")));
-                    } else if let Some(err) = res["err"].as_str().filter(|s| !s.is_empty()) {
-                        crate::journal::write("spotify", &format!("play notice: {err}"));
+                    } else {
+                        st.is_playing.store(true, Ordering::Release);
+                        st.cancel_idle_unload();
+                        if res["hasHarmony"].as_bool() == Some(false) {
+                            crate::journal::write("spotify", &format!("play requested without Harmony handle (method={})", res["method"].as_str().unwrap_or("")));
+                        } else if let Some(err) = res["err"].as_str().filter(|s| !s.is_empty()) {
+                            crate::journal::write("spotify", &format!("play notice: {err}"));
+                        }
                     }
                     Ok(json!({ "ok": ok }))
                 }
@@ -933,6 +1042,9 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
                 st.has_cookie.store(false, Ordering::Relaxed);
                 st.cookie_checked.store(true, Ordering::Relaxed);
             }
+            if kind != "play" && !st.is_playing.load(Ordering::Acquire) {
+                st.arm_idle_unload(&app);
+            }
             return result;
         }
     }
@@ -951,6 +1063,13 @@ pub async fn spotify_status(app: AppHandle, window: Webview, request: Option<Val
     flush_diag(diag.as_ref());
     if status["phase"].as_str() == Some("ready") {
         st.ready.store(true, Ordering::Relaxed);
+    }
+    let playing_now = status["playing"].as_bool().unwrap_or(false);
+    st.is_playing.store(playing_now, Ordering::Release);
+    if playing_now {
+        st.cancel_idle_unload();
+    } else {
+        st.arm_idle_unload(&app);
     }
     match status["account"].as_str() {
         Some("in") => {
