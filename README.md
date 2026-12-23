@@ -6,7 +6,7 @@
 
 **Музыкальный плеер для Windows: VK Музыка, SoundCloud, Spotify и YouTube в одном окне — с общей очередью, караоке и эквалайзером.**
 
-[Сайт и загрузка](https://propanesmokerx.github.io/alcyrel/) · [Скачать для Windows](../../releases/latest) · [Новости в Telegram](https://t.me/alcyrel_news) · [Возможности](#что-умеет-alcyrel) · [Установка](#как-начать) · [Горячие клавиши](#горячие-клавиши) · [Вопросы](#частые-вопросы)
+[Сайт и загрузка](https://alcyrel.space/) · [Скачать для Windows](../../releases/latest) · [Новости в Telegram](https://t.me/alcyrel_news) · [Возможности](#что-умеет-alcyrel) · [Установка](#как-начать) · [Горячие клавиши](#горячие-клавиши) · [Вопросы](#частые-вопросы)
 
 </div>
 
