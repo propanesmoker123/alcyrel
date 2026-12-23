@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://propanesmoker123.github.io/alcyrel/sitemap.xml
+Sitemap: https://propanesmokerx.github.io/alcyrel/sitemap.xml

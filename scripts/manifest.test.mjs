@@ -78,7 +78,9 @@ describe('write-manifest helpers', () => {
       expect(written.version).toBe(versions.packageJson)
       expect(written.notes).toBe('Signed release')
       expect(written.platforms['windows-x86_64'].signature).toBe('POST_SIGNPATH_MINISIG')
-      expect(written.platforms['windows-x86_64'].url).toContain(`/v${versions.packageJson}/${file}`)
+      expect(written.platforms['windows-x86_64'].url).toBe(
+        `https://github.com/propanesmokerx/alcyrel/releases/download/v${versions.packageJson}/${file}`
+      )
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -93,7 +95,8 @@ describe('Alcyrel release channel', () => {
   test('rejects old product metadata and updater endpoints', () => {
     expect(() => assertVersionsMatch({ ...versions, productName: 'Nocturne' })).toThrow(/Alcyrel/)
     expect(() => assertVersionsMatch({ ...versions, mainBinaryName: 'Nocturne' })).toThrow(/Alcyrel/)
-    expect(() => assertVersionsMatch({ ...versions, updaterEndpoint: 'https://github.com/propanesmoker123/nocturne/releases/latest/download/latest.json' })).toThrow(/channel/)
+    expect(() => assertVersionsMatch({ ...versions, updaterEndpoint: 'https://github.com/propanesmokerx/nocturne/releases/latest/download/latest.json' })).toThrow(/channel/)
+    expect(() => assertVersionsMatch({ ...versions, updaterEndpoint: 'https://github.com/other/alcyrel/releases/latest/download/latest.json' })).toThrow(/channel/)
     expect(() => assertVersionsMatch({ ...versions, identifier: 'com.alcyrel.player' })).toThrow(/identifier/)
   })
 

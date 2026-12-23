@@ -43,7 +43,7 @@ export function assertVersionsMatch(versions, expectedTag = '') {
     throw new Error('Expected the Alcyrel product and executable names')
   }
   if (versions.identifier !== 'com.nocturne.player') throw new Error('Unexpected application identifier: profile migration required')
-  if (repoFromEndpoint(versions.updaterEndpoint) !== 'propanesmoker123/alcyrel') {
+  if (repoFromEndpoint(versions.updaterEndpoint) !== 'propanesmokerx/alcyrel') {
     throw new Error('Unexpected Alcyrel updater channel')
   }
   if (expectedTag) {
