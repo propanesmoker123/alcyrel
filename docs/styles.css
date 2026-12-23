@@ -164,6 +164,8 @@ h1 span {
   color: #ccc2c0;
 }
 .meta b { margin-inline: 4px; font-weight: 400 }
+.project-news a { display: inline-block; padding: 8px 4px; font-size: 15px }
+@media (hover: hover) { .project-news a:hover { color: white; text-decoration-color: currentColor } }
 .scene {
   position: relative;
   margin-top: 41px;
