@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import main from '../../src-tauri/capabilities/main.json'
 import island from '../../src-tauri/capabilities/island.json'
@@ -10,6 +12,12 @@ const views = { main, island, tray, search }
 const grants = (view: keyof typeof views) => views[view].permissions.map((p) => typeof p === 'string' ? p : p.identifier)
 
 describe('Windows capabilities', () => {
+  it('limits Telegram links to the Alcyrel news channel', () => {
+    const opener = main.permissions.find(p => typeof p !== 'string' && p.identifier === 'opener:allow-open-url')
+    const telegram = typeof opener === 'object' && opener.allow.filter(({ url }) => url.includes('t.me/'))
+    expect(telegram).toEqual([{ url: 'https://t.me/alcyrel_news' }])
+  })
+
   for (const view of Object.keys(views) as (keyof typeof views)[]) {
     it(view + ': one local webview, named events and no implicit plugin bundles', () => {
       const access = grants(view)
@@ -42,6 +50,23 @@ describe('Windows capabilities', () => {
     expect(access.filter((p) => p.startsWith('updater:')).sort()).toEqual([
       'updater:allow-check', 'updater:allow-download', 'updater:allow-install',
     ])
+  })
+
+  it('declares every Tauri invoke_handler command in build.rs ACL and grants pairing notifications + tray restore to main', () => {
+    const libRs = readFileSync(resolve(import.meta.dirname, '../../src-tauri/src/lib.rs'), 'utf8')
+    const buildRs = readFileSync(resolve(import.meta.dirname, '../../src-tauri/build.rs'), 'utf8')
+    const handlerBlock = libRs.match(/generate_handler!\[([\s\S]*?)\n\s*\]\)/)?.[1] ?? ''
+    const handlerCmds = [...handlerBlock.matchAll(/(?:[a-z0-9_]+::)*([a-z0-9_]+)\s*,/g)].map(m => m[1])
+    const buildBlock = buildRs.match(/COMMANDS:[\s\S]*?=\s*&\[([\s\S]*?)\];/)?.[1] ?? ''
+    const buildCmds = new Set([...buildBlock.matchAll(/"([a-z0-9_]+)"/g)].map(m => m[1]))
+
+    expect(handlerCmds.length).toBeGreaterThan(20)
+    expect(handlerCmds.filter(cmd => !buildCmds.has(cmd))).toEqual([])
+    expect(grants('main')).toEqual(expect.arrayContaining([
+      'allow-tray-show-main',
+      'allow-show-pairing-notification',
+      'allow-clear-pairing-notification',
+    ]))
   })
 
   it('keeps the offline documentation window separate and read-only', () => {

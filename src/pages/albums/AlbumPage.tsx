@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, Disc3, ImageMinus, ImagePlus, ListX, Shuffle } from 'lucide-react'
+import { ArrowDown, ArrowUp, Disc3, Download, ImageMinus, ImagePlus, ListX, Shuffle } from 'lucide-react'
 import { useEffect, useMemo } from 'react'
 import { useChrome } from '../../app/chrome'
 import { showMenu, type MenuItem } from '../../app/menu'
@@ -14,6 +14,7 @@ import { ActionButton } from '../../components/controls'
 import { EmptyState } from '../../components/cards'
 import { IconMore, IconPlay } from '../../components/Icons'
 import { TrackList } from '../../components/TrackList'
+import { confirmAndDownloadTracks, isTrackDownloadable } from '../../lib/downloads'
 import { formatLongDuration, pluralRu } from '../../lib/format'
 import { usePlayer } from '../../player/store'
 import { useScSession } from '../../sc/session'
@@ -62,6 +63,7 @@ export function AlbumPage({ id }: { id: string }) {
   const hasCover = !!doc.cover?.image
   const source = { kind: 'list' as const, label: name }
   const playable = tracks.some((t) => t.playable)
+  const downloadableCount = tracks.filter((t) => isTrackDownloadable(t)).length
   const albums = useAlbums.getState()
 
   const chooseCover = async () => {
@@ -75,6 +77,16 @@ export function AlbumPage({ id }: { id: string }) {
   }
 
   const menu: MenuItem[] = [
+    ...(downloadableCount > 0
+      ? [
+          {
+            label: downloadableCount === tracks.length ? 'Скачать все' : 'Скачать треки (VK и SoundCloud)',
+            icon: <Download {...ic} />,
+            onSelect: () => confirmAndDownloadTracks(tracks, name || 'Альбом'),
+          },
+          { separator: true as const },
+        ]
+      : []),
     { label: 'Переименовать', onSelect: () => useSheet.getState().open({ kind: 'album-rename', id }) },
     { label: hasCover ? 'Сменить обложку' : 'Загрузить обложку', icon: <ImagePlus {...ic} />, onSelect: () => void chooseCover() },
     ...(hasCover ? [{ label: 'Убрать обложку', icon: <ImageMinus {...ic} />, onSelect: () => albums.setCover(id, null) }] : []),

@@ -34,6 +34,7 @@
     {
       "identifier": "opener:allow-open-url",
       "allow": [
+        { "url": "https://t.me/alcyrel_news" },
         { "url": "https://soundcloud.com/*" },
         { "url": "https://*.soundcloud.com/*" },
         { "url": "https://youtube.com/*" },
@@ -99,6 +100,9 @@
     "allow-search-open",
     "allow-clipboard-invite-code",
     "allow-set-close-to-tray",
+    "allow-tray-show-main",
+    "allow-show-pairing-notification",
+    "allow-clear-pairing-notification",
     "allow-import-wallpaper",
     "allow-list-wallpapers",
     "allow-delete-wallpaper",
@@ -112,6 +116,19 @@
     "allow-app-quit",
     "allow-app-quit-ready",
     "allow-secret-store-get",
-    "allow-secret-store-set"
+    "allow-secret-store-set",
+    "allow-discord-rpc-update",
+    "allow-discord-rpc-clear",
+    "allow-discord-rpc-status",
+    "allow-obs-overlay-configure",
+    "allow-obs-overlay-update",
+    "allow-obs-overlay-status",
+    "allow-download-track",
+    "allow-download-default-dir",
+    "allow-download-reveal",
+    "allow-download-cancel",
+    "allow-download-list-local",
+    "allow-download-local-stream",
+    "allow-download-delete-local"
   ]
 }

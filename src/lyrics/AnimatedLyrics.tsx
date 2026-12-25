@@ -15,7 +15,7 @@ import type { Lyrics, Track } from '../vk/models'
 import s from './AnimatedLyrics.module.css'
 import k from './Karaoke.module.css'
 import { LyricLine } from './LyricLine'
-import { activeKaraokeStyle, hasWordSparks, karaokeCues, needsWordPaint, paintWord, sparkForWord, visualWordProgress } from './karaoke'
+import { activeKaraokeStyle, hasWordSparks, karaokeCues, motifProgressAt, needsMotifPaint, needsWordPaint, paintWord, sparkForWord, visualWordProgress } from './karaoke'
 import { useKaraokeLook } from './karaokeLook'
 import { useLyricsStill } from './useLyricsStill'
 import { leadWordAt } from './meaning'
@@ -111,6 +111,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
     wallMs: performance.now(),
   })
   const activeIdxRef = useRef<number>(-1)
+  const lingerIdxRef = useRef<number>(-1)
   const activeInterludeRef = useRef<number | null>(null)
   const prevScrolledIdxRef = useRef<number>(-1)
   const lastSeekWallRef = useRef<number>(0)
@@ -192,6 +193,13 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
         paintWord(el, 0, false, false)
       }
     }
+    const prevLinger = lingerIdxRef.current
+    if (prevLinger >= 0 && prevLinger !== prevIdx) {
+      for (const [k, el] of wordRefs.current) {
+        if (!k.startsWith(`${prevLinger}:`)) continue
+        paintWord(el, 0, false, false)
+      }
+    }
     if (activeInterludeRef.current !== null) {
       const prevIntEl = interludeRefs.current.get(activeInterludeRef.current)
       if (prevIntEl) {
@@ -200,6 +208,7 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
       }
     }
     activeIdxRef.current = -1
+    lingerIdxRef.current = -1
     activeInterludeRef.current = null
     lastWordIdxRef.current = -1
     wordPulseRef.current = 0
@@ -338,11 +347,67 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
       }
       const prevIdx = activeIdxRef.current
       if (idx !== prevIdx) {
-        clearLineWords(prevIdx)
+        if (lingerIdxRef.current >= 0 && lingerIdxRef.current !== prevIdx) {
+          clearLineWords(lingerIdxRef.current)
+          lingerIdxRef.current = -1
+        }
+        const sequentialStep = prevIdx >= 0 && idx === prevIdx + 1 && wordSyncOn && !seekLockRef.current
+        if (sequentialStep) {
+          const prevLineEl = lineRefs.current.get(prevIdx)
+          if (prevLineEl) {
+            prevLineEl.style.removeProperty('--beat')
+            prevLineEl.style.removeProperty('--energy')
+            prevLineEl.style.removeProperty('--vocal')
+          }
+          const prevWords = lineWordsRef.current[prevIdx] ?? []
+          const prevBegin = lyrics.lines[prevIdx]?.begin
+          let hasLinger = false
+          for (let w = 0; w < prevWords.length; w++) {
+            const el = wordRefs.current.get(prevIdx + ':' + w)
+            if (!el) continue
+            if (el.dataset.motif) {
+              const mp = motifProgressAt(prevWords[w]!, nowMs, prevBegin)
+              if (mp > 0 && mp < 1) {
+                paintWord(el, 1, false, true, mp)
+                hasLinger = true
+                continue
+              }
+            }
+            paintWord(el, 0, false, false)
+          }
+          lingerIdxRef.current = hasLinger ? prevIdx : -1
+        } else {
+          clearLineWords(prevIdx)
+          lingerIdxRef.current = -1
+        }
         activeIdxRef.current = idx
         lastWordIdxRef.current = -1
         if (idx >= 0) linePulseRef.current = 0.85
         setActiveIndex(idx)
+      }
+
+      if (lingerIdxRef.current >= 0) {
+        const lIdx = lingerIdxRef.current
+        if (lIdx !== idx - 1 || !wordSyncOn || seekLockRef.current) {
+          clearLineWords(lIdx)
+          lingerIdxRef.current = -1
+        } else {
+          const lWords = lineWordsRef.current[lIdx] ?? []
+          const lBegin = lyrics.lines[lIdx]?.begin
+          let stillLingering = false
+          for (let w = 0; w < lWords.length; w++) {
+            const el = wordRefs.current.get(lIdx + ':' + w)
+            if (!el || !el.dataset.motif) continue
+            const mp = motifProgressAt(lWords[w]!, nowMs, lBegin)
+            if (mp > 0 && mp < 1) {
+              paintWord(el, 1, false, true, mp)
+              stillLingering = true
+            } else if (el.dataset.motifActive || el.style.getPropertyValue('--motif-p')) {
+              paintWord(el, 0, false, false)
+            }
+          }
+          if (!stillLingering) lingerIdxRef.current = -1
+        }
       }
 
       const canBurst = activeVisible && effectsOn && particlesOnRef.current && isPlaying && !seekLockRef.current
@@ -368,12 +433,18 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
           }
         } else {
           const lead = leadWordAt(words, nowMs)
+          const lineBeginMs = lyrics.lines[idx]?.begin
           const previous = idx === prevIdx ? lastWordSample : null
           lastWordSample = nowMs
           let currentWordIdx = -1
           for (let w = 0; w < words.length; w++) {
             const word = words[w]!
-            if (!needsWordPaint(word, previous, nowMs)) continue
+            const el = wordRefs.current.get(idx + ':' + w)
+            if (!el) continue
+            const hasMotif = Boolean(el.dataset.motif)
+            const wordDirty = needsWordPaint(word, previous, nowMs)
+            const motifDirty = hasMotif && needsMotifPaint(word, previous, nowMs, lineBeginMs)
+            if (!wordDirty && !motifDirty) continue
             const p = wordProgressAt(word, nowMs)
             const progress = visualWordProgress(p, word.end - word.begin)
             const active = w === lead && p > 0 && p < 1
@@ -381,12 +452,11 @@ export function AnimatedLyrics({ track, lyrics, fromVk = false, theater = false,
               currentWordIdx = w
               activeWordProgress = Math.sin(Math.PI * p)
             }
-            const el = wordRefs.current.get(idx + ':' + w)
-            if (!el) continue
-            const newlyLit = paintWord(el, progress, active, progress >= 0.26)
+            const motifProgress = hasMotif ? motifProgressAt(word, nowMs, lineBeginMs) : undefined
+            const newlyLit = paintWord(el, progress, active, progress >= 0.26, motifProgress)
             // Inline art already has its own restrained highlight; don't add a
             // second detached burst over it, especially after a seek.
-            if (newlyLit && active && canBurst && p < 0.75 && !el.dataset.motif) {
+            if (newlyLit && active && canBurst && p < 0.75 && !hasMotif) {
               const fx = karaoke ? sparkForWord(karaoke, w) : lineData?.sparkWords.has(w) ? lineData.wordFx.get(w) : null
               if (fx) pendingBursts.push({ el, fx, variant: lineData?.wordVariant.get(w) ?? 0 })
             }

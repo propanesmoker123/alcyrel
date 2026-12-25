@@ -1,4 +1,4 @@
-import { AudioLines, Orbit, RotateCcw, Shield, ShieldCheck, Sparkles, Waves, X } from 'lucide-react'
+import { AudioLines, Gauge, Moon, Music2, Orbit, RotateCcw, Shield, ShieldCheck, Sparkles, Waves, X, Zap } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { useStill } from '../lib/useStill'
@@ -20,6 +20,8 @@ import {
 import { useUi } from '../app/ui'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import {
+  activeSpeedPreset,
+  clampPlaybackRate,
   computeYtEqDockLayout,
   DEFAULT_EQ_RATE,
   EQ_BAND_LABELS,
@@ -35,7 +37,7 @@ import {
   type EqAnchorRect,
 } from '../player/equalizer'
 import { usePlayer } from '../player/store'
-import { serviceOf } from '../vk/models'
+import { isLocalTrack, serviceOf } from '../vk/models'
 import { extractVideoId } from '../youtube/api'
 import { useYtLocal } from '../youtube/localStore'
 import { useYtStreamMeta } from '../youtube/streamCache'
@@ -67,6 +69,14 @@ function formatSignedDb(v: number): string {
   return `${rounded > 0 ? '+' : ''}${rounded.toFixed(1)} дБ`
 }
 
+function formatPlaybackRate(rate: number): string {
+  return `${rate.toFixed(2)}×`
+}
+
+function snapPlaybackRate(sliderValue: number): number {
+  return clampPlaybackRate(Math.round((0.5 + sliderValue) * 20) / 20)
+}
+
 function toRectObj(r: DOMRect): EqAnchorRect {
   return { left: r.left, top: r.top, right: r.right, bottom: r.bottom }
 }
@@ -90,17 +100,26 @@ export function EqualizerButton({
   const clarity = useEqualizer((eq) => eq.clarity)
   const stereoWidth = useEqualizer((eq) => eq.stereoWidth)
   const reverb = useEqualizer((eq) => eq.reverb)
+  const playbackRate = useEqualizer((eq) => eq.playbackRate)
+  const preservesPitch = useEqualizer((eq) => eq.preservesPitch)
+  const current = usePlayer((p) => p.current)
+  const currentService = current && !isLocalTrack(current) ? serviceOf(current) : null
+  const speedAllowed = eqMode !== 'spotify' && currentService !== 'spotify' && currentService !== 'youtube'
 
-  const active = eqMode === 'ready' && isEqualizerActive({
-    enabled,
-    presetId,
-    preampDb,
-    bands,
-    bassBoost,
-    clarity,
-    stereoWidth,
-    reverb,
-  })
+  const active =
+    (eqMode === 'ready' &&
+      isEqualizerActive({
+        enabled,
+        presetId,
+        preampDb,
+        bands,
+        bassBoost,
+        clarity,
+        stereoWidth,
+        reverb,
+        ...(speedAllowed ? { playbackRate, preservesPitch } : {}),
+      })) ||
+    (speedAllowed && (Math.abs(playbackRate - 1) > 0.005 || !preservesPitch))
 
   return (
     <IconButton
@@ -556,6 +575,8 @@ export function EqualizerPopover() {
   const clarity = useEqualizer((eq) => eq.clarity)
   const stereoWidth = useEqualizer((eq) => eq.stereoWidth)
   const reverb = useEqualizer((eq) => eq.reverb)
+  const playbackRate = useEqualizer((eq) => eq.playbackRate)
+  const preservesPitch = useEqualizer((eq) => eq.preservesPitch)
   const eqMode = useEqualizer(eq => eq.eqMode === 'ready' && eq.attached === false ? 'direct' : eq.eqMode)
   const rate = useEqualizer(s => s.sampleRate)
   const levels = useMemo(() => eqLevels({ preampDb, bands, bassBoost, clarity, stereoWidth, reverb, autoGain },
@@ -601,6 +622,10 @@ export function EqualizerPopover() {
     setReverb,
     setPreampDb,
     setAutoGain,
+    setPlaybackRate,
+    setPreservesPitch,
+    toggleSlowedReverb,
+    toggleNightcore,
     resetEqualizer,
     closePopover,
   } = useEqualizer.getState()
@@ -694,23 +719,44 @@ export function EqualizerPopover() {
     }
   }, [open, closePopover])
 
-  const active = eqMode === 'ready' && isEqualizerActive({
-    enabled,
-    presetId,
-    preampDb,
-    bands,
-    bassBoost,
-    clarity,
-    stereoWidth,
-    reverb,
-  })
+  const currentService = current && !isLocalTrack(current) ? serviceOf(current) : null
+  const speedBlockedReason: 'spotify' | 'youtube' | null =
+    eqMode === 'spotify' || currentService === 'spotify'
+      ? 'spotify'
+      : currentService === 'youtube'
+        ? 'youtube'
+        : null
+  const speedDisabled = speedBlockedReason !== null
+  const speedPreset = activeSpeedPreset({ playbackRate, preservesPitch, reverb })
+  const speedModified = Math.abs(playbackRate - 1) > 0.005 || !preservesPitch
+
+  const active =
+    (eqMode === 'ready' &&
+      isEqualizerActive({
+        enabled,
+        presetId,
+        preampDb,
+        bands,
+        bassBoost,
+        clarity,
+        stereoWidth,
+        reverb,
+        ...(!speedDisabled ? { playbackRate, preservesPitch } : {}),
+      })) ||
+    (!speedDisabled && speedModified)
 
   const activePresetLabel =
     !enabled
-      ? 'Выключен'
-      : eqMode !== 'ready' ? 'Без обработки' : presetId === 'custom'
-        ? 'Своя кривая'
-        : (EQ_PRESETS.find((p) => p.id === presetId)?.label ?? 'По умолчанию')
+      ? (!speedDisabled && speedModified ? formatPlaybackRate(playbackRate) : 'Выключен')
+      : eqMode !== 'ready'
+        ? 'Без обработки'
+        : !speedDisabled && speedPreset === 'slowed'
+          ? 'Slowed + Reverb'
+          : !speedDisabled && speedPreset === 'nightcore'
+            ? 'Nightcore'
+            : presetId === 'custom'
+              ? 'Своя кривая'
+              : (EQ_PRESETS.find((p) => p.id === presetId)?.label ?? 'По умолчанию')
 
   const liveDock = ytEqDocked
     ? computeYtEqDockLayout(typeof window !== 'undefined' ? window.innerWidth : viewportWidth)
@@ -768,8 +814,10 @@ export function EqualizerPopover() {
           <div className={s.head}>
             <div className={s.headLeft}>
               <h2 className={s.title}>Эквалайзер</h2>
-              <span className={s.statusPill} data-active={(enabled && active) || undefined}>
-                {enabled && eqMode === 'ready' && <LiveBarsIndicator active={isPlaying && !reduced} />}
+              <span className={s.statusPill} data-active={active || undefined}>
+                {((enabled && eqMode === 'ready') || (!speedDisabled && speedModified)) && (
+                  <LiveBarsIndicator active={isPlaying && !reduced} />
+                )}
                 <AnimatePresence mode="wait" initial={false}>
                   <motion.span
                     key={activePresetLabel}
@@ -979,6 +1027,101 @@ export function EqualizerPopover() {
                   onChange={(nextDb) => setBand(idx, nextDb)}
                 />
               ))}
+            </div>
+          </div>
+
+          <div
+            className={s.speedBar}
+            data-active={(!speedDisabled && speedModified) || undefined}
+            data-disabled={speedDisabled || undefined}
+          >
+            <div className={s.speedHead}>
+              <span className={s.speedTitle}>
+                <Gauge size={13.5} strokeWidth={2.1} aria-hidden="true" />
+                <span>Темп и эффекты</span>
+              </span>
+              {speedBlockedReason && (
+                <span className={s.speedNote}>
+                  {speedBlockedReason === 'youtube'
+                    ? 'Для YouTube темп задаётся в плеере'
+                    : 'Недоступно для Spotify'}
+                </span>
+              )}
+            </div>
+
+            <div className={s.speedControls}>
+              <div className={s.speedPresets}>
+                <button
+                  type="button"
+                  className={s.speedPresetPill}
+                  data-active={(!speedDisabled && speedPreset === 'slowed') || undefined}
+                  aria-pressed={!speedDisabled && speedPreset === 'slowed'}
+                  disabled={speedDisabled}
+                  data-tip="Замедление 0.85×, пониженный тон и объёмное пространство"
+                  onClick={toggleSlowedReverb}
+                >
+                  <Moon size={12.5} strokeWidth={2.1} aria-hidden="true" />
+                  <span>Slowed + Reverb</span>
+                  <span className={s.speedPresetRate}>0.85×</span>
+                </button>
+                <button
+                  type="button"
+                  className={s.speedPresetPill}
+                  data-active={(!speedDisabled && speedPreset === 'nightcore') || undefined}
+                  aria-pressed={!speedDisabled && speedPreset === 'nightcore'}
+                  disabled={speedDisabled}
+                  data-tip="Ускорение 1.25×, повышенный тон и чёткость"
+                  onClick={toggleNightcore}
+                >
+                  <Zap size={12.5} strokeWidth={2.1} aria-hidden="true" />
+                  <span>Nightcore</span>
+                  <span className={s.speedPresetRate}>1.25×</span>
+                </button>
+              </div>
+
+              <div className={s.speedSliderRow}>
+                <div
+                  className={s.speedSliderWrap}
+                  onDoubleClick={() => {
+                    if (!speedDisabled) setPlaybackRate(1)
+                  }}
+                  data-tip={speedDisabled ? undefined : 'Двойной клик — сбросить на 1.00×'}
+                >
+                  <div className={s.speedSlider}>
+                    <Slider
+                      size="sm"
+                      tone="control"
+                      label="Скорость воспроизведения"
+                      value={playbackRate - 0.5}
+                      step={0.05}
+                      wheelStep={0.05}
+                      disabled={speedDisabled}
+                      valueText={(v) => formatPlaybackRate(snapPlaybackRate(v))}
+                      onChange={(v) => setPlaybackRate(snapPlaybackRate(v))}
+                      onCommit={(v) => setPlaybackRate(snapPlaybackRate(v))}
+                    />
+                  </div>
+                  <span
+                    className={s.speedVal}
+                    data-accent={(!speedDisabled && Math.abs(playbackRate - 1) > 0.005) || undefined}
+                  >
+                    {formatPlaybackRate(playbackRate)}
+                  </span>
+                </div>
+
+                <button
+                  type="button"
+                  className={s.pitchBtn}
+                  data-on={preservesPitch || undefined}
+                  aria-pressed={preservesPitch}
+                  disabled={speedDisabled}
+                  data-tip="Сохранять исходную тональность при изменении скорости"
+                  onClick={() => setPreservesPitch(!preservesPitch)}
+                >
+                  <Music2 size={13} strokeWidth={2.1} aria-hidden="true" />
+                  <span>Тон</span>
+                </button>
+              </div>
             </div>
           </div>
 

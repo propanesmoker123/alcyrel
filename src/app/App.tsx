@@ -2,6 +2,7 @@ import { motion, MotionConfig, useReducedMotion } from 'motion/react'
 import { WifiOff } from 'lucide-react'
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentType, type UIEvent } from 'react'
 import { Spinner } from '../components/controls'
+import { DownloadTray } from '../components/DownloadTray'
 import { EqualizerPopover } from '../components/EqualizerPopover'
 import { ErrorBoundary } from '../components/ErrorBoundary'
 import { TooltipHost } from '../components/Hint'
@@ -28,6 +29,8 @@ import { Titlebar } from './Titlebar'
 import { Toasts } from './Toasts'
 import { useUi } from './ui'
 import { useSpotify } from '../spotify/runtime'
+import { PairingNotice } from '../together/PairingNotice'
+import { PairingInbox } from '../together/PairingInbox'
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function lazyNamed<T extends Record<string, ComponentType<any>>, K extends keyof T>(load: () => Promise<T>, name: K) {
@@ -39,6 +42,7 @@ const SpotifyMiniPlayer = lazyNamed(() => import('../spotify/SpotifyMiniPlayer')
 
 const AlbumPage = lazyNamed(() => import('../pages/albums/AlbumPage'), 'AlbumPage')
 const AlbumsPage = lazyNamed(() => import('../pages/albums/AlbumsPage'), 'AlbumsPage')
+const DownloadsPage = lazyNamed(() => import('../pages/Downloads'), 'Downloads')
 const Artist = lazyNamed(() => import('../pages/Artist'), 'Artist')
 const Explore = lazyNamed(() => import('../pages/Explore'), 'Explore')
 const FriendPage = lazyNamed(() => import('../pages/Friends'), 'FriendPage')
@@ -140,6 +144,8 @@ function Page({ route }: { route: Route }) {
       return <AlbumsPage />
     case 'album':
       return <AlbumPage id={route.id} />
+    case 'downloads':
+      return <DownloadsPage />
   }
 }
 
@@ -341,7 +347,10 @@ export function App() {
   return (
     <MotionConfig reducedMotion={lowPower ? 'always' : 'user'}>
       <Shell />
+      <DownloadTray />
       <Toasts />
+      <PairingInbox />
+      <PairingNotice />
       <Sheets />
       <EqualizerPopover />
       <ExtensionOnboardingModal />

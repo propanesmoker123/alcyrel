@@ -11,6 +11,7 @@ import { PageHeader } from '../components/PageHeader'
 import { TrackList } from '../components/TrackList'
 import { formatLongDuration, pluralRu } from '../lib/format'
 import { useAllPages } from '../lib/hooks'
+import { FriendStreams } from '../together/FriendControls'
 import * as vk from '../vk/api'
 import { describeError, VkError } from '../vk/errors'
 import s from './pages.module.css'
@@ -26,6 +27,7 @@ export function Friends() {
   return (
     <>
       <PageHeader navigation title="Друзья" />
+      <FriendStreams />
       {q.isLoading && <div className={s.hint} role="status">Загружаем друзей…</div>}
       {q.isError && <EmptyState icon={<Users size={26} />} title="Друзья не загрузились" text={describeError(q.error)} action={<Button onClick={() => void q.refetch()}>Повторить</Button>} />}
       {q.data && friends.length === 0 && <EmptyState icon={<Users size={26} />} title="Друзей пока нет" />}
@@ -81,6 +83,7 @@ export function FriendPage({ id, title }: { id: number; title?: string }) {
           )}
         </div>
       </div>
+      <FriendStreams only={id} />
       {hidden ? (
         <EmptyState icon={<Lock size={26} />} title="Музыка скрыта" text={`${name} не открыл(а) свои аудиозаписи.`} />
       ) : (

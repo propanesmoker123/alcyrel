@@ -17,6 +17,10 @@ const MAX_REPORTS_TRACKED = 3000
 const MAX_REPLIES_PER_CLIENT = 50
 const MAX_ANNOUNCEMENTS = 20
 const MAX_CLIENTS = 10_000
+export const MAX_SEEN_CLIENTS = 200_000
+export const USER_MILESTONES = [10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 25000, 50000, 100000]
+const MAX_CLIENT_META_CHARS = 32
+const DAY_MS = 24 * 60 * 60 * 1000
 
 const ALLOWED_KINDS = new Set(['bug', 'idea', 'other'])
 const CLIENT_ID_RE = /^[A-Za-z0-9_-]{16,64}$/
@@ -120,6 +124,31 @@ export function formatTelegramHtml(data) {
   return lines.join('\n')
 }
 
+export function formatStatsHtml(stats) {
+  const total = Number(stats?.total) || 0
+  const active24h = Number(stats?.active24h) || 0
+  const active7d = Number(stats?.active7d) || 0
+  const active30d = Number(stats?.active30d) || 0
+  const new24h = Number(stats?.new24h) || 0
+  const new7d = Number(stats?.new7d) || 0
+  const lines = [
+    '<b>📊 Статистика Alcyrel</b>',
+    '',
+    `👥 Всего уникальных установок: <b>${total}</b>`,
+    `🟢 Активных за 24 ч: <b>${active24h}</b>`,
+    `📅 За 7 дней: <b>${active7d}</b> · За 30 дней: <b>${active30d}</b>`,
+    `✨ Новых: <b>+${new24h}</b> за 24 ч · <b>+${new7d}</b> за 7 дн`,
+  ]
+  const versions = Array.isArray(stats?.versions30d) ? stats.versions30d : []
+  if (versions.length > 0) {
+    const formatted = versions
+      .map(([ver, count]) => `<code>${escapeHtml(ver)}</code> — ${Number(count) || 0}`)
+      .join(', ')
+    lines.push(`📦 Версии (30 дн): ${formatted}`)
+  }
+  return lines.join('\n')
+}
+
 export function createRateLimiter({ max = 6, windowMs = 10 * 60 * 1000, maxKeys = 4096 } = {}) {
   const hits = new Map()
   let lastSweepAt = 0
@@ -163,6 +192,32 @@ function toNullMap(src) {
   return out
 }
 
+function toSeenClientsMap(src) {
+  const out = Object.create(null)
+  if (!src || typeof src !== 'object' || Array.isArray(src)) return out
+  for (const [k, v] of Object.entries(src)) {
+    if (k === '__proto__' || !v || typeof v !== 'object' || Array.isArray(v)) continue
+    const firstSeen = Number.isFinite(v.firstSeen) ? v.firstSeen : 0
+    const lastSeen = Number.isFinite(v.lastSeen) ? v.lastSeen : firstSeen
+    out[k] = {
+      firstSeen,
+      lastSeen,
+      version: cleanShort(v.version, MAX_CLIENT_META_CHARS) || 'unknown',
+      platform: cleanShort(v.platform, MAX_CLIENT_META_CHARS),
+    }
+  }
+  return out
+}
+
+function toMilestonesArray(src) {
+  if (!Array.isArray(src)) return []
+  const set = new Set()
+  for (const item of src) {
+    if (Number.isInteger(item) && item > 0) set.add(item)
+  }
+  return [...set].sort((a, b) => a - b)
+}
+
 export function createRelayStore(stateFile = '') {
   const empty = () => ({
     updateOffset: 0,
@@ -171,11 +226,16 @@ export function createRelayStore(stateFile = '') {
     reportsByMsg: Object.create(null),
     replies: Object.create(null),
     announcements: [],
+    seenClients: Object.create(null),
+    milestonesNotified: [],
+    evictedCount: 0,
   })
 
   let state = empty()
   let lastPersistErrAt = 0
   let flushPending = false
+  let deferredDirty = false
+  let deferredTimer = null
   let flushInFlight = Promise.resolve()
 
   if (stateFile) {
@@ -191,20 +251,36 @@ export function createRelayStore(stateFile = '') {
             reportsByMsg: toNullMap(loaded.reportsByMsg),
             replies: toNullMap(loaded.replies),
             announcements: Array.isArray(loaded.announcements) ? loaded.announcements : [],
+            seenClients: toSeenClientsMap(loaded.seenClients),
+            milestonesNotified: toMilestonesArray(loaded.milestonesNotified),
+            evictedCount: Number.isInteger(loaded.evictedCount) && loaded.evictedCount > 0 ? loaded.evictedCount : 0,
           }
         }
       }
     } catch (err) {
       console.error(`[relay-store] load error (${stateFile}): ${err?.message || err}`)
+      try {
+        const backup = `${stateFile}.corrupt-${Date.now()}`
+        fs.copyFileSync(stateFile, backup)
+        console.error(`[relay-store] backed up corrupt state to ${backup}`)
+      } catch {}
     }
   }
+
+  let seenClientsCount = Object.keys(state.seenClients).length
 
   async function writeSnapshotAsync(serialized) {
     const tmp = `${stateFile}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
     try {
       const dir = path.dirname(stateFile)
       await fs.promises.mkdir(dir, { recursive: true })
-      await fs.promises.writeFile(tmp, serialized, { mode: 0o600 })
+      const fh = await fs.promises.open(tmp, 'w', 0o600)
+      try {
+        await fh.writeFile(serialized, 'utf8')
+        await fh.sync()
+      } finally {
+        await fh.close()
+      }
       await fs.promises.rename(tmp, stateFile)
     } catch (err) {
       try {
@@ -220,6 +296,11 @@ export function createRelayStore(stateFile = '') {
 
   function flush() {
     if (!stateFile) return
+    deferredDirty = false
+    if (deferredTimer) {
+      clearTimeout(deferredTimer)
+      deferredTimer = null
+    }
     if (flushPending) return
     flushPending = true
     flushInFlight = flushInFlight.then(async () => {
@@ -227,6 +308,17 @@ export function createRelayStore(stateFile = '') {
       const serialized = JSON.stringify(state)
       await writeSnapshotAsync(serialized)
     })
+  }
+
+  function scheduleDeferredFlush(delayMs = 30_000) {
+    if (!stateFile) return
+    deferredDirty = true
+    if (deferredTimer || flushPending) return
+    deferredTimer = setTimeout(() => {
+      deferredTimer = null
+      if (deferredDirty) flush()
+    }, delayMs)
+    if (typeof deferredTimer.unref === 'function') deferredTimer.unref()
   }
 
   function touchClientLru(clientId) {
@@ -252,6 +344,20 @@ export function createRelayStore(stateFile = '') {
     }
   }
 
+  function evictOldestSeenClients(limit) {
+    const cap = Number.isInteger(limit) && limit > 0 ? limit : MAX_SEEN_CLIENTS
+    const excess = seenClientsCount - cap
+    if (excess <= 0) return
+    const entries = Object.entries(state.seenClients).sort(
+      (a, b) => a[1].lastSeen - b[1].lastSeen || a[1].firstSeen - b[1].firstSeen,
+    )
+    for (let i = 0; i < excess && i < entries.length; i++) {
+      delete state.seenClients[entries[i][0]]
+      seenClientsCount -= 1
+      state.evictedCount += 1
+    }
+  }
+
   return {
     getUpdateOffset() {
       return state.updateOffset
@@ -274,6 +380,7 @@ export function createRelayStore(stateFile = '') {
       }
     },
     async waitForFlush() {
+      if (deferredDirty) flush()
       await flushInFlight
     },
     verifyOrRegisterClient(clientId, token, maxClients = MAX_CLIENTS) {
@@ -380,6 +487,116 @@ export function createRelayStore(stateFile = '') {
       const replies = rawReplies.map(({ tgMessageId: _tg, ...rest }) => rest).sort((a, b) => b.createdAt - a.createdAt)
       const announcements = state.announcements.map(({ tgMessageId: _tg, ...rest }) => rest)
       return { replies, announcements }
+    },
+    hasSeenClient(clientId) {
+      if (!clientId || typeof clientId !== 'string') return false
+      return Object.hasOwn(state.seenClients, hashToken(clientId))
+    },
+    recordClientSeen({
+      clientId,
+      version = '',
+      platform = '',
+      now = Date.now(),
+      allowNew = true,
+      maxSeenClients = MAX_SEEN_CLIENTS,
+    } = {}) {
+      const currentTotal = () => seenClientsCount + state.evictedCount
+      if (!clientId || typeof clientId !== 'string') {
+        return { isNew: false, total: currentTotal(), newMilestone: null }
+      }
+      const ts = Number.isFinite(now) ? now : Date.now()
+      const key = hashToken(clientId)
+      const cleanVersion = cleanShort(version, MAX_CLIENT_META_CHARS)
+      const cleanPlatform = cleanShort(platform, MAX_CLIENT_META_CHARS)
+
+      if (Object.hasOwn(state.seenClients, key)) {
+        const entry = state.seenClients[key]
+        const prevVersion = entry.version
+        const prevPlatform = entry.platform
+        entry.lastSeen = ts
+        if (cleanVersion && cleanVersion !== 'unknown') entry.version = cleanVersion
+        if (cleanPlatform && cleanPlatform !== 'unknown') entry.platform = cleanPlatform
+        if (entry.version !== prevVersion || entry.platform !== prevPlatform) {
+          flush()
+        } else {
+          scheduleDeferredFlush()
+        }
+        return { isNew: false, total: currentTotal(), newMilestone: null }
+      }
+
+      if (!allowNew) {
+        return { isNew: false, total: currentTotal(), newMilestone: null }
+      }
+
+      state.seenClients[key] = {
+        firstSeen: ts,
+        lastSeen: ts,
+        version: cleanVersion || 'unknown',
+        platform: cleanPlatform && cleanPlatform !== 'unknown' ? cleanPlatform : '',
+      }
+      seenClientsCount += 1
+      evictOldestSeenClients(maxSeenClients)
+
+      const total = currentTotal()
+      let newMilestone = null
+      const notifiedSet = new Set(state.milestonesNotified)
+      for (const m of USER_MILESTONES) {
+        if (m <= total && !notifiedSet.has(m)) {
+          newMilestone = m
+        }
+      }
+      if (newMilestone !== null) {
+        for (const m of USER_MILESTONES) {
+          if (m <= newMilestone) notifiedSet.add(m)
+        }
+        state.milestonesNotified = [...notifiedSet].sort((a, b) => a - b)
+      }
+
+      flush()
+      return { isNew: true, total, newMilestone }
+    },
+    getStats(now = Date.now()) {
+      const ts = Number.isFinite(now) ? now : Date.now()
+      const weekMs = 7 * DAY_MS
+      const monthMs = 30 * DAY_MS
+      let active24h = 0
+      let active7d = 0
+      let active30d = 0
+      let new24h = 0
+      let new7d = 0
+      const versionsActive30d = new Map()
+      const versionsAll = new Map()
+
+      for (const entry of Object.values(state.seenClients)) {
+        if (!entry || typeof entry !== 'object') continue
+        const sinceLast = ts - entry.lastSeen
+        const sinceFirst = ts - entry.firstSeen
+        const ver = entry.version || 'unknown'
+        versionsAll.set(ver, (versionsAll.get(ver) || 0) + 1)
+        if (sinceLast <= DAY_MS) active24h += 1
+        if (sinceLast <= weekMs) active7d += 1
+        if (sinceLast <= monthMs) {
+          active30d += 1
+          versionsActive30d.set(ver, (versionsActive30d.get(ver) || 0) + 1)
+        }
+        if (sinceFirst <= DAY_MS) new24h += 1
+        if (sinceFirst <= weekMs) new7d += 1
+      }
+
+      const versionSource = active30d > 0 ? versionsActive30d : versionsAll
+      const versions30d = [...versionSource.entries()]
+        .sort((a, b) => b[1] - a[1] || b[0].localeCompare(a[0]))
+        .slice(0, 8)
+
+      return {
+        total: seenClientsCount + state.evictedCount,
+        active24h,
+        active7d,
+        active30d,
+        new24h,
+        new7d,
+        versions30d,
+      }
     },
   }
 }
@@ -502,6 +719,21 @@ export async function processTelegramUpdate(update, { store, token, chatId, fetc
         reply_parameters: { message_id: msg.message_id },
       })
     } catch {}
+  }
+
+  if (/^\/stats(?:@\w+)?\b/i.test(text)) {
+    if (isEdit) return { handled: false }
+    const html = formatStatsHtml(store.getStats())
+    try {
+      await telegramPost(fetchImpl, token, 'sendMessage', {
+        chat_id: replyChat,
+        text: html,
+        parse_mode: 'HTML',
+        disable_web_page_preview: true,
+        reply_parameters: { message_id: msg.message_id },
+      })
+    } catch {}
+    return { handled: true, action: 'stats' }
   }
 
   if (/^\/announce_clear(?:@\w+)?\b/i.test(text) && !isEdit) {
@@ -667,11 +899,27 @@ export function createRelayHandler({
   fetchImpl = fetch,
   allowIp = createRateLimiter(),
   allowInboxIp = createRateLimiter({ max: 60, windowMs: 10 * 60 * 1000 }),
+  allowNewClientIp = createRateLimiter({ max: 12, windowMs: DAY_MS }),
   soundCloudExchange,
   allowSoundCloudIp = createRateLimiter({ max: 30, windowMs: 5 * 60 * 1000 }),
   store = createRelayStore(),
   readBody = (req) => readJsonBody(req, MAX_BODY_BYTES),
 }) {
+  function notifyMilestone(milestone) {
+    if (!milestone || !token) return
+    const configured = String(chatId || '').trim()
+    const targetChat = /^-?\d+$/.test(configured) ? configured : (store.getOwnerChatId() || configured)
+    if (!targetChat) return
+    void telegramPost(fetchImpl, token, 'sendMessage', {
+      chat_id: targetChat,
+      text: `🎉 <b>Alcyrel достиг ${milestone} уникальных пользователей!</b>\n\nНажмите /stats для подробной статистики.`,
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+    }).catch((err) => {
+      console.error(`[stats] milestone notification error: ${err?.message || err}`)
+    })
+  }
+
   return async (req, res) => {
     const route = normalizeRoute(req.url)
     if (req.method === 'GET' && route === '/health') {
@@ -708,6 +956,15 @@ export function createRelayHandler({
       const auth = store.verifyClient(clientId, clientToken)
       if (auth === 'mismatch') {
         return jsonReply(res, 403, { ok: false, error: 'Unauthorized client token' })
+      }
+      const verRaw = req.headers?.['x-nocturne-version']
+      const platRaw = req.headers?.['x-nocturne-platform']
+      const version = cleanShort(Array.isArray(verRaw) ? verRaw[0] : verRaw, MAX_CLIENT_META_CHARS)
+      const platform = cleanShort(Array.isArray(platRaw) ? platRaw[0] : platRaw, MAX_CLIENT_META_CHARS)
+      const allowNew = store.hasSeenClient(clientId) || allowNewClientIp(ip)
+      const seen = store.recordClientSeen({ clientId, version, platform, allowNew })
+      if (seen.newMilestone) {
+        notifyMilestone(seen.newMilestone)
       }
       const inbox = store.getInbox(auth === 'ok' ? clientId : '')
       return jsonReply(res, 200, { ok: true, ...inbox })
@@ -749,6 +1006,23 @@ export function createRelayHandler({
         }
       }
       if (sent.chatId && String(chatId || '').trim().startsWith('@')) store.setOwnerChatId(sent.chatId)
+      if (parsed.data.clientId) {
+        const platformMeta = [
+          parsed.data.platform && parsed.data.platform !== 'unknown' ? parsed.data.platform : '',
+          parsed.data.arch || '',
+        ]
+          .filter(Boolean)
+          .join('-')
+        const seen = store.recordClientSeen({
+          clientId: parsed.data.clientId,
+          version: parsed.data.version,
+          platform: platformMeta,
+          allowNew: store.hasSeenClient(parsed.data.clientId) || allowNewClientIp(ip),
+        })
+        if (seen.newMilestone) {
+          notifyMilestone(seen.newMilestone)
+        }
+      }
       if (sent.messageIds.length) {
         store.recordReport({
           reportId,
@@ -842,4 +1116,18 @@ if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
   if (process.env.POLL_TELEGRAM !== '0') {
     void runTelegramPolling({ token, chatId, store })
   }
+  let shuttingDown = false
+  const shutdown = (sig) => {
+    if (shuttingDown) return
+    shuttingDown = true
+    console.log(`[feedback] received ${sig}, flushing state…`)
+    server.close(() => {
+      void store.waitForFlush().finally(() => process.exit(0))
+    })
+    setTimeout(() => {
+      void store.waitForFlush().finally(() => process.exit(0))
+    }, 4000).unref()
+  }
+  process.on('SIGTERM', () => shutdown('SIGTERM'))
+  process.on('SIGINT', () => shutdown('SIGINT'))
 }

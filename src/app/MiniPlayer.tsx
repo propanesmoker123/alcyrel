@@ -15,6 +15,7 @@ import { useEqualizer } from '../player/equalizer'
 import { usePlayer } from '../player/store'
 import { openTogetherPanel, TogetherBanner, TogetherButton, useControlledBy } from '../together/TogetherControls'
 import { useTogether } from '../together/session'
+import { isLocalTrack } from '../vk/models'
 import { isInLibrary, likeLabel, toggleLibrary } from './library'
 import { showMenu, type MenuItem } from './menu'
 import s from './MiniPlayer.module.css'
@@ -221,7 +222,7 @@ export function MiniPlayer() {
 
   const openMoreMenu = (e: MouseEvent<HTMLButtonElement>) => {
     const items: MenuItem[] = []
-    if (current) {
+    if (current && !isLocalTrack(current)) {
       const liked = isInLibrary(current)
       items.push(
         { label: likeLabel(current, liked), icon: <Heart size={15} fill={liked ? 'currentColor' : 'none'} />, onSelect: () => void toggleLibrary(current) },
@@ -323,8 +324,8 @@ export function MiniPlayer() {
 
         <div className={s.right}>
           <DevicesButton buttonClassName={s.secondaryBtn} />
-          <TogetherButton buttonClassName={s.secondaryBtn} />
-          <IconButton className={s.secondaryBtn} size={32} label="Поделиться треком" onClick={() => current && shareTrack(current)} disabled={!current}>
+          <TogetherButton />
+          <IconButton className={s.secondaryBtn} size={32} label="Поделиться треком" onClick={() => current && shareTrack(current)} disabled={!current || isLocalTrack(current)}>
             <Send size={17} strokeWidth={2} />
           </IconButton>
           <IconButton className={s.moreBtn} size={32} active={Boolean(remoteName || togetherRole)} label="Ещё" onClick={openMoreMenu}>

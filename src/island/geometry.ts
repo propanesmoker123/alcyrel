@@ -68,3 +68,23 @@ export function pickShape(s: { hasTrack: boolean; expanded: boolean; peek: boole
 
 /** How long the expanded island lingers after the cursor leaves it (ms). */
 export const COLLAPSE_DELAY = 100
+
+export interface IslandSourceMeta {
+  label: string
+  color: string
+}
+
+/** Platform label + brand dot color shown in the desktop Island (peek & expanded). */
+export function islandSourceMeta(track: { key: string; service?: string }): IslandSourceMeta {
+  if (track.key.startsWith('local_') || track.key.startsWith('local:')) return { label: 'Локальный', color: '#a78bfa' }
+  switch (track.service) {
+    case 'sc':
+      return { label: 'SoundCloud', color: '#ff5500' }
+    case 'spotify':
+      return { label: 'Spotify', color: '#1ed760' }
+    case 'youtube':
+      return { label: 'YouTube', color: '#ff0033' }
+    default:
+      return { label: 'VK Музыка', color: '#0077ff' }
+  }
+}

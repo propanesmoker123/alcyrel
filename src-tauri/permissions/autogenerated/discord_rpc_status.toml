@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discord-rpc-status"
+description = "Enables the discord_rpc_status command without any pre-configured scope."
+commands.allow = ["discord_rpc_status"]
+
+[[permission]]
+identifier = "deny-discord-rpc-status"
+description = "Denies the discord_rpc_status command without any pre-configured scope."
+commands.deny = ["discord_rpc_status"]

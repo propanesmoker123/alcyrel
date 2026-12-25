@@ -4,7 +4,7 @@ import { isInLibrary, likeLabel, toggleLibrary } from '../app/library'
 import { showMenu } from '../app/menu'
 import { openInSoundCloud } from '../sc/open'
 import { useScSession } from '../sc/session'
-import { serviceOf, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type Track } from '../vk/models'
 import { IconButton } from './controls'
 import { IconPlus } from './Icons'
 import { animateHeart } from './likeFeedback'
@@ -19,6 +19,7 @@ interface Props {
 
 /** The heart: the service's own like — VK's «Моя музыка», SoundCloud's likes. */
 export function HeartButton({ track, size, iconSize, className }: Props) {
+  if (isLocalTrack(track)) return null
   const liked = isInLibrary(track)
   return (
     <IconButton className={className} size={size} active={liked} aria-pressed={liked} label={likeLabel(track, liked)}
@@ -33,6 +34,7 @@ export function HeartButton({ track, size, iconSize, className }: Props) {
 
 /** The plus: into one of Alcyrel's own albums, whatever the service. */
 export function AlbumAddButton({ track, size, iconSize, className }: Props) {
+  if (isLocalTrack(track)) return null
   return (
     <IconButton className={className} size={size} label="Добавить в альбом Alcyrel" onClick={(e) => showMenu(e, albumMenuItems([track]))}>
       <IconPlus size={iconSize} />

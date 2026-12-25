@@ -130,4 +130,26 @@ describe('atmosphere rendering', () => {
     }
     expect(signatures.size).toBe(10)
   })
+
+  test('tide stays smooth without vertical shoreline snapping on sudden kick spikes', () => {
+    const sampleY = (beat: number, swell: number) => {
+      const ys: number[] = []
+      const ctx = new Proxy({} as CanvasRenderingContext2D, {
+        get: (_, name: string) => (...args: number[]) => {
+          if (name === 'lineTo' && args[1] < 1079) ys.push(args[1]!)
+        },
+        set: () => true,
+      })
+      drawAtmosphere('tide', {
+        ctx, width: 1920, height: 1080, time: 2.5, energy: 0.4, beat, swell,
+        pearl: '#ede', accent: '#edf', glow: null,
+      })
+      return ys
+    }
+    const calm = sampleY(0, 0.25)
+    const kickFrame = sampleY(0.95, 0.27)
+    expect(calm.length).toBeGreaterThan(100)
+    const maxJump = Math.max(...calm.map((y, i) => Math.abs(y - kickFrame[i]!)))
+    expect(maxJump).toBeLessThan(2)
+  })
 })

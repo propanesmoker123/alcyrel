@@ -5,9 +5,29 @@ export const isNativeWindow = (): boolean => typeof window !== 'undefined' && '_
 /** Browser demos and the separately compiled offline showcase have no app backend. */
 export const isTauri = (): boolean => import.meta.env.MODE !== 'offline-showcase' && isNativeWindow()
 
+export type InvokeErrorReporter = (cmd: string, elapsedMs: number, error: unknown) => void
+
+let invokeErrorReporter: InvokeErrorReporter | null = null
+
+export function setInvokeErrorReporter(fn: InvokeErrorReporter | null): void {
+  invokeErrorReporter = fn
+}
+
 export async function invoke<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const core = await import('@tauri-apps/api/core')
-  return core.invoke<T>(cmd, args)
+  const started = Date.now()
+  try {
+    return await core.invoke<T>(cmd, args)
+  } catch (err) {
+    if (invokeErrorReporter && cmd !== 'journal_write') {
+      try {
+        invokeErrorReporter(cmd, Date.now() - started, err)
+      } catch {
+        /* never swallow the original IPC error */
+      }
+    }
+    throw err
+  }
 }
 
 export async function listen<T>(event: string, cb: EventCallback<T>): Promise<UnlistenFn> {

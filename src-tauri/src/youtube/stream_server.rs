@@ -14,15 +14,28 @@
 //!    to the original service's media hosts. Images have a separate, bounded HTTPS-only route.
 
 use std::collections::{HashMap, VecDeque};
+use std::fs;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 use url::Url;
 
 use crate::{http::Http, net_proxy::NetworkProxy, proxy::Origin};
 
 const MAX_ENTRIES: usize = 512;
+#[allow(dead_code)]
+const MAX_LOCAL_FILES: usize = 512;
+#[allow(dead_code)]
+const MAX_LOCAL_COVERS: usize = 512;
+#[allow(dead_code)]
+const MAX_LOCAL_COVER_BYTES: usize = 4 * 1024 * 1024;
+#[allow(dead_code)]
+const MAX_LOCAL_COVER_TOTAL_BYTES: usize = 128 * 1024 * 1024;
+const MAX_LOCAL_FULL_RESPONSE_BYTES: u64 = 100 * 1024 * 1024;
 const ENTRY_TTL: Duration = Duration::from_secs(4 * 3600);
 const MAX_REDIRECT_HOPS: usize = 4;
 const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
@@ -205,6 +218,158 @@ fn format_protocol_url(token: &str) -> String {
     }
 }
 
+#[allow(dead_code)]
+fn format_local_stream_url(token: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("http://ytstream.localhost/local/stream/{token}")
+    }
+    #[cfg(not(windows))]
+    {
+        format!("ytstream://localhost/local/stream/{token}")
+    }
+}
+
+#[allow(dead_code)]
+fn format_local_cover_url(token: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("http://ytstream.localhost/local/cover/{token}")
+    }
+    #[cfg(not(windows))]
+    {
+        format!("ytstream://localhost/local/cover/{token}")
+    }
+}
+
+#[derive(Clone)]
+struct LocalFileEntry {
+    path: PathBuf,
+    mime_type: String,
+}
+
+#[derive(Default)]
+struct LocalFileRegistry {
+    entries: HashMap<String, LocalFileEntry>,
+    #[allow(dead_code)]
+    order: VecDeque<String>,
+}
+
+impl LocalFileRegistry {
+    #[allow(dead_code)]
+    fn insert(&mut self, token: String, entry: LocalFileEntry) {
+        if let std::collections::hash_map::Entry::Occupied(mut e) =
+            self.entries.entry(token.clone())
+        {
+            e.insert(entry);
+            return;
+        }
+        while self.entries.len() >= MAX_LOCAL_FILES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            } else {
+                break;
+            }
+        }
+        self.order.push_back(token.clone());
+        self.entries.insert(token, entry);
+    }
+
+    fn get(&self, token: &str) -> Option<LocalFileEntry> {
+        self.entries.get(token).cloned()
+    }
+}
+
+#[derive(Clone)]
+struct LocalCoverEntry {
+    bytes: Arc<Vec<u8>>,
+    mime_type: String,
+}
+
+struct LocalCoverRegistry {
+    entries: HashMap<String, LocalCoverEntry>,
+    #[allow(dead_code)]
+    order: VecDeque<String>,
+    #[allow(dead_code)]
+    total_bytes: usize,
+    #[allow(dead_code)]
+    salt: [u8; 32],
+}
+
+impl LocalCoverRegistry {
+    fn new() -> Self {
+        let mut salt = [0u8; 32];
+        let _ = getrandom::fill(&mut salt);
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+            total_bytes: 0,
+            salt,
+        }
+    }
+
+    #[allow(dead_code)]
+    fn token_for(&self, mime_type: &str, bytes: &[u8]) -> String {
+        let mut hasher = Sha256::new();
+        hasher.update(self.salt);
+        hasher.update(mime_type.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(bytes);
+        let digest = hasher.finalize();
+        let mut hex = String::with_capacity(64);
+        for b in digest {
+            use std::fmt::Write;
+            let _ = write!(&mut hex, "{b:02x}");
+        }
+        hex
+    }
+
+    #[allow(dead_code)]
+    fn insert(&mut self, bytes: Vec<u8>, mime_type: String) -> String {
+        let token = self.token_for(&mime_type, &bytes);
+        if self.entries.contains_key(&token) {
+            return token;
+        }
+        let len = bytes.len();
+        while self.entries.len() >= MAX_LOCAL_COVERS
+            || (self.total_bytes.saturating_add(len) > MAX_LOCAL_COVER_TOTAL_BYTES
+                && !self.entries.is_empty())
+        {
+            if let Some(old) = self.order.pop_front() {
+                if let Some(removed) = self.entries.remove(&old) {
+                    self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+                }
+            } else {
+                break;
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.order.push_back(token.clone());
+        self.entries.insert(
+            token.clone(),
+            LocalCoverEntry {
+                bytes: Arc::new(bytes),
+                mime_type,
+            },
+        );
+        token
+    }
+
+    fn get(&self, token: &str) -> Option<LocalCoverEntry> {
+        self.entries.get(token).cloned()
+    }
+}
+
+enum LocalReadOutcome {
+    Ok {
+        status: u16,
+        body: Vec<u8>,
+        content_length: u64,
+        content_range: Option<String>,
+    },
+    Error(u16, Option<String>),
+}
+
 fn default_app_origin() -> &'static str {
     #[cfg(windows)]
     {
@@ -280,13 +445,296 @@ fn empty_response(status: u16, cors_origin: &str, extra_headers: &[(&str, &str)]
 #[derive(Clone)]
 pub struct StreamServer {
     registry: Arc<Mutex<Registry>>,
+    local_files: Arc<Mutex<LocalFileRegistry>>,
+    local_covers: Arc<Mutex<LocalCoverRegistry>>,
 }
 
 impl StreamServer {
     pub fn new() -> Self {
         Self {
             registry: Arc::new(Mutex::new(Registry::default())),
+            local_files: Arc::new(Mutex::new(LocalFileRegistry::default())),
+            local_covers: Arc::new(Mutex::new(LocalCoverRegistry::new())),
         }
+    }
+
+    #[allow(dead_code)]
+    pub fn register_local_file(&self, path: PathBuf, mime_type: &str) -> String {
+        let token = random_token().unwrap_or_else(|_| {
+            format!(
+                "{}{}",
+                uuid::Uuid::new_v4().simple(),
+                uuid::Uuid::new_v4().simple()
+            )
+        });
+        let clean_mime = sanitize_media_content_type(Some(mime_type), "application/octet-stream");
+        let mut g = self
+            .local_files
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        g.insert(
+            token.clone(),
+            LocalFileEntry {
+                path,
+                mime_type: clean_mime,
+            },
+        );
+        format_local_stream_url(&token)
+    }
+
+    #[allow(dead_code)]
+    pub fn register_local_cover(&self, bytes: Vec<u8>, mime_type: &str) -> String {
+        if bytes.is_empty() || bytes.len() > MAX_LOCAL_COVER_BYTES {
+            return String::new();
+        }
+        let Some(clean_mime) = image_content_type(mime_type)
+            .filter(|m| matches!(m.as_str(), "image/jpeg" | "image/png"))
+        else {
+            return String::new();
+        };
+        let mut g = self
+            .local_covers
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let token = g.insert(bytes, clean_mime);
+        format_local_cover_url(&token)
+    }
+
+    pub async fn serve_local_stream(
+        &self,
+        method: &str,
+        path: &str,
+        raw_range: Option<&str>,
+        req_origin: Option<&str>,
+    ) -> tauri::http::Response<Vec<u8>> {
+        let cors_origin = allowed_cors_origin(req_origin);
+        if method.eq_ignore_ascii_case("OPTIONS") {
+            return empty_response(204, cors_origin, &[]);
+        }
+        let is_head = method.eq_ignore_ascii_case("HEAD");
+        if !method.eq_ignore_ascii_case("GET") && !is_head {
+            return empty_response(405, cors_origin, &[]);
+        }
+
+        let clean_path = path.split('?').next().unwrap_or(path);
+        let token = clean_path.strip_prefix("/local/stream/").unwrap_or("");
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return empty_response(404, cors_origin, &[]);
+        }
+
+        let entry = {
+            let g = self.local_files.lock().unwrap_or_else(|p| p.into_inner());
+            g.get(token)
+        };
+        let Some(entry) = entry else {
+            return empty_response(404, cors_origin, &[]);
+        };
+
+        let raw_range_owned = raw_range.map(str::to_owned);
+        let file_path = entry.path;
+        let content_type =
+            sanitize_media_content_type(Some(&entry.mime_type), "application/octet-stream");
+
+        let read_result = tokio::task::spawn_blocking(move || -> LocalReadOutcome {
+            let meta = match fs::symlink_metadata(&file_path) {
+                Ok(m) => m,
+                Err(_) => return LocalReadOutcome::Error(404, None),
+            };
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return LocalReadOutcome::Error(403, None);
+            }
+            let total_len = meta.len();
+
+            if let Some(ref raw_r) = raw_range_owned {
+                if total_len == 0 {
+                    return LocalReadOutcome::Error(416, Some("bytes */0".to_owned()));
+                }
+                let Some((start, end_opt)) = parse_byte_range(raw_r, Some(total_len)) else {
+                    return LocalReadOutcome::Error(416, Some(format!("bytes */{total_len}")));
+                };
+                if start >= total_len {
+                    return LocalReadOutcome::Error(416, Some(format!("bytes */{total_len}")));
+                }
+                let cap_end = start.saturating_add(MAX_SLICE_BYTES - 1).min(total_len - 1);
+                let end = end_opt.map_or(cap_end, |req_e| req_e.min(cap_end));
+                let slice_len = (end - start + 1) as usize;
+                let content_range = format!("bytes {start}-{end}/{total_len}");
+                if is_head {
+                    return LocalReadOutcome::Ok {
+                        status: 206,
+                        body: Vec::new(),
+                        content_length: slice_len as u64,
+                        content_range: Some(content_range),
+                    };
+                }
+                let mut file = match fs::File::open(&file_path) {
+                    Ok(f) => f,
+                    Err(_) => return LocalReadOutcome::Error(404, None),
+                };
+                if file.seek(SeekFrom::Start(start)).is_err() {
+                    return LocalReadOutcome::Error(500, None);
+                }
+                let mut buf = vec![0u8; slice_len];
+                let mut read_total = 0usize;
+                while read_total < slice_len {
+                    match file.read(&mut buf[read_total..]) {
+                        Ok(0) => break,
+                        Ok(n) => read_total += n,
+                        Err(_) => return LocalReadOutcome::Error(500, None),
+                    }
+                }
+                buf.truncate(read_total);
+                if read_total == 0 {
+                    return LocalReadOutcome::Error(416, Some(format!("bytes */{total_len}")));
+                }
+                let actual_end = start.saturating_add(read_total.saturating_sub(1) as u64);
+                return LocalReadOutcome::Ok {
+                    status: 206,
+                    content_length: read_total as u64,
+                    body: buf,
+                    content_range: Some(format!("bytes {start}-{actual_end}/{total_len}")),
+                };
+            }
+
+            if is_head {
+                return LocalReadOutcome::Ok {
+                    status: 200,
+                    body: Vec::new(),
+                    content_length: total_len,
+                    content_range: None,
+                };
+            }
+            if total_len == 0 {
+                return LocalReadOutcome::Ok {
+                    status: 200,
+                    body: Vec::new(),
+                    content_length: 0,
+                    content_range: None,
+                };
+            }
+            let mut file = match fs::File::open(&file_path) {
+                Ok(f) => f,
+                Err(_) => return LocalReadOutcome::Error(404, None),
+            };
+            if total_len <= MAX_LOCAL_FULL_RESPONSE_BYTES {
+                let mut buf = Vec::with_capacity(total_len as usize);
+                if file
+                    .take(MAX_LOCAL_FULL_RESPONSE_BYTES)
+                    .read_to_end(&mut buf)
+                    .is_err()
+                {
+                    return LocalReadOutcome::Error(500, None);
+                }
+                let len = buf.len() as u64;
+                LocalReadOutcome::Ok {
+                    status: 200,
+                    body: buf,
+                    content_length: len,
+                    content_range: None,
+                }
+            } else {
+                let slice_len = MAX_SLICE_BYTES.min(total_len) as usize;
+                let mut buf = vec![0u8; slice_len];
+                let mut read_total = 0usize;
+                while read_total < slice_len {
+                    match file.read(&mut buf[read_total..]) {
+                        Ok(0) => break,
+                        Ok(n) => read_total += n,
+                        Err(_) => return LocalReadOutcome::Error(500, None),
+                    }
+                }
+                buf.truncate(read_total);
+                let actual_end = read_total.saturating_sub(1) as u64;
+                LocalReadOutcome::Ok {
+                    status: 206,
+                    content_length: read_total as u64,
+                    body: buf,
+                    content_range: Some(format!("bytes 0-{actual_end}/{total_len}")),
+                }
+            }
+        })
+        .await;
+
+        match read_result {
+            Ok(LocalReadOutcome::Ok {
+                status,
+                body,
+                content_length,
+                content_range,
+            }) => {
+                let mut b = tauri::http::Response::builder()
+                    .status(status)
+                    .header("Content-Type", &content_type)
+                    .header("Accept-Ranges", "bytes")
+                    .header("Content-Length", content_length.to_string())
+                    .header("Access-Control-Allow-Origin", cors_origin)
+                    .header("Vary", "Origin")
+                    .header(
+                        "Access-Control-Expose-Headers",
+                        "Content-Length, Content-Range, Accept-Ranges",
+                    )
+                    .header("Cache-Control", "no-store")
+                    .header("X-Content-Type-Options", "nosniff");
+                if let Some(cr) = content_range {
+                    b = b.header("Content-Range", cr);
+                }
+                b.body(body)
+                    .unwrap_or_else(|_| empty_response(500, cors_origin, &[]))
+            }
+            Ok(LocalReadOutcome::Error(status, Some(cr))) => {
+                empty_response(status, cors_origin, &[("Content-Range", &cr)])
+            }
+            Ok(LocalReadOutcome::Error(status, None)) => empty_response(status, cors_origin, &[]),
+            Err(_) => empty_response(500, cors_origin, &[]),
+        }
+    }
+
+    pub fn serve_local_cover(
+        &self,
+        method: &str,
+        path: &str,
+        req_origin: Option<&str>,
+    ) -> tauri::http::Response<Vec<u8>> {
+        let cors_origin = allowed_cors_origin(req_origin);
+        if method.eq_ignore_ascii_case("OPTIONS") {
+            return empty_response(204, cors_origin, &[]);
+        }
+        let is_head = method.eq_ignore_ascii_case("HEAD");
+        if !method.eq_ignore_ascii_case("GET") && !is_head {
+            return empty_response(405, cors_origin, &[]);
+        }
+
+        let clean_path = path.split('?').next().unwrap_or(path);
+        let token = clean_path.strip_prefix("/local/cover/").unwrap_or("");
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return empty_response(404, cors_origin, &[]);
+        }
+
+        let entry = {
+            let g = self.local_covers.lock().unwrap_or_else(|p| p.into_inner());
+            g.get(token)
+        };
+        let Some(entry) = entry else {
+            return empty_response(404, cors_origin, &[]);
+        };
+
+        let body = if is_head {
+            Vec::new()
+        } else {
+            (*entry.bytes).clone()
+        };
+
+        tauri::http::Response::builder()
+            .status(200)
+            .header("Content-Type", &entry.mime_type)
+            .header("Content-Length", entry.bytes.len().to_string())
+            .header("Cache-Control", "private, max-age=3600")
+            .header("Access-Control-Allow-Origin", cors_origin)
+            .header("Vary", "Origin")
+            .header("Content-Security-Policy", "default-src 'none'; sandbox")
+            .header("X-Content-Type-Options", "nosniff")
+            .body(body)
+            .unwrap_or_else(|_| empty_response(500, cors_origin, &[]))
     }
 
     pub fn register(
@@ -418,6 +866,14 @@ impl StreamServer {
         }
 
         let clean_path = path.split('?').next().unwrap_or(path);
+        if clean_path.starts_with("/local/stream/") {
+            return self
+                .serve_local_stream(method, clean_path, raw_range, req_origin)
+                .await;
+        }
+        if clean_path.starts_with("/local/cover/") {
+            return self.serve_local_cover(method, clean_path, req_origin);
+        }
         let token = clean_path
             .strip_prefix("/yt/stream/")
             .or_else(|| clean_path.strip_prefix('/'))
@@ -870,6 +1326,17 @@ pub async fn handle_protocol_request(
         )
         .await;
     }
+    if path.starts_with("/local/cover/")
+        && matches!(
+            webview_label,
+            "main" | crate::island::LABEL | crate::quicksearch::LABEL | crate::tray::LABEL
+        )
+    {
+        return app
+            .state::<super::YouTubeState>()
+            .streamer()
+            .serve_local_cover(method, path, req_origin);
+    }
     if webview_label != "main" {
         return empty_response(403, allowed_cors_origin(req_origin), &[]);
     }
@@ -1250,5 +1717,207 @@ mod tests {
         assert!(serve_embed_for_label(super::super::player::LABEL, "POST", EMBED_HOST_PATH).is_none());
         assert!(serve_embed_for_label("main", "GET", EMBED_HOST_PATH).is_none());
         assert!(serve_embed_for_label("other", "GET", EMBED_HOST_PATH).is_none());
+    }
+
+    #[tokio::test]
+    async fn serves_local_stream_full_partial_range_invalid_range_and_rejects_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "alcyrel-local-stream-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("sample.mp3");
+        let payload = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+        fs::write(&file_path, payload).unwrap();
+
+        let srv = StreamServer::new();
+        let url = srv.register_local_file(file_path.clone(), "audio/mpeg");
+        assert!(
+            url.starts_with("http://ytstream.localhost/local/stream/")
+                || url.starts_with("ytstream://localhost/local/stream/")
+        );
+        let path = Url::parse(&url).unwrap().path().to_owned();
+        let net = NetworkProxy::new();
+
+        // Full 200 GET
+        let full = srv
+            .serve(&net, "GET", &path, None, Some("http://tauri.localhost"), false)
+            .await;
+        assert_eq!(full.status().as_u16(), 200);
+        assert_eq!(
+            full.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("audio/mpeg")
+        );
+        assert_eq!(
+            full.headers().get("accept-ranges").and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(
+            full.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("http://tauri.localhost")
+        );
+        assert_eq!(full.body().as_slice(), payload);
+
+        // Partial 206 GET
+        let partial = srv
+            .serve(
+                &net,
+                "GET",
+                &path,
+                Some("bytes=10-19"),
+                Some("http://tauri.localhost"),
+                false,
+            )
+            .await;
+        assert_eq!(partial.status().as_u16(), 206);
+        assert_eq!(
+            partial
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 10-19/36")
+        );
+        assert_eq!(partial.body().as_slice(), b"ABCDEFGHIJ");
+
+        // HEAD with range
+        let head = srv
+            .serve(
+                &net,
+                "HEAD",
+                &path,
+                Some("bytes=0-9"),
+                Some("http://tauri.localhost"),
+                false,
+            )
+            .await;
+        assert_eq!(head.status().as_u16(), 206);
+        assert_eq!(
+            head.headers().get("content-length").and_then(|v| v.to_str().ok()),
+            Some("10")
+        );
+        assert!(head.body().is_empty());
+
+        // Invalid range -> 416
+        let bad_range = srv
+            .serve(
+                &net,
+                "GET",
+                &path,
+                Some("bytes=999-1000"),
+                Some("http://tauri.localhost"),
+                false,
+            )
+            .await;
+        assert_eq!(bad_range.status().as_u16(), 416);
+        assert_eq!(
+            bad_range
+                .headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes */36")
+        );
+
+        let malformed_range = srv
+            .serve(
+                &net,
+                "GET",
+                &path,
+                Some("bytes=20-10"),
+                Some("http://tauri.localhost"),
+                false,
+            )
+            .await;
+        assert_eq!(malformed_range.status().as_u16(), 416);
+
+        // Directory (non-regular file) -> 403
+        let dir_url = srv.register_local_file(dir.clone(), "audio/mpeg");
+        let dir_path = Url::parse(&dir_url).unwrap().path().to_owned();
+        let dir_resp = srv
+            .serve(&net, "GET", &dir_path, None, Some("http://tauri.localhost"), false)
+            .await;
+        assert_eq!(dir_resp.status().as_u16(), 403);
+
+        // Symlink rejection -> 403 (when OS permits creating a symlink in temp dir)
+        let link_path = dir.join("link.mp3");
+        #[cfg(windows)]
+        let symlink_res = std::os::windows::fs::symlink_file(&file_path, &link_path);
+        #[cfg(unix)]
+        let symlink_res = std::os::unix::fs::symlink(&file_path, &link_path);
+        if symlink_res.is_ok() {
+            let link_url = srv.register_local_file(link_path, "audio/mpeg");
+            let link_req_path = Url::parse(&link_url).unwrap().path().to_owned();
+            let link_resp = srv
+                .serve(
+                    &net,
+                    "GET",
+                    &link_req_path,
+                    None,
+                    Some("http://tauri.localhost"),
+                    false,
+                )
+                .await;
+            assert_eq!(link_resp.status().as_u16(), 403);
+        }
+
+        // Unknown token -> 404
+        let missing = srv
+            .serve(
+                &net,
+                "GET",
+                &format!("/local/stream/{}", "f".repeat(64)),
+                None,
+                None,
+                false,
+            )
+            .await;
+        assert_eq!(missing.status().as_u16(), 404);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn serves_local_cover_and_enforces_mime_and_size_bounds() {
+        let srv = StreamServer::new();
+        let jpeg = vec![0xFFu8, 0xD8, 0xFF, 0xE0, 0x00, 0x10];
+        let url = srv.register_local_cover(jpeg.clone(), "image/jpeg");
+        assert!(
+            url.starts_with("http://ytstream.localhost/local/cover/")
+                || url.starts_with("ytstream://localhost/local/cover/")
+        );
+        // Same cover deduplicates to the exact same URL
+        assert_eq!(srv.register_local_cover(jpeg.clone(), "image/jpeg"), url);
+
+        let path = Url::parse(&url).unwrap().path().to_owned();
+        let net = NetworkProxy::new();
+        let resp = srv
+            .serve(&net, "GET", &path, None, Some("http://tauri.localhost"), false)
+            .await;
+        assert_eq!(resp.status().as_u16(), 200);
+        assert_eq!(
+            resp.headers().get("content-type").and_then(|v| v.to_str().ok()),
+            Some("image/jpeg")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("private, max-age=3600")
+        );
+        assert_eq!(
+            resp.headers()
+                .get("access-control-allow-origin")
+                .and_then(|v| v.to_str().ok()),
+            Some("http://tauri.localhost")
+        );
+        assert_eq!(resp.body().as_slice(), jpeg.as_slice());
+
+        // Rejects non-JPEG/PNG and oversized covers
+        assert!(srv.register_local_cover(b"<svg/>".to_vec(), "image/svg+xml").is_empty());
+        assert!(srv.register_local_cover(Vec::new(), "image/png").is_empty());
+        assert!(srv
+            .register_local_cover(vec![0u8; MAX_LOCAL_COVER_BYTES + 1], "image/jpeg")
+            .is_empty());
     }
 }

@@ -71,10 +71,41 @@ export function hasWordSparks(style: KaraokeStyle) {
   return sparkKinds[style] !== undefined
 }
 
+/** Minimum visible span for inline semantic artwork so short words (e.g. «сон») stay readable. */
+export const MIN_MOTIF_DURATION_MS = 1650
+/** Gentle pre-roll before a motif word starts so trailing line words aren't clipped. */
+export const MOTIF_ANTICIPATION_MS = 220
+/** Short tail after the word ends so the illustration glides out instead of snapping away. */
+export const MOTIF_LINGER_MS = 450
+
+export function motifWindow(word: TimedWord, lineBeginMs?: number): { begin: number; end: number } {
+  const floor = lineBeginMs !== undefined && Number.isFinite(lineBeginMs) ? lineBeginMs : 0
+  const begin = Math.max(floor, word.begin - MOTIF_ANTICIPATION_MS)
+  const end = Math.max(word.end + MOTIF_LINGER_MS, begin + MIN_MOTIF_DURATION_MS)
+  return { begin, end }
+}
+
+export function motifProgressAt(word: TimedWord, nowMs: number, lineBeginMs?: number): number {
+  const { begin, end } = motifWindow(word, lineBeginMs)
+  if (nowMs <= begin || end <= begin) return 0
+  if (nowMs >= end) return 1
+  return (nowMs - begin) / (end - begin)
+}
+
 /** Unchanged endpoints are already painted. Check both times, so a seek in
  * either direction and overlapping held notes still update every crossed cue. */
 export function needsWordPaint(word: TimedWord, previous: number | null, now: number) {
   return previous === null || (Math.max(previous, now) > word.begin && Math.min(previous, now) < word.end)
+}
+
+export function needsMotifPaint(
+  word: TimedWord,
+  previous: number | null,
+  now: number,
+  lineBeginMs?: number,
+) {
+  const { begin, end } = motifWindow(word, lineBeginMs)
+  return previous === null || (Math.max(previous, now) > begin && Math.min(previous, now) < end)
 }
 
 export function activeKaraokeStyle(
@@ -95,7 +126,13 @@ export function visualWordProgress(progress: number, durationMs: number) {
 }
 
 /** Avoid touching all completed / upcoming words on every frame. Also handles reverse seeks. */
-export function paintWord(el: HTMLElement, progress: number, active: boolean, lit: boolean) {
+export function paintWord(
+  el: HTMLElement,
+  progress: number,
+  active: boolean,
+  lit: boolean,
+  motifProgress?: number,
+) {
   const wasLit = el.dataset.wordLit === 'true'
   const value = progress <= 0 ? '' : progress >= 1 ? '1' : progress.toFixed(4)
   if (el.style.getPropertyValue('--progress') !== value) {
@@ -106,6 +143,25 @@ export function paintWord(el: HTMLElement, progress: number, active: boolean, li
     if (active) el.dataset.wordActive = 'true'
     else delete el.dataset.wordActive
   }
+
+  const hasMotif = Boolean(el.dataset.motif)
+  if (hasMotif || motifProgress !== undefined || el.dataset.motifActive) {
+    const motifActive =
+      motifProgress !== undefined
+        ? hasMotif && motifProgress > 0 && motifProgress < 1
+        : hasMotif && active
+    const motifVal =
+      motifProgress !== undefined && motifActive ? motifProgress.toFixed(4) : ''
+    if (el.style.getPropertyValue('--motif-p') !== motifVal) {
+      if (motifVal) el.style.setProperty('--motif-p', motifVal)
+      else el.style.removeProperty('--motif-p')
+    }
+    if ((el.dataset.motifActive === 'true') !== motifActive) {
+      if (motifActive) el.dataset.motifActive = 'true'
+      else delete el.dataset.motifActive
+    }
+  }
+
   if (wasLit === lit) return false
   if (lit) el.dataset.wordLit = 'true'
   else delete el.dataset.wordLit

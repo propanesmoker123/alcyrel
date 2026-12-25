@@ -1,4 +1,4 @@
-import { Heart, RotateCw, Shuffle } from 'lucide-react'
+import { Download, Heart, RotateCw, Shuffle } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { ActionButton, Button } from '../../components/controls'
 import { ExpandableSearch } from '../../components/ExpandableSearch'
@@ -6,6 +6,7 @@ import { EmptyState, TrackListSkeleton } from '../../components/cards'
 import { IconPlay } from '../../components/Icons'
 import { PageHeader } from '../../components/PageHeader'
 import { TrackList } from '../../components/TrackList'
+import { confirmAndDownloadTracks } from '../../lib/downloads'
 import { filterTracks, pluralRu } from '../../lib/format'
 import { useRefetchOnFocus } from '../../lib/hooks'
 import { usePlayer } from '../../player/store'
@@ -73,6 +74,13 @@ function LikesBody() {
                   onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: true, source: { kind: 'list', service: 'sc', label: 'Лайки SoundCloud' } })}
                 >
                   <Shuffle size={17} aria-hidden />
+                </ActionButton>
+                <ActionButton
+                  label="Скачать все"
+                  disabled={!playable.length}
+                  onClick={() => confirmAndDownloadTracks(shown, 'Лайки SoundCloud')}
+                >
+                  <Download size={16} aria-hidden />
                 </ActionButton>
               </>
             )}

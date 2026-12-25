@@ -1,4 +1,5 @@
-import { AMBIENT_FRAME_MS, PARTICLE_OPACITY, canvasScale, drawAtmosphere } from './atmospheres'
+import { AMBIENT_FRAME_MS, PARTICLE_OPACITY, drawAtmosphere } from './atmospheres'
+import { createParticleSurfaceLoop } from './particleSurface'
 import { AmbientCursor, isCursorPreset } from './cursorField'
 import { CursorWake } from './cursorWake'
 import { useLyricsStill } from './useLyricsStill'
@@ -340,6 +341,7 @@ export function ParticlesCanvas({
   const starsRef = useRef<StarParticle[] | null>(null)
   const sparksRef = useRef<WordSpark[]>([])
   const beatRef = useRef({ kick: 0, energy: 0 })
+  const tideSwellRef = useRef(0)
   const kickRafRef = useRef<(() => void) | null>(null)
 
   const liveRef = useRef<{
@@ -374,8 +376,6 @@ export function ParticlesCanvas({
     if (!ctx) return
 
     const isSparks = mode === 'sparks'
-    let width = Math.max(1, canvas.clientWidth)
-    let height = Math.max(1, canvas.clientHeight)
     let density = window.devicePixelRatio || 1
 
     if (!isSparks) {
@@ -471,10 +471,6 @@ export function ParticlesCanvas({
       ], accentEmberSprite)
     }
 
-    let raf = 0
-    let last = performance.now()
-    let disposed = false
-    let nextDrawAt = 0
     const frameInterval = isSparks ? 1000 / 60 : AMBIENT_FRAME_MS
 
     // Only the two interactive scenes own pointer listeners or wake-up state.
@@ -483,68 +479,9 @@ export function ParticlesCanvas({
     const wake = host ? new CursorWake() : null
     let sample: { x: number; y: number; time: number } | null = null
 
-    const scheduleFrame = () => {
-      if (disposed || raf) return
-      last = performance.now()
-      nextDrawAt = last
-      raf = requestAnimationFrame(frame)
-    }
-
-    const leaveScene = () => { sample = null; cursor?.leave() }
-    const moveScene = (e: PointerEvent) => {
-      if (e.pointerType === 'touch' || !e.isPrimary || e.buttons) {
-        leaveScene()
-        return
-      }
-      const node = e.target
-      if (!(node instanceof Element) || node.closest('[role="dialog"]') !== host ||
-        node.closest('button, a, input, textarea, select, [role="button"], [role="menu"], [role="slider"], [contenteditable], [data-particle-shield]')) {
-        leaveScene()
-        return
-      }
-      // Consume just the freshest input at paint time; 1000 Hz mice should
-      // not force a layout read, state render, or physics step per event.
-      if (sample) {
-        sample.x = e.clientX; sample.y = e.clientY; sample.time = performance.now()
-      } else sample = { x: e.clientX, y: e.clientY, time: performance.now() }
-      scheduleFrame()
-    }
-    host?.addEventListener('pointermove', moveScene, { passive: true })
-    host?.addEventListener('pointerleave', leaveScene, { passive: true })
-    host?.addEventListener('pointerdown', leaveScene, { passive: true, capture: true })
-    host?.addEventListener('pointercancel', leaveScene, { passive: true })
-    host?.addEventListener('wheel', leaveScene, { passive: true, capture: true })
-    if (host) window.addEventListener('blur', leaveScene)
-
-    const mo =
-      typeof MutationObserver !== 'undefined'
-        ? new MutationObserver(() => {
-            targetAccentRgb = readAccentRgb(canvas)
-            if (isSparks) {
-              accentRgb[0] = targetAccentRgb[0]
-              accentRgb[1] = targetAccentRgb[1]
-              accentRgb[2] = targetAccentRgb[2]
-            } else {
-              scheduleFrame()
-            }
-          })
-        : null
-    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme'] })
-
     let seekSerial = engine.seekSerial
-    const frame = (now: number) => {
-      if (disposed) return
-      if (!isSparks && liveRef.current.playing) observe.current?.(now, width * height * density * density)
-      if (now < nextDrawAt - 1) {
-        raf = requestAnimationFrame(frame)
-        return
-      }
-      nextDrawAt = Math.max(now + frameInterval * .5, nextDrawAt + frameInterval)
-      // A monitor/zoom change can leave the CSS box exactly the same.
-      if (density !== (window.devicePixelRatio || 1)) refreshDensity()
-      const dtMs = Math.max(1, Math.min(64, now - last))
-      const dt = Math.min(0.05, dtMs / 1000)
-      last = now
+    const paint = (now: number, dtMs: number, width: number, height: number): boolean => {
+      const dt = Math.min(0.05, Math.max(0, dtMs) / 1000)
       const { playing: live, stylePreset: preset, duration: dur, beats, peaks } = liveRef.current
 
       if (isSparks) {
@@ -561,8 +498,7 @@ export function ParticlesCanvas({
         ctx.clearRect(0, 0, width, height)
         if (sparks.length) drawWordSparks(ctx, sparks, dt)
         // Sleep between words; the lyric clock wakes us only when it emits a burst.
-        raf = sparks.length ? requestAnimationFrame(frame) : 0
-        return
+        return sparks.length > 0
       }
 
       let field: AmbientCursor | undefined
@@ -579,21 +515,29 @@ export function ParticlesCanvas({
 
       // Ambient motion follows the visible scene clock. Pausing the track
       // lets the beat response decay without stopping or resetting the scene.
-      sceneTime.current += dt
-      const t = sceneTime.current
-      const colorStep = 1 - Math.exp(-dt * 5.2)
-      accentRgb[0] += (targetAccentRgb[0] - accentRgb[0]) * colorStep
-      accentRgb[1] += (targetAccentRgb[1] - accentRgb[1]) * colorStep
-      accentRgb[2] += (targetAccentRgb[2] - accentRgb[2]) * colorStep
-
-      let targetKick = 0
-      let targetEnergy = 0
-      if (live) {
-        const sampled = sampleBeatAt(beats, peaks, dur, Math.max(0, engine.getPlaybackPositionMs()))
-        targetEnergy = sampled.energy
-        targetKick = sampled.kick < 0.04 ? 0 : Math.min(1, sampled.kick)
+      if (dt > 0) {
+        sceneTime.current += dt
+        const colorStep = 1 - Math.exp(-dt * 5.2)
+        accentRgb[0] += (targetAccentRgb[0] - accentRgb[0]) * colorStep
+        accentRgb[1] += (targetAccentRgb[1] - accentRgb[1]) * colorStep
+        accentRgb[2] += (targetAccentRgb[2] - accentRgb[2]) * colorStep
       }
-      stepBeatEnvelope(beatState, targetKick, targetEnergy, dtMs)
+      const t = sceneTime.current
+
+      if (dtMs >= 1) {
+        let targetKick = 0
+        let targetEnergy = 0
+        if (live) {
+          const sampled = sampleBeatAt(beats, peaks, dur, Math.max(0, engine.getPlaybackPositionMs()))
+          targetEnergy = sampled.energy
+          targetKick = sampled.kick < 0.04 ? 0 : Math.min(1, sampled.kick)
+        }
+        stepBeatEnvelope(beatState, targetKick, targetEnergy, dtMs)
+        const swellTarget = live ? Math.min(1, beatState.energy * 0.72 + beatState.kick * 0.28) : 0
+        const swellTau = swellTarget > tideSwellRef.current ? 380 : 920
+        const nextSwell = tideSwellRef.current + (swellTarget - tideSwellRef.current) * (1 - Math.exp(-dtMs / swellTau))
+        tideSwellRef.current = nextSwell < 0.002 ? 0 : nextSwell
+      }
       const beat = beatState
       const speedScale = 1 + beat.energy * 0.42 + beat.kick * .65
       const area = width * height
@@ -781,68 +725,116 @@ export function ParticlesCanvas({
         ctx.globalAlpha = 1
       } else {
         drawAtmosphere(preset, {
-          ctx, width, height, time: t, beat: beat.kick, energy: beat.energy,
+          ctx, width, height, time: t, beat: beat.kick, energy: beat.energy, swell: tideSwellRef.current,
           accent: `rgb(${lr}, ${lg}, ${lb})`, pearl: '#e3e7ff', glow: accentEmberSprite, cursor: field,
         })
       }
 
       if (cursor && wake && isCursorPreset(preset) && (field || wake.active)) wake.paint(ctx, cursor, dt)
-      raf = requestAnimationFrame(frame)
+      return true
     }
+
+    // Word sparks sleep between bursts. Keep their resolution in sync too.
+    const densityQuery = (dppx: number) => window.matchMedia('(resolution: ' + dppx + 'dppx)')
+    let query = densityQuery(density)
+    const onDensityEvent = () => loop.refreshDensity(true)
+    const rebindDensityQuery = (nextDpr: number) => {
+      density = nextDpr
+      query.removeEventListener('change', onDensityEvent)
+      query = densityQuery(density)
+      query.addEventListener('change', onDensityEvent)
+    }
+
+    const loop = createParticleSurfaceLoop({
+      canvas,
+      ctx,
+      isSparks,
+      mistSurface,
+      frameInterval,
+      getDpr: () => window.devicePixelRatio || 1,
+      getNow: () => performance.now(),
+      requestFrame: (cb) => requestAnimationFrame(cb),
+      cancelFrame: (id) => cancelAnimationFrame(id),
+      onObserve: (now, pixels) => {
+        if (!isSparks && liveRef.current.playing) observe.current?.(now, pixels)
+      },
+      onDensityChange: rebindDensityQuery,
+      shouldPaintOnResize: isSparks
+        ? () => sparks.length > 0 || Boolean(burstsRef?.current?.length)
+        : undefined,
+      paint,
+    })
+
+    const scheduleFrame = loop.scheduleFrame
+
+    const leaveScene = () => { sample = null; cursor?.leave() }
+    const moveScene = (e: PointerEvent) => {
+      if (e.pointerType === 'touch' || !e.isPrimary || e.buttons) {
+        leaveScene()
+        return
+      }
+      const node = e.target
+      if (!(node instanceof Element) || node.closest('[role="dialog"]') !== host ||
+        node.closest('button, a, input, textarea, select, [role="button"], [role="menu"], [role="slider"], [contenteditable], [data-particle-shield]')) {
+        leaveScene()
+        return
+      }
+      // Consume just the freshest input at paint time; 1000 Hz mice should
+      // not force a layout read, state render, or physics step per event.
+      if (sample) {
+        sample.x = e.clientX; sample.y = e.clientY; sample.time = performance.now()
+      } else sample = { x: e.clientX, y: e.clientY, time: performance.now() }
+      scheduleFrame()
+    }
+    host?.addEventListener('pointermove', moveScene, { passive: true })
+    host?.addEventListener('pointerleave', leaveScene, { passive: true })
+    host?.addEventListener('pointerdown', leaveScene, { passive: true, capture: true })
+    host?.addEventListener('pointercancel', leaveScene, { passive: true })
+    host?.addEventListener('wheel', leaveScene, { passive: true, capture: true })
+    if (host) window.addEventListener('blur', leaveScene)
+
+    const mo =
+      typeof MutationObserver !== 'undefined'
+        ? new MutationObserver(() => {
+            targetAccentRgb = readAccentRgb(canvas)
+            if (isSparks) {
+              accentRgb[0] = targetAccentRgb[0]
+              accentRgb[1] = targetAccentRgb[1]
+              accentRgb[2] = targetAccentRgb[2]
+            } else {
+              scheduleFrame()
+            }
+          })
+        : null
+    mo?.observe(document.documentElement, { attributes: true, attributeFilter: ['style', 'data-theme'] })
 
     kickRafRef.current = scheduleFrame
     if (isSparks && wakeRef) wakeRef.current = scheduleFrame
 
-    const resize = () => {
-      if (!canvas) return
-      width = Math.max(1, canvas.clientWidth)
-      height = Math.max(1, canvas.clientHeight)
-      const scale = canvasScale(width, height, density, isSparks, mistSurface)
-      // ResizeObserver also fires once on mount. Never reallocate an identical backing store.
-      const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale))
-      if (canvas.width !== w) canvas.width = w
-      if (canvas.height !== h) canvas.height = h
-      ctx.setTransform(w / width, 0, 0, h / height, 0, 0)
-      scheduleFrame()
-    }
-    // Word sparks sleep between bursts. Keep their resolution in sync too.
-    const densityQuery = () => window.matchMedia('(resolution: ' + density + 'dppx)')
-    let query = densityQuery()
-    const refreshDensity = () => {
-      if (disposed || density === (window.devicePixelRatio || 1)) return
-      query.removeEventListener('change', refreshDensity)
-      density = window.devicePixelRatio || 1
-      query = densityQuery()
-      query.addEventListener('change', refreshDensity)
-      resize()
-    }
-    query.addEventListener('change', refreshDensity)
-    window.addEventListener('focus', refreshDensity)
-    resize()
-    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null
+    query.addEventListener('change', onDensityEvent)
+    window.addEventListener('focus', onDensityEvent)
+    loop.resize()
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => loop.resize()) : null
     ro?.observe(canvas)
 
     return () => {
-      disposed = true
       if (kickRafRef.current === scheduleFrame) kickRafRef.current = null
       if (wakeRef?.current === scheduleFrame) wakeRef.current = null
       if (isSparks) {
         sparks.length = 0
         if (burstsRef?.current) burstsRef.current.length = 0
       }
-      if (raf) cancelAnimationFrame(raf)
+      loop.dispose()
       host?.removeEventListener('pointermove', moveScene)
       host?.removeEventListener('pointerleave', leaveScene)
       host?.removeEventListener('pointerdown', leaveScene, true)
       host?.removeEventListener('pointercancel', leaveScene)
       host?.removeEventListener('wheel', leaveScene, true)
       if (host) window.removeEventListener('blur', leaveScene)
-      query.removeEventListener('change', refreshDensity)
-      window.removeEventListener('focus', refreshDensity)
+      query.removeEventListener('change', onDensityEvent)
+      window.removeEventListener('focus', onDensityEvent)
       mo?.disconnect()
       ro?.disconnect()
-      // The backing surface can otherwise survive several tab changes until GPU GC.
-      canvas.width = canvas.height = 0
       for (const sprite of [pearlOrbSprite, pearlEmberSprite, accentOrbSprite, accentEmberSprite]) {
         if (sprite) sprite.width = sprite.height = 0
       }

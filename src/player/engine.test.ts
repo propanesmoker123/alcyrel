@@ -35,6 +35,7 @@ const h = vi.hoisted(() => {
     muted = false
     playbackRate = 1
     defaultPlaybackRate = 1
+    preservesPitch = true
     paused = false
     currentTime = 0
     duration = 120
@@ -1570,6 +1571,48 @@ describe('Engine crossfade', () => {
     engine.setPlaybackRate(0.05)
     expect(engine.playbackRate).toBe(0.25)
     engine.setPlaybackRate(1)
+  })
+
+  test('setPreservesPitch updates engine and audio pitch preservation, emits state, and persists across loads', () => {
+    const onState = vi.fn()
+    const off = engine.on('state', onState)
+    try {
+      expect(engine.preservesPitch).toBe(true)
+      const initialAudio = engine.audio as unknown as InstanceType<typeof h.MockAudio> & {
+        webkitPreservesPitch?: boolean
+        mozPreservesPitch?: boolean
+      }
+      initialAudio.webkitPreservesPitch = true
+      initialAudio.mozPreservesPitch = true
+      expect(initialAudio.preservesPitch).toBe(true)
+
+      engine.setPreservesPitch(false)
+      expect(engine.preservesPitch).toBe(false)
+      expect(engine.audio.preservesPitch).toBe(false)
+      expect(initialAudio.webkitPreservesPitch).toBe(false)
+      expect(initialAudio.mozPreservesPitch).toBe(false)
+      expect(onState).toHaveBeenCalledTimes(1)
+
+      engine.load('https://cdn.example/slowed.mp3', 0, true)
+      expect(engine.preservesPitch).toBe(false)
+      expect(engine.audio.preservesPitch).toBe(false)
+
+      const firstAudio = engine.audio as unknown as InstanceType<typeof h.MockAudio>
+      firstAudio.paused = false
+      firstAudio.currentTime = 45
+      engine.prepareCrossfade(2)
+      engine.load('https://cdn.example/next-slowed.mp3', 0, true)
+      expect(engine.audio).not.toBe(firstAudio)
+      expect(engine.audio.preservesPitch).toBe(false)
+
+      engine.setPreservesPitch(true)
+      expect(engine.preservesPitch).toBe(true)
+      expect(engine.audio.preservesPitch).toBe(true)
+    } finally {
+      off()
+      engine.setPreservesPitch(true)
+      engine.setPlaybackRate(1)
+    }
   })
 
   test('sets anonymous crossOrigin only for ytstream local CORS proxy and switches eqMode cleanly for DRM/Spotify', () => {

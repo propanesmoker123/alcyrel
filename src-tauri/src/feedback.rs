@@ -460,17 +460,19 @@ pub async fn send_feedback(
     message: String,
     contact: Option<String>,
     include_log: bool,
+    context: Option<String>,
 ) -> Result<(), String> {
     let (clean_kind, clean_message, clean_contact) = validate_input(&kind, &message, contact.as_deref())?;
     let id_path = identity_path(&app)?;
     let id_path_load = id_path.clone();
-    let (identity, log) = tauri::async_runtime::spawn_blocking(move || -> Result<(ClientIdentity, String), String> {
-        let identity = load_app_identity_at(&id_path_load)?;
-        let log = if include_log { journal::tail() } else { String::new() };
-        Ok((identity, log))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let identity = tauri::async_runtime::spawn_blocking(move || load_app_identity_at(&id_path_load))
+        .await
+        .map_err(|e| e.to_string())??;
+    let log = if include_log {
+        journal::build_diagnostic_tail(&app, &http, context.as_deref()).await
+    } else {
+        String::new()
+    };
 
     let payload = FeedbackPayload {
         kind: clean_kind.to_string(),
@@ -549,6 +551,7 @@ pub async fn fetch_notifications(
         .send();
 
     let (inbox_res, releases_res) = if let Some(ref id) = identity {
+        let platform = format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH);
         let inbox_req = http
             .get(inbox_endpoint())
             .map_err(|_| "Некорректный адрес сервера обратной связи")?
@@ -556,6 +559,8 @@ pub async fn fetch_notifications(
             .header(reqwest::header::USER_AGENT, http.user_agent())
             .header("X-Nocturne-Client", &id.client_id)
             .header("X-Nocturne-Token", &id.client_token)
+            .header("X-Nocturne-Version", env!("CARGO_PKG_VERSION"))
+            .header("X-Nocturne-Platform", platform)
             .send();
         let (i, r) = tokio::join!(inbox_req, releases_req);
         (Some(i), r)
@@ -566,32 +571,43 @@ pub async fn fetch_notifications(
     let mut inbox_ok = false;
     let mut replies = Vec::new();
     let mut announcements = Vec::new();
-    if let Some(Ok(resp)) = inbox_res {
-        if resp.status().is_success() {
-            if let Ok(text) = read_text_bounded(resp, MAX_RESPONSE_BYTES).await {
-                if let Ok((r, a)) = parse_inbox_response(&text) {
-                    inbox_ok = true;
-                    replies = r;
-                    announcements = a;
+    match inbox_res {
+        Some(Ok(resp)) => {
+            if resp.status().is_success() {
+                if let Ok(text) = read_text_bounded(resp, MAX_RESPONSE_BYTES).await {
+                    if let Ok((r, a)) = parse_inbox_response(&text) {
+                        inbox_ok = true;
+                        replies = r;
+                        announcements = a;
+                    }
                 }
+            } else {
+                journal::write("app", &format!("inbox fetch failed: HTTP {}", resp.status().as_u16()));
             }
-        } else {
-            journal::write("app", &format!("inbox fetch failed: HTTP {}", resp.status().as_u16()));
         }
+        Some(Err(err)) => {
+            journal::write("app", &format!("inbox fetch network error: {}", err.without_url()));
+        }
+        None => {}
     }
 
     let mut releases_ok = false;
     let mut releases = Vec::new();
-    if let Ok(resp) = releases_res {
-        if resp.status().is_success() {
-            if let Ok(text) = read_text_bounded(resp, MAX_RESPONSE_BYTES).await {
-                if let Ok(parsed) = parse_github_releases(&text) {
-                    releases_ok = true;
-                    releases = parsed;
+    match releases_res {
+        Ok(resp) => {
+            if resp.status().is_success() {
+                if let Ok(text) = read_text_bounded(resp, MAX_RESPONSE_BYTES).await {
+                    if let Ok(parsed) = parse_github_releases(&text) {
+                        releases_ok = true;
+                        releases = parsed;
+                    }
                 }
+            } else {
+                journal::write("app", &format!("releases fetch failed: HTTP {}", resp.status().as_u16()));
             }
-        } else {
-            journal::write("app", &format!("releases fetch failed: HTTP {}", resp.status().as_u16()));
+        }
+        Err(err) => {
+            journal::write("app", &format!("releases fetch network error: {}", err.without_url()));
         }
     }
 

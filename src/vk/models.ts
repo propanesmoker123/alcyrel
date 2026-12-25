@@ -10,6 +10,9 @@ export type ServiceId = 'vk' | 'sc' | 'spotify' | 'youtube'
 /** Older saved queues and history have no `service`: they are VK's. */
 export const serviceOf = (x: { service?: ServiceId }): ServiceId => x.service ?? 'vk'
 
+/** True for local/downloaded audio files played offline from disk. */
+export const isLocalTrack = (x: { localPath?: string } | null | undefined): boolean => Boolean(x?.localPath)
+
 export interface Track {
   /** Absent for VK (and for everything saved before SoundCloud came). */
   service?: ServiceId
@@ -50,6 +53,10 @@ export interface Track {
   /** In the viewer's "Моя музыка" (VK `like` flag). */
   liked: boolean
   releaseId?: string
+  /** Absolute path on disk when the track is loaded from the local downloads folder. */
+  localPath?: string
+  localBytes?: number
+  localFormat?: string
 }
 
 export interface Playlist {

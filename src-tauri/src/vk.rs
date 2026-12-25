@@ -279,7 +279,10 @@ pub async fn vk_api(app: AppHandle, window: tauri::Webview, http: State<'_, Http
     let form = params_to_form(&params);
     let mut policy = RetryPolicy::default();
     loop {
-        let auth = session::get_auth_token(&app).await.map_err(|message| VkError::Auth { message })?;
+        let auth = session::get_auth_token(&app).await.map_err(|message| {
+            crate::journal::write("vk", &format!("{method}: auth failed: {message}"));
+            VkError::Auth { message }
+        })?;
         limiter.turn().await;
         let raw = send_auth(&http, &method, &form, &auth.access_token, auth.is_browser)
             .await
@@ -295,7 +298,14 @@ pub async fn vk_api(app: AppHandle, window: tauri::Webview, http: State<'_, Http
                     tokio::time::sleep(delay).await;
                 }
                 Decision::GiveUp => {
-                    crate::journal::write("vk", &format!("{method}: error {code}: {message}"));
+                    let mut flags = String::new();
+                    if captcha_sid.is_some() {
+                        flags.push_str(" captcha=true");
+                    }
+                    if redirect_uri.is_some() {
+                        flags.push_str(" redirect=true");
+                    }
+                    crate::journal::write("vk", &format!("{method}: error {code}{flags}: {message}"));
                     if classify(code) == ErrorAction::RefreshAndRetry {
                         app.state::<session::SessionState>().invalidate_if_matches(&auth.access_token);
                         return Err(VkError::Auth { message });

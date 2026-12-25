@@ -17,16 +17,24 @@ export function packTracks(items: Track[]): SavedTracks {
   const indexes = new Map<string, number>()
   const tracks = items.map((item) => {
     const { cover, ...track } = item
-    // Object URLs only work for the lifetime of the originating document.
-    if (track.url?.startsWith('blob:')) {
+    // Object URLs and local session stream tokens only work for the lifetime of the current app run.
+    if (
+      track.url?.startsWith('blob:') ||
+      track.url?.includes('/local/stream/')
+    ) {
       delete track.url
       track.urlFetchedAt = 0
     }
     if (!cover) return track
-    const key = JSON.stringify([cover.s, cover.m, cover.l])
+    const cleanCover =
+      cover.s.includes('/local/cover/') || cover.m.includes('/local/cover/') || cover.l.includes('/local/cover/')
+        ? undefined
+        : cover
+    if (!cleanCover) return track
+    const key = JSON.stringify([cleanCover.s, cleanCover.m, cleanCover.l])
     let index = indexes.get(key)
     if (index === undefined) {
-      index = artwork.push(cover) - 1
+      index = artwork.push(cleanCover) - 1
       indexes.set(key, index)
     }
     return { ...track, artworkIndex: index }

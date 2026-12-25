@@ -4,14 +4,14 @@ import { toast } from '../app/toast'
 import { journal } from '../lib/journal'
 import { livePosition, setPlayerGuard, usePlayer, type PlayerIntent } from '../player/store'
 import * as vk from '../vk/api'
-import { serviceOf, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type Track } from '../vk/models'
 import { bestOffset, type ClockSample } from './clock'
 import { generateCode, normalizeCode, roomIdFor } from './code'
 import { decide, expectedPosition, sameSongAs, wireKey, type FollowAction, type HostState } from './follow'
 import { isResolvable, parseMessage, type ListenerState, type Message, type Role, type WireTrack } from './protocol'
 import { RateLimit, admit } from './rules'
 import { openRelays } from './relay'
-import type { OpenTransport, Transport } from './transport'
+import type { OpenTransport, Transport, TransportEvents } from './transport'
 
 /**
  * Listening together. The host's player is the source of truth: every change (track, play/pause,
@@ -19,13 +19,15 @@ import type { OpenTransport, Transport } from './transport'
  * own pause stays theirs; play catches up with the host; picking other music ends the session.
  */
 
-export type TogetherError = 'code' | 'relays' | 'nobody' | 'full'
+export type TogetherError = 'code' | 'relays' | 'nobody' | 'full' | 'friends' | 'closed'
 
 export const TOGETHER_ERRORS: Record<TogetherError, string> = {
   code: 'Код — 16 букв и цифр, как в приглашении',
-  relays: 'Нет связи для поиска собеседников. Проверьте интернет',
+  relays: 'Не удалось подключиться к комнате. Проверьте интернет и попробуйте снова.',
   nobody: 'По этому коду никого нет — проверьте код или попросите ведущего начать заново',
   full: 'Комната заполнена: уже 5 слушателей',
+  friends: 'Не удалось подтвердить друзей VK. Проверьте подключение и список друзей.',
+  closed: 'Друг уже закрыл комнату или сейчас недоступен.',
 }
 
 export interface Listener {
@@ -38,6 +40,7 @@ export interface TogetherState {
   phase: 'idle' | 'connecting' | 'live' | 'reconnecting'
   role: Role | null
   code: string | null
+  friendsOnly: boolean
   hostName: string | null
   listeners: Listener[]
   error: TogetherError | null
@@ -47,7 +50,7 @@ export interface TogetherState {
   unavailable: boolean
 }
 
-const IDLE: Omit<TogetherState, 'error'> = { phase: 'idle', role: null, code: null, hostName: null, listeners: [], offline: false, unavailable: false }
+const IDLE: Omit<TogetherState, 'error'> = { phase: 'idle', role: null, code: null, friendsOnly: false, hostName: null, listeners: [], offline: false, unavailable: false }
 
 export const useTogether = create<TogetherState>(() => ({ ...IDLE, error: null }))
 
@@ -110,7 +113,7 @@ function teardown() {
 function end(reason: EndReason) {
   if (!run) return
   const { role, code } = useTogether.getState()
-  if (reason === 'left' || reason === 'picked') run.bye()
+  if (reason === 'left' || reason === 'picked' || reason === 'friends') run.bye()
   teardown()
   const error = reason in TOGETHER_ERRORS ? (reason as TogetherError) : null
   useTogether.setState({ ...IDLE, error })
@@ -130,10 +133,21 @@ export const clearTogetherError = () => useTogether.setState({ error: null })
 
 const myName = () => useSession.getState().user?.name?.trim().split(/\s+/)[0] || 'Слушатель'
 
+const isVkTrack = (t: Track | null | undefined): boolean => Boolean(t && !isLocalTrack(t) && serviceOf(t) === 'vk')
+
 export function toWire(t: Track): WireTrack {
-  // Non-VK tracks (SoundCloud/Spotify/YouTube) are announced by name only (owner 0: no VK owner), carrying their service tag
-  const svc = serviceOf(t)
-  if (svc !== 'vk') return { owner: 0, id: t.id, service: svc, title: t.title.slice(0, 200), artist: t.artist.slice(0, 200), duration: Math.min(Math.max(0, t.duration), 36_000) }
+  // Non-VK and local tracks are announced by name only (owner 0: no VK owner)
+  if (!isVkTrack(t)) {
+    const svc = isLocalTrack(t) ? undefined : serviceOf(t)
+    return {
+      owner: 0,
+      id: t.id,
+      ...(svc && svc !== 'vk' ? { service: svc } : {}),
+      title: t.title.slice(0, 200),
+      artist: t.artist.slice(0, 200),
+      duration: Math.min(Math.max(0, t.duration), 36_000),
+    }
+  }
   return {
     owner: t.ownerId,
     id: t.id,
@@ -155,11 +169,13 @@ export async function resolveTrack(w: WireTrack): Promise<Track | null> {
 
 // ── Host ────────────────────────────────────────────────────────────────────────────────────
 
-export async function startHosting() {
+export type FriendTransport = (events: TransportEvents, active: () => boolean) => Promise<Transport>
+
+export async function startHosting(friends?: FriendTransport) {
   if (run) return
   const r = (run = newRun())
-  const code = generateCode()
-  useTogether.setState({ ...IDLE, phase: 'connecting', role: 'host', code, error: null })
+  const code = friends ? null : generateCode()
+  useTogether.setState({ ...IDLE, phase: 'connecting', role: 'host', code, friendsOnly: !!friends, error: null })
 
   const peers = new Map<string, Listener>()
   const publish = () => useTogether.setState({ listeners: [...peers.values()] })
@@ -168,7 +184,10 @@ export async function startHosting() {
 
   const broadcast = (to?: string) => {
     const p = usePlayer.getState()
-    const msg: Message = { v: 1, type: 'state', seq: ++seq, track: p.current ? toWire(p.current) : null, position: Math.max(0, livePosition()), playing: p.isPlaying, at: Date.now() }
+    const track = p.current && (!friends || isVkTrack(p.current)) ? toWire(p.current) : null
+    // Friends resolve music through their own account. Never grant access to private audio.
+    if (friends && track) delete track.accessKey
+    const msg: Message = { v: 1, type: 'state', seq: ++seq, track, position: track ? Math.max(0, livePosition()) : 0, playing: !!track && p.isPlaying, at: Date.now() }
     last = { playing: msg.playing, position: msg.position, at: msg.at }
     r.transport?.send(msg, to)
   }
@@ -176,60 +195,62 @@ export async function startHosting() {
 
   let transport: Transport
   try {
-    transport = await openTransport(
-      { roomId: await roomIdFor(code), password: code, role: 'host' },
-      {
-        admit: (peer, theirs) => admit('host', theirs, { listeners: peers.size, host: null }, peer),
-        onPeerJoin: (peer) => {
-          peers.set(peer, { peer, name: 'Слушатель', state: 'connecting' })
+    const roomId = code ? await roomIdFor(code) : ''
+    if (run !== r) return
+    const events: TransportEvents = {
+      admit: (peer, theirs) => run === r ? admit('host', theirs, { listeners: peers.size, host: null }, peer) : 'reject',
+      onPeerJoin: (peer) => {
+        if (run !== r) return
+        peers.set(peer, { peer, name: 'Слушатель', state: 'connecting' })
+        publish()
+        journal('together', `listener joined (${peers.size})`)
+      },
+      onPeerLeave: (peer) => {
+        if (run !== r || !peers.delete(peer)) return
+        r.limits.forget(peer)
+        publish()
+        journal('together', `listener left (${peers.size})`)
+      },
+      onMessage: (raw, peer) => {
+        const who = peers.get(peer)
+        if (!who || run !== r) return
+        if (!r.limits.hit(peer, Date.now())) return void r.transport?.kick(peer)
+        const msg = parseMessage(raw)
+        if (!msg) return
+        if (msg.type === 'hello') {
+          who.name = msg.name
           publish()
-          journal('together', `listener joined (${peers.size})`)
-        },
-        onPeerLeave: (peer) => {
-          if (!peers.delete(peer)) return
+          r.transport?.send({ v: 1, type: 'welcome', host: myName(), listeners: peers.size }, peer)
+          broadcast(peer)
+        } else if (msg.type === 'status') {
+          who.state = msg.state
+          publish()
+        } else if (msg.type === 'ping') {
+          r.transport?.send({ v: 1, type: 'pong', t0: msg.t0, t1: Date.now() }, peer)
+        } else if (msg.type === 'bye') {
+          peers.delete(peer)
           r.limits.forget(peer)
           publish()
-          journal('together', `listener left (${peers.size})`)
-        },
-        onMessage: (raw, peer) => {
-          const who = peers.get(peer)
-          if (!who || run !== r) return
-          if (!r.limits.hit(peer, Date.now())) return void r.transport?.kick(peer)
-          const msg = parseMessage(raw)
-          if (!msg) return
-          if (msg.type === 'hello') {
-            who.name = msg.name
-            publish()
-            r.transport?.send({ v: 1, type: 'welcome', host: myName(), listeners: peers.size }, peer)
-            broadcast(peer)
-          } else if (msg.type === 'status') {
-            who.state = msg.state
-            publish()
-          } else if (msg.type === 'ping') {
-            r.transport?.send({ v: 1, type: 'pong', t0: msg.t0, t1: Date.now() }, peer)
-          } else if (msg.type === 'bye') {
-            peers.delete(peer)
-            r.limits.forget(peer)
-            publish()
-          }
-        },
-        // Connection trouble is the listener's to report: only they know whom they failed to reach
-        onError: () => {},
+        }
       },
-    )
+      onError: () => { if (friends && run === r) end('friends') },
+    }
+    transport = friends ? await friends(events, () => run === r)
+      : await openTransport({ roomId, password: code!, role: 'host' }, events)
   } catch (e) {
+    if (run !== r) return
     journal('together', `could not start hosting: ${String(e)}`)
-    return end('relays')
+    return end(friends ? 'friends' : 'relays')
   }
   if (run !== r) return transport.leave()
   r.transport = transport
   useTogether.setState({ phase: 'live' })
   journal('together', 'hosting started')
 
-  // listeners cannot hear SoundCloud/Spotify yet: the host is told once per such track
+  // listeners cannot hear SoundCloud/Spotify/local tracks yet: the host is told once per such track
   let warned: string | null = null
   const warnNonVk = (t: Track | null) => {
-    if (!t || serviceOf(t) === 'vk' || warned === t.key) return
+    if (!t || isVkTrack(t) || warned === t.key) return
     warned = t.key
     toast('В «Слушать вместе» пока только VK — слушатели этот трек не услышат', 'info')
   }
@@ -238,6 +259,7 @@ export async function startHosting() {
     usePlayer.subscribe((p, prev) => {
       if ((p.current?.key ?? null) !== (prev.current?.key ?? null)) warnNonVk(p.current)
       if ((p.current?.key ?? null) !== (prev.current?.key ?? null) || p.isPlaying !== prev.isPlaying) return broadcast()
+      if (friends && !isVkTrack(p.current)) return
       if (p.position === prev.position) return
       const expected = last.position + (last.playing ? (Date.now() - last.at) / 1000 : 0)
       if (Math.abs(p.position - expected) > SEEK_JUMP) broadcast()
@@ -255,12 +277,13 @@ export async function startHosting() {
 
 // ── Listener ────────────────────────────────────────────────────────────────────────────────
 
-export async function joinSession(input: string) {
+export async function joinSession(input: string | FriendTransport) {
   if (run) return
-  const code = normalizeCode(input)
-  if (!code) return void useTogether.setState({ error: 'code' })
+  const friends = typeof input === 'function' ? input : null
+  const code = typeof input === 'string' ? normalizeCode(input) : null
+  if (!friends && !code) return void useTogether.setState({ error: 'code' })
   const r = (run = newRun())
-  useTogether.setState({ ...IDLE, phase: 'connecting', role: 'listener', code, error: null })
+  useTogether.setState({ ...IDLE, phase: 'connecting', role: 'listener', code, friendsOnly: !!friends, error: null })
 
   let hostPeer: string | null = null
   let lastSeq = -1
@@ -373,7 +396,7 @@ export async function joinSession(input: string) {
         queueMicrotask(apply)
         return false
       case 'pick':
-        queueMicrotask(() => end('picked'))
+        queueMicrotask(() => { if (run === r) end('picked') })
         return true
       default:
         if (Date.now() - lastHint > 4000) {
@@ -422,62 +445,67 @@ export async function joinSession(input: string) {
 
   let transport: Transport
   try {
-    transport = await openTransport(
-      { roomId: await roomIdFor(code), password: code, role: 'listener' },
-      {
-        admit: (peer, theirs) => admit('listener', theirs, { listeners: 0, host: hostPeer }, peer),
-        onPeerJoin: (peer) => {
-          // Only a host gets through our handshake
-          hostPeer = peer
-          if (lostTimer) clearTimeout(lostTimer)
-          lostTimer = null
-          later(
-            r,
-            () => {
-              useTogether.setState({ phase: 'live' })
-              lastStatus = null
-              send({ v: 1, type: 'hello', name: myName() })
-              status(unavailableKey ? 'unavailable' : localPaused ? 'paused' : 'listening')
-              for (let i = 0; i < 5; i++) later(r, ping, 300 * i)
-              setPlayerGuard(guard)
-              journal('together', 'joined a session')
-            },
-            0,
-          )
-        },
-        onPeerLeave: (peer) => {
-          if (peer !== hostPeer || run !== r) return
-          useTogether.setState({ phase: 'reconnecting' })
-          lostTimer = later(r, () => end('lost'), LOST_MS)
-        },
-        onMessage: (raw, peer) => {
-          if (peer !== hostPeer || run !== r || !r.limits.hit(peer, Date.now())) return
-          const msg = parseMessage(raw)
-          if (!msg) return
-          if (msg.type === 'welcome') {
-            useTogether.setState({ hostName: msg.host })
-          } else if (msg.type === 'state') {
-            if (msg.seq <= lastSeq) return
-            lastSeq = msg.seq
-            host = { seq: msg.seq, track: msg.track, position: msg.position, playing: msg.playing, at: msg.at }
-            apply()
-          } else if (msg.type === 'pong') {
-            if (!pendingPings.delete(msg.t0)) return
-            samples.push({ t0: msg.t0, t1: msg.t1, t2: Date.now() })
-            if (samples.length > 10) samples.shift()
-            offset = bestOffset(samples)
-          } else if (msg.type === 'bye') {
-            end('ended')
-          }
-        },
-        onError: (e) => {
-          if (e === 'full') end('full')
-        },
+    const roomId = code ? await roomIdFor(code) : ''
+    if (run !== r) return
+    const events: TransportEvents = {
+      admit: (peer, theirs) => run === r ? admit('listener', theirs, { listeners: 0, host: hostPeer }, peer) : 'reject',
+      onPeerJoin: (peer) => {
+        if (run !== r) return
+        // Only a host gets through our handshake
+        hostPeer = peer
+        if (lostTimer) clearTimeout(lostTimer)
+        lostTimer = null
+        later(
+          r,
+          () => {
+            useTogether.setState({ phase: 'live' })
+            lastStatus = null
+            send({ v: 1, type: 'hello', name: myName() })
+            status(unavailableKey ? 'unavailable' : localPaused ? 'paused' : 'listening')
+            for (let i = 0; i < 5; i++) later(r, ping, 300 * i)
+            setPlayerGuard(guard)
+            journal('together', 'joined a session')
+          },
+          0,
+        )
       },
-    )
+      onPeerLeave: (peer) => {
+        if (peer !== hostPeer || run !== r) return
+        useTogether.setState({ phase: 'reconnecting' })
+        lostTimer = later(r, () => end('lost'), LOST_MS)
+      },
+      onMessage: (raw, peer) => {
+        if (peer !== hostPeer || run !== r || !r.limits.hit(peer, Date.now())) return
+        const msg = parseMessage(raw)
+        if (!msg) return
+        if (msg.type === 'welcome') {
+          useTogether.setState({ hostName: msg.host })
+        } else if (msg.type === 'state') {
+          if (msg.seq <= lastSeq) return
+          lastSeq = msg.seq
+          host = { seq: msg.seq, track: msg.track, position: msg.position, playing: msg.playing, at: msg.at }
+          apply()
+        } else if (msg.type === 'pong') {
+          if (!pendingPings.delete(msg.t0)) return
+          samples.push({ t0: msg.t0, t1: msg.t1, t2: Date.now() })
+          if (samples.length > 10) samples.shift()
+          offset = bestOffset(samples)
+        } else if (msg.type === 'bye') {
+          end('ended')
+        }
+      },
+      onError: (e) => {
+        if (run !== r) return
+        if (e === 'full') end('full')
+        else if (friends) end('friends')
+      },
+    }
+    transport = friends ? await friends(events, () => run === r)
+      : await openTransport({ roomId, password: code!, role: 'listener' }, events)
   } catch (e) {
+    if (run !== r) return
     journal('together', `could not join: ${String(e)}`)
-    return end('relays')
+    return end(friends ? 'friends' : 'relays')
   }
   if (run !== r) return transport.leave()
   r.transport = transport
@@ -496,7 +524,7 @@ export async function joinSession(input: string) {
       if (hostPeer || run !== r) return
       const up = await transport.relaysUp()
       if (run !== r || hostPeer) return
-      const error: TogetherError = !up ? 'relays' : 'nobody'
+      const error: TogetherError = !up ? 'relays' : friends ? 'closed' : 'nobody'
       end(error)
     },
     NOBODY_MS,

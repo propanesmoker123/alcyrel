@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { queryClient } from '../app/queryClient'
 import { hasActivePassage } from '../app/repeatPassage'
 import { toast } from '../app/toast'
+import { resolveLocalStreamUrl } from '../lib/downloads'
 import { journal } from '../lib/journal'
 import { debouncedSaver, loadJSON, registerBeforeUnload } from '../lib/persist'
 import { useSettings } from '../lib/settings'
@@ -18,11 +19,12 @@ import {
 } from '../spotify/mix'
 import * as vk from '../vk/api'
 import { describeError, VkError } from '../vk/errors'
-import { serviceOf, type ServiceId, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type ServiceId, type Track } from '../vk/models'
 import { extractVideoId, resolveYouTubeStream } from '../youtube/api'
 import { useYtLocal } from '../youtube/localStore'
 import { useYtStreamMeta } from '../youtube/streamCache'
 import { engine } from './engine'
+import { onSpeedChange, useEqualizer } from './equalizer'
 import { dedupeAppend, heardBetween, heardEnough, needsFreshUrl, prevAction, realListeningSeconds } from './logic'
 import { clearPreload, clearPreloadExcept, syncNextPreload, takePreloadedSource } from './preload'
 import * as Q from './queue'
@@ -136,6 +138,7 @@ export interface PlayerState {
   restoreQueueSnapshot(q: Q.QueueState<Track> | QueueSnapshot | null): void
   jumpTo(orderPos: number): void
   updateTrack(key: string, patch: Partial<Track>): void
+  removeHistoryByLocalPath(localPath: string): void
   clearHistory(): void
 }
 
@@ -588,24 +591,49 @@ export const usePlayer = create<PlayerState>((set, get) => {
     set({ current: t, position: startAt, duration: t.duration, buffered: 0, isPlaying: false, isLoading: autoplay })
     let track = t
     let scSource: ScPlaybackSource | undefined
+    const local = isLocalTrack(t)
     const service = serviceOf(t)
-    if (service !== 'youtube' && typeof engine.setPlaybackRate === 'function' && engine.playbackRate !== 1) {
-      engine.setPlaybackRate(1)
+    const applyAudioSpeed = () => {
+      if (service === 'youtube') {
+        if (typeof engine.setPlaybackRate === 'function' && engine.playbackRate !== 1) engine.setPlaybackRate(1)
+        if (typeof engine.setPreservesPitch === 'function' && !engine.preservesPitch) engine.setPreservesPitch(true)
+      } else if (service !== 'spotify') {
+        const eq = useEqualizer.getState()
+        if (typeof engine.setPlaybackRate === 'function' && engine.playbackRate !== eq.playbackRate) {
+          engine.setPlaybackRate(eq.playbackRate)
+        }
+        if (typeof engine.setPreservesPitch === 'function' && engine.preservesPitch !== eq.preservesPitch) {
+          engine.setPreservesPitch(eq.preservesPitch)
+        }
+      }
     }
-    const preloaded = service === 'spotify' || retried ? null : takePreloadedSource(t)
+    const preloaded = local || service === 'spotify' || retried ? null : takePreloadedSource(t)
     // Stop the outgoing stream BEFORE starting the incoming track's waveform capture so
     // engine.stop() -> clearWaveformCapture() never wipes the new Capture instance.
-    const needsVkLink = service === 'vk' && (retried || needsFreshUrl(t, Date.now()))
+    const needsVkLink = !local && service === 'vk' && (retried || needsFreshUrl(t, Date.now()))
     if (
       overlapSec === 0 &&
-      ((service === 'sc' && !preloaded?.scSource) ||
+      (local ||
+        (service === 'sc' && !preloaded?.scSource) ||
         (service === 'youtube' && !preloaded?.url) ||
         (needsVkLink && !preloaded?.url))
     ) {
       engine.stop()
     }
     beginWaveform(t.key, t.duration)
-    if (service === 'spotify') {
+    if (local) {
+      try {
+        const localUrl = await resolveLocalStreamUrl(t.localPath!)
+        if (activeLoad !== intent) return
+        track = { ...t, url: localUrl, urlFetchedAt: Date.now() }
+        replaceTrack(track)
+      } catch {
+        if (activeLoad !== intent) return
+        journal('player', 'local: stream open failed')
+        onFailure(t, 'Локальный файл не найден или недоступен', intent.autoplay)
+        return
+      }
+    } else if (service === 'spotify') {
       const spId = t.spotifyId || (t.url?.startsWith('spotify:track:') ? t.url.slice('spotify:track:'.length) : '')
       if (spId) track = { ...t, url: `spotify:track:${spId}`, urlFetchedAt: Date.now() }
     } else if (service === 'youtube') {
@@ -711,6 +739,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
     let rawUrl: string | undefined
     if (
       isTauri() &&
+      !local &&
       service !== 'spotify' &&
       !scSource?.drm &&
       playUrl &&
@@ -739,9 +768,7 @@ export const usePlayer = create<PlayerState>((set, get) => {
         : rawUrl
           ? { rawUrl }
           : undefined
-    if (service !== 'youtube' && typeof engine.setPlaybackRate === 'function' && engine.playbackRate !== 1) {
-      engine.setPlaybackRate(1)
-    }
+    applyAudioSpeed()
     try {
       engine.load(playUrl, intent.startAt, intent.autoplay, streamOpts)
     } catch {
@@ -1503,6 +1530,14 @@ export const usePlayer = create<PlayerState>((set, get) => {
       })
     },
 
+    removeHistoryByLocalPath(localPath) {
+      const prev = get().history
+      const next = prev.filter((t) => t.localPath !== localPath)
+      if (next.length === prev.length) return
+      set({ history: next })
+      historySaver.save(next)
+    },
+
     clearHistory() {
       historyCleared = true
       set({ history: [] })
@@ -1597,3 +1632,12 @@ export async function initPlayer() {
     if (!remote) sessionSaver.save(snapshot())
   })
 }
+
+onSpeedChange((rate, preservesPitch) => {
+  const cur = usePlayer.getState().current
+  if (cur && !isLocalTrack(cur) && (serviceOf(cur) === 'youtube' || serviceOf(cur) === 'spotify')) {
+    return
+  }
+  if (typeof engine.setPlaybackRate === 'function') engine.setPlaybackRate(rate)
+  if (typeof engine.setPreservesPitch === 'function') engine.setPreservesPitch(preservesPitch)
+})

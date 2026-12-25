@@ -54,6 +54,8 @@ const COMMANDS: &[&str] = &[
     "tray_hide",
     "tray_show_main",
     "tray_open_search",
+    "show_pairing_notification",
+    "clear_pairing_notification",
     "import_wallpaper",
     "list_wallpapers",
     "delete_wallpaper",
@@ -68,6 +70,19 @@ const COMMANDS: &[&str] = &[
     "app_quit_ready",
     "secret_store_get",
     "secret_store_set",
+    "discord_rpc_update",
+    "discord_rpc_clear",
+    "discord_rpc_status",
+    "obs_overlay_configure",
+    "obs_overlay_update",
+    "obs_overlay_status",
+    "download_track",
+    "download_default_dir",
+    "download_reveal",
+    "download_cancel",
+    "download_list_local",
+    "download_local_stream",
+    "download_delete_local",
 ];
 
 fn main() {
@@ -84,6 +99,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_CLIENT_ID");
     println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_OAUTH_ENDPOINT");
     println!("cargo:rerun-if-env-changed=NOCTURNE_SOUNDCLOUD_REDIRECT_URI");
+    println!("cargo:rerun-if-env-changed=ALCYREL_DISCORD_CLIENT_ID");
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

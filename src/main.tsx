@@ -13,6 +13,7 @@ import { askCaptcha, useSheet } from './app/sheetStore'
 import { installShortcuts } from './app/shortcuts'
 import { startSystemSync } from './app/systemSync'
 import { toast } from './app/toast'
+import { joinTogetherFromLink } from './together/deepLink'
 import { loadAlbums } from './albums/store'
 import { startAlbumSync } from './albums/sync'
 import { startConnect } from './connect/runtime'
@@ -154,13 +155,16 @@ async function boot() {
     else void showMainWindow()
   }
 
-  const handleAppDeepLink = (payload: { kind: 'album' | 'link'; code: string } | null | undefined) => {
+  type AppLinkPayload = { kind: 'album' | 'link' | 'together'; code: string }
+  const handleAppDeepLink = (payload: AppLinkPayload | null | undefined) => {
     if (!payload?.code) return
     void showMainWindow()
     if (payload.kind === 'album') {
       useSheet.getState().open({ kind: 'album-join', initialCode: payload.code })
     } else if (payload.kind === 'link') {
       useSheet.getState().open({ kind: 'link-device', initialCode: payload.code })
+    } else if (payload.kind === 'together') {
+      void joinTogetherFromLink(payload.code)
     }
   }
 
@@ -175,10 +179,10 @@ async function boot() {
     void listen(EV.trayOpenSearch, () => {
       triggerQuickSearch()
     })
-    void listen<{ kind: 'album' | 'link'; code: string }>(EV.deepLink, (e) => {
+    void listen<AppLinkPayload>(EV.deepLink, (e) => {
       handleAppDeepLink(e.payload)
     }).then(() => {
-      void invoke<{ kind: 'album' | 'link'; code: string } | null>('deep_link_take_app_link')
+      void invoke<AppLinkPayload | null>('deep_link_take_app_link')
         .then(handleAppDeepLink)
         .catch(() => {})
     })

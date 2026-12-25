@@ -1,4 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react'
+import { journal } from '../lib/journal'
 
 interface Props {
   children: ReactNode
@@ -20,7 +21,18 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo) {
-    console.error(`[ErrorBoundary:${this.props.label ?? 'view'}]`, error, info.componentStack)
+    const label = this.props.label ?? 'view'
+    console.error(`[ErrorBoundary:${label}]`, error, info.componentStack)
+    const stackSummary = (info.componentStack ?? '')
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 2)
+      .join(' | ')
+    journal(
+      'ui',
+      `boundary[${label}] ${error.name}: ${error.message || 'unknown error'}${stackSummary ? ` @ ${stackSummary}` : ''}`,
+    )
   }
 
   componentDidUpdate(prevProps: Props) {

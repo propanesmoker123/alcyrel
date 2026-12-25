@@ -14,7 +14,7 @@ import {
 } from '../lyrics/sources'
 import * as sp from '../spotify/api'
 import * as vk from '../vk/api'
-import type { Lyrics, Track } from '../vk/models'
+import { isLocalTrack, type Lyrics, type Track } from '../vk/models'
 import { cleanYouTubeChannelName } from '../youtube/normalize'
 
 export { lyricsMatch }
@@ -216,7 +216,7 @@ async function resolveLyrics(rawTrack: Track, health: ProviderHealth): Promise<L
         return best
       }
     }
-  } else if ((!t.service || t.service === 'vk') && canUseVkLyrics()) {
+  } else if (!isLocalTrack(t) && (!t.service || t.service === 'vk') && canUseVkLyrics()) {
     if (t.hasLyrics) {
       const native = checkedLyrics(await trackCall(vk.getLyrics(t), health), t.duration)
       if (native) {

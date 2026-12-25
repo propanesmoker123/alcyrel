@@ -12,7 +12,7 @@
         : null
       if (!asset?.browser_download_url) return
 
-      const version = String(data.tag_name || '').replace(/^v/i, '') || '0.4.4'
+      const version = String(data.tag_name || '').replace(/^v/i, '') || '0.4.5'
       const mb = asset.size ? `${(asset.size / (1024 * 1024)).toFixed(1)} МБ` : '4.2 МБ'
 
       document.querySelectorAll('[data-download-exe]').forEach((el) => {
@@ -25,7 +25,7 @@
         el.textContent = mb
       })
     } catch {
-      // Fallback links to v0.4.4 stay intact when offline or rate-limited.
+      // Fallback links to v0.4.5 stay intact when offline or rate-limited.
     }
   }
 

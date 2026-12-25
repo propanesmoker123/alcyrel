@@ -66,6 +66,7 @@ impl AuthService {
 pub enum AppDeepLink {
     Album { code: String },
     Link { code: String },
+    Together { code: String },
 }
 
 #[derive(Debug, PartialEq)]
@@ -137,6 +138,7 @@ pub fn parse_url(raw: &str) -> Option<DeepLink> {
         },
         "album" if path.is_empty() => extract_clean_code(&url).map(|code| DeepLink::App(AppDeepLink::Album { code })),
         "link" if path.is_empty() => extract_clean_code(&url).map(|code| DeepLink::App(AppDeepLink::Link { code })),
+        "together" if path.is_empty() => extract_clean_code(&url).map(|code| DeepLink::App(AppDeepLink::Together { code })),
         _ => None,
     }
 }
@@ -461,7 +463,12 @@ pub fn handle_args(app: &AppHandle, args: &[String]) {
             }
         }
         DeepLink::App(app_link) => {
-            crate::journal::write("app", &format!("deep link app ({app_link:?})"));
+            let kind = match &app_link {
+                AppDeepLink::Album { .. } => "album",
+                AppDeepLink::Link { .. } => "link",
+                AppDeepLink::Together { .. } => "together",
+            };
+            crate::journal::write("app", &format!("deep link app ({kind})"));
             if let Some(to_emit) = app.state::<DeepLinkState>().queue_or_emit_app_link(app_link) {
                 let _ = app.emit_to("main", EV_APP_LINK, to_emit);
             }
@@ -794,9 +801,25 @@ mod tests {
                 code: "K7QM-2XFD-9WRA-HT4C".into()
             }))
         );
+        assert_eq!(
+            parse_url("nocturne://together?code=K7QM-2XFD-9WRA-HT4C"),
+            Some(DeepLink::App(AppDeepLink::Together {
+                code: "K7QM-2XFD-9WRA-HT4C".into()
+            }))
+        );
+        assert_eq!(
+            parse_url("nocturne://together/?code=K7QM2XFD9WRAHT4C"),
+            Some(DeepLink::App(AppDeepLink::Together {
+                code: "K7QM2XFD9WRAHT4C".into()
+            }))
+        );
         assert_eq!(parse_url("nocturne://album?code=short"), None);
+        assert_eq!(parse_url("nocturne://together?code=short"), None);
         assert_eq!(parse_url("nocturne://link?code=K7QM-2XFD-9WRA-HT4C&x=1"), None);
+        assert_eq!(parse_url("nocturne://together?code=K7QM-2XFD-9WRA-HT4C&x=1"), None);
         assert_eq!(parse_url("nocturne://album/extra?code=K7QM-2XFD-9WRA-HT4C"), None);
+        assert_eq!(parse_url("nocturne://together/extra?code=K7QM-2XFD-9WRA-HT4C"), None);
         assert_eq!(parse_url("nocturne://album?code=bad<script>"), None);
+        assert_eq!(parse_url("nocturne://together?code=bad<script>"), None);
     }
 }

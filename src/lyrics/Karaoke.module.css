@@ -25,10 +25,10 @@
 
 /* Paint moving detail inside the real letterforms without copying the text
    or changing the clock, spacing or layout of the selected base look. */
-.stage[data-karaoke] .active .glyph[data-word-active][data-motif] {
+.stage[data-karaoke] .active .glyph[data-motif-active][data-motif] {
   background-image: var(--motif-ink), var(--sweep);
 }
-.stage[data-karaoke='prism'] .active .glyph[data-word-active][data-motif] {
+.stage[data-karaoke='prism'] .active .glyph[data-motif-active][data-motif] {
   background-size: 100% 100%, var(--wp) 100%, 100% 100%;
 }
 

@@ -86,7 +86,9 @@ describe('mergeSettings', () => {
   })
 
   test('keeps valid saved values', () => {
-    const s = mergeSettings({ wallpaperDim: 0.3, closeToTray: false, accent: '#30d158' })
+    const s = mergeSettings({ wallpaperDim: 0.3, closeToTray: false, friendInvitations: false, accent: '#30d158' })
+    expect(s.friendInvitations).toBe(false)
+    expect(mergeSettings({}).friendInvitations).toBe(true)
     expect(s.wallpaperDim).toBe(0.3)
     expect(s.closeToTray).toBe(false)
     expect(s.accent).toBe('#30d158')
@@ -274,5 +276,59 @@ describe('mergeSettings', () => {
     expect(mergeSettings({ crossfade: 30 }).crossfade).toBe(12)
     expect(mergeSettings({ crossfade: -2 }).crossfade).toBe(0)
     expect(mergeSettings({ crossfade: 'yes' }).crossfade).toBe(3)
+  })
+
+  test('validates downloadDir as a trimmed string defaulting to empty', () => {
+    expect(DEFAULT_SETTINGS.downloadDir).toBe('')
+    expect(mergeSettings({}).downloadDir).toBe('')
+    expect(mergeSettings({ downloadDir: '  D:\\Music\\Alcyrel  ' }).downloadDir).toBe('D:\\Music\\Alcyrel')
+    expect(mergeSettings({ downloadDir: 123 }).downloadDir).toBe('')
+  })
+
+  test('validates discordRpc defaulting to true', () => {
+    expect(DEFAULT_SETTINGS.discordRpc).toBe(true)
+    expect(mergeSettings({}).discordRpc).toBe(true)
+    expect(mergeSettings({ discordRpc: false }).discordRpc).toBe(false)
+    expect(mergeSettings({ discordRpc: 'no' }).discordRpc).toBe(true)
+  })
+
+  test('validates obsOverlay settings defaulting to disabled on port 47312', () => {
+    expect(DEFAULT_SETTINGS.obsOverlay).toEqual({
+      enabled: false,
+      port: 47312,
+      style: 'island',
+      displayMode: 'always',
+      hideOnPauseSec: 8,
+      showPlatform: true,
+      showBrand: true,
+    })
+    expect(mergeSettings({}).obsOverlay).toEqual(DEFAULT_SETTINGS.obsOverlay)
+    expect(
+      mergeSettings({
+        obsOverlay: {
+          enabled: true,
+          port: 48000,
+          style: 'card',
+          displayMode: 'onChange',
+          hideOnPauseSec: 0,
+          showPlatform: false,
+          showBrand: false,
+        },
+      }).obsOverlay,
+    ).toEqual({
+      enabled: true,
+      port: 48000,
+      style: 'card',
+      displayMode: 'onChange',
+      hideOnPauseSec: 0,
+      showPlatform: false,
+      showBrand: false,
+    })
+    expect(mergeSettings({ obsOverlay: { port: 80, style: 'bogus', hideOnPauseSec: 999 } }).obsOverlay).toMatchObject({
+      port: 1024,
+      style: 'island',
+      hideOnPauseSec: 300,
+    })
+    expect(mergeSettings({ obsOverlay: { port: 0 } }).obsOverlay.port).toBe(47312)
   })
 })

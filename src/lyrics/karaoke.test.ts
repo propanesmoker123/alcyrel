@@ -1,6 +1,21 @@
 import { describe, expect, test, vi } from 'vitest'
 import { DEFAULT_SETTINGS, KARAOKE_STYLES } from '../lib/settings'
-import { activeKaraokeStyle, hasWordSparks, karaokeCues, needsWordPaint, paintWord, previewProgress, resolveKaraokeLook, sparkForWord, visualWordProgress } from './karaoke'
+import {
+  MIN_MOTIF_DURATION_MS,
+  MOTIF_ANTICIPATION_MS,
+  activeKaraokeStyle,
+  hasWordSparks,
+  karaokeCues,
+  motifProgressAt,
+  motifWindow,
+  needsMotifPaint,
+  needsWordPaint,
+  paintWord,
+  previewProgress,
+  resolveKaraokeLook,
+  sparkForWord,
+  visualWordProgress,
+} from './karaoke'
 import { wordProgressAt } from './timing'
 import { leadWordAt } from './meaning'
 import { BEAT_HZ } from './beats'
@@ -206,5 +221,50 @@ describe('karaoke looks', () => {
     }
     expect(words.filter(word => needsWordPaint(word, 120, 136))).toHaveLength(1)
     expect(words.some(word => needsWordPaint(word, 810, 872))).toBe(false)
+  })
+
+  test('short semantic motif words stay visible long enough to read and reset cleanly', () => {
+    const shortWord = { text: 'сон', begin: 10_000, end: 10_280 }
+    const win = motifWindow(shortWord, 9_200)
+    expect(win.begin).toBe(10_000 - MOTIF_ANTICIPATION_MS)
+    expect(win.end - win.begin).toBeGreaterThanOrEqual(MIN_MOTIF_DURATION_MS)
+    // Clamped to line start when the motif is the very first word of a line.
+    expect(motifWindow({ text: 'сон', begin: 1000, end: 1250 }, 950).begin).toBe(950)
+
+    // Still active well after the 280ms word ends, then cleanly reaches 1.
+    expect(motifProgressAt(shortWord, 9_700, 9_200)).toBe(0)
+    const afterWordEnd = motifProgressAt(shortWord, 10_700, 9_200)
+    expect(afterWordEnd).toBeGreaterThan(0.4)
+    expect(afterWordEnd).toBeLessThan(0.8)
+    expect(motifProgressAt(shortWord, win.end, 9_200)).toBe(1)
+    expect(needsMotifPaint(shortWord, 10_600, 10_650, 9_200)).toBe(true)
+    expect(needsMotifPaint(shortWord, win.end + 50, win.end + 100, 9_200)).toBe(false)
+
+    // paintWord drives --motif-p & data-motif-active independently from data-word-active.
+    const props = new Map<string, string>()
+    const el = {
+      style: {
+        getPropertyValue: (k: string) => props.get(k) ?? '',
+        setProperty: (k: string, v: string) => { props.set(k, v) },
+        removeProperty: (k: string) => { props.delete(k) },
+      },
+      dataset: { motif: 'dream' } as Record<string, string>,
+    } as unknown as HTMLElement
+
+    // Active motif after word itself finished (word progress = 1, active = false, motifProgress = 0.6).
+    paintWord(el, 1, false, true, 0.6)
+    expect(el.dataset.wordActive).toBeUndefined()
+    expect(el.dataset.motifActive).toBe('true')
+    expect(props.get('--motif-p')).toBe('0.6000')
+
+    // 4-arg fallback (e.g. LyricsStudio preview) mirrors wordActive onto motifActive.
+    paintWord(el, 0.5, true, true)
+    expect(el.dataset.motifActive).toBe('true')
+    expect(props.has('--motif-p')).toBe(false)
+
+    // Full clear removes motif state cleanly.
+    paintWord(el, 0, false, false)
+    expect(el.dataset.motifActive).toBeUndefined()
+    expect(props.has('--motif-p')).toBe(false)
   })
 })

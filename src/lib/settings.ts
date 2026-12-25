@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { DEFAULT_HOTKEYS, type HotkeyAction, type HotkeyMap } from './hotkeys'
+import { DEFAULT_OBS_OVERLAY, sanitizeObsOverlaySettings, type ObsOverlaySettings } from './obsOverlayConfig'
 import { debouncedSaver, loadJSON } from './persist'
 import type { ServiceId } from '../vk/models'
 
@@ -137,7 +138,11 @@ export interface Settings {
   hotkeys: HotkeyMap
   hotkeysEnabled: boolean
   closeToTray: boolean
+  friendInvitations: boolean
   broadcastStatus: boolean
+  discordRpc: boolean
+  /** Show a one-click «Слушать вместе» Discord button while hosting an open code room. */
+  discordRpcTogether: boolean
   /** SoundCloud comments as avatars over the waveform */
   waveComments: boolean
   /** Crossfade duration in seconds between tracks (0 = off, 1..12 = smooth overlap) */
@@ -146,6 +151,10 @@ export interface Settings {
   queueEffect: QueueEffect
   normalizeVolume: boolean
   serviceTrim: Record<ServiceId, number>
+  /** Custom folder for downloaded tracks; empty string means default Music\Alcyrel. */
+  downloadDir: string
+  /** Local loopback OBS Browser Source widget («Остров для стримеров»). */
+  obsOverlay: ObsOverlaySettings
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -171,13 +180,18 @@ export const DEFAULT_SETTINGS: Settings = {
   hotkeys: DEFAULT_HOTKEYS,
   hotkeysEnabled: true,
   closeToTray: true,
+  friendInvitations: true,
   broadcastStatus: false,
+  discordRpc: true,
+  discordRpcTogether: false,
   waveComments: true,
   crossfade: 3,
   lowPower: false,
   queueEffect: 'auto',
   normalizeVolume: false,
   serviceTrim: { vk: 0, sc: 0, youtube: 0, spotify: 0 },
+  downloadDir: '',
+  obsOverlay: DEFAULT_OBS_OVERLAY,
 }
 
 const HEX = /^#[0-9a-f]{6}$/i
@@ -264,7 +278,10 @@ export function mergeSettings(saved: unknown): Settings {
     hotkeys,
     hotkeysEnabled: bool(saved.hotkeysEnabled, d.hotkeysEnabled),
     closeToTray: bool(saved.closeToTray, d.closeToTray),
+    friendInvitations: bool(saved.friendInvitations, d.friendInvitations),
     broadcastStatus: bool(saved.broadcastStatus, d.broadcastStatus),
+    discordRpc: bool(saved.discordRpc, d.discordRpc),
+    discordRpcTogether: bool(saved.discordRpcTogether, d.discordRpcTogether),
     waveComments: bool(saved.waveComments, d.waveComments),
     crossfade: Math.round(num(saved.crossfade, d.crossfade, 0, 12)),
     lowPower: bool(saved.lowPower, d.lowPower),
@@ -276,6 +293,8 @@ export function mergeSettings(saved: unknown): Settings {
       spotify: num(trim.spotify, 0, -12, 0),
       youtube: num(trim.youtube, 0, -12, 0),
     },
+    downloadDir: typeof saved.downloadDir === 'string' ? saved.downloadDir.trim() : d.downloadDir,
+    obsOverlay: sanitizeObsOverlaySettings(saved.obsOverlay),
   }
 }
 
@@ -294,6 +313,7 @@ interface SettingsState extends Settings {
   update(patch: Partial<Settings>): void
   updateIsland(patch: Partial<IslandSettings>): void
   updateLyrics(patch: Partial<LyricsSettings>): void
+  updateObsOverlay(patch: Partial<ObsOverlaySettings>): void
   setParticleStyle(style: ParticleStyle): void
 }
 
@@ -310,13 +330,18 @@ const pick = (s: SettingsState): Settings => ({
   hotkeys: s.hotkeys,
   hotkeysEnabled: s.hotkeysEnabled,
   closeToTray: s.closeToTray,
+  friendInvitations: s.friendInvitations,
   broadcastStatus: s.broadcastStatus,
+  discordRpc: s.discordRpc,
+  discordRpcTogether: s.discordRpcTogether,
   waveComments: s.waveComments,
   crossfade: s.crossfade,
   lowPower: s.lowPower,
   queueEffect: s.queueEffect,
   normalizeVolume: s.normalizeVolume,
   serviceTrim: s.serviceTrim,
+  downloadDir: s.downloadDir,
+  obsOverlay: s.obsOverlay,
 })
 
 function saveSettings(state: SettingsState) {
@@ -340,6 +365,10 @@ export const useSettings = create<SettingsState>((set, get) => ({
   },
   updateLyrics(patch) {
     set({ lyrics: { ...get().lyrics, ...patch } })
+    saveSettings(get())
+  },
+  updateObsOverlay(patch) {
+    set({ obsOverlay: sanitizeObsOverlaySettings({ ...get().obsOverlay, ...patch }) })
     saveSettings(get())
   },
   setParticleStyle(style) {

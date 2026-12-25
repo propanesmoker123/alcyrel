@@ -26,11 +26,19 @@ interface Props {
 
 /** One line change only updates its neighbours. Keep the word elements (and inline
  *  progress written by the audio clock) mounted across those changes. */
-const Words = memo(function Words({ index, active, words, analysis, wordRefs }: Pick<Props, 'index' | 'active' | 'words' | 'analysis' | 'wordRefs'>) {
+const Words = memo(function Words({
+  index,
+  active,
+  showMotif,
+  words,
+  analysis,
+  wordRefs,
+}: Pick<Props, 'index' | 'active' | 'words' | 'analysis' | 'wordRefs'> & { showMotif: boolean }) {
   return words.map((word, wi) => {
     const key = index + ':' + wi
-    // Keep each glyph mounted. Only a current line may carry inline artwork.
-    const motif = active && analysis ? motifAt(words, wi) : undefined
+    // Keep each glyph mounted. Allow the active line and the immediately preceding
+    // line to finish short semantic motif arcs without snapping away mid-phrase.
+    const motif = showMotif && analysis ? motifAt(words, wi) : undefined
     const accent = active && analysis ? analysis.wordFx.get(wi) : undefined
     return (
       <Fragment key={key}>
@@ -60,6 +68,7 @@ export const LyricLine = memo(function LyricLine({
 }: Props) {
   if (!canSeek) return <p className={s.line} data-line={index} tabIndex={-1} dir="auto">{line.text}</p>
   const cueArt = !words.length && active && analysis ? rowMotif(line.text) : undefined
+  const showMotif = active || (past && distance <= 1)
   return (
     <button type="button" className={s.line} data-active={active || undefined} data-past={past || undefined}
       data-dist={distance} data-line-mode={analysis?.mode} data-line={index} tabIndex={tabStop ? 0 : -1}
@@ -72,7 +81,7 @@ export const LyricLine = memo(function LyricLine({
       onClick={() => onSeek(index)}>
       <span className={active ? s.lineInner + ' ' + k.active : s.lineInner} dir="auto">
         {cueArt && <span className={s.lineArt} data-cue-art={cueArt} aria-hidden><WordArt motif={cueArt} /></span>}
-        {words.length ? <Words index={index} active={active} words={words} analysis={analysis} wordRefs={wordRefs} /> : line.text}
+        {words.length ? <Words index={index} active={active} showMotif={showMotif} words={words} analysis={analysis} wordRefs={wordRefs} /> : line.text}
       </span>
     </button>
   )

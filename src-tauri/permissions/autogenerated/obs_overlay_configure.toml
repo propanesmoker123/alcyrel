@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-obs-overlay-configure"
+description = "Enables the obs_overlay_configure command without any pre-configured scope."
+commands.allow = ["obs_overlay_configure"]
+
+[[permission]]
+identifier = "deny-obs-overlay-configure"
+description = "Denies the obs_overlay_configure command without any pre-configured scope."
+commands.deny = ["obs_overlay_configure"]

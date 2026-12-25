@@ -1,6 +1,8 @@
 mod browser_login;
 mod clipboard;
 mod deep_link;
+mod discord_rpc;
+mod download;
 mod extension_bridge;
 mod feedback;
 mod http;
@@ -9,6 +11,9 @@ mod journal;
 mod lyrics;
 mod net_proxy;
 mod oauth_loopback;
+mod obs_overlay;
+#[cfg(windows)]
+mod pairing_notification;
 mod session_cookies;
 #[cfg(windows)]
 mod media;
@@ -532,7 +537,10 @@ pub fn maybe_run_native_host() -> bool {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.manage(pairing_notification::PairingNotification::default());
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             deep_link::handle_args(app, &args);
         }))
@@ -546,6 +554,9 @@ pub fn run() {
         .manage(browser_login::BrowserLoginState::new())
         .manage(extension_bridge::ExtensionBridgeState::new())
         .manage(deep_link::DeepLinkState::new())
+        .manage(discord_rpc::DiscordRpcState::new())
+        .manage(obs_overlay::ObsOverlayState::new())
+        .manage(download::DownloadRegistry::default())
         .manage(vk::Limiter::new())
         .manage(session::SessionState::new())
         .manage(sc::ScState::new())
@@ -620,6 +631,10 @@ pub fn run() {
             tray::tray_hide,
             tray::tray_show_main,
             tray::tray_open_search,
+            #[cfg(windows)]
+            pairing_notification::show_pairing_notification,
+            #[cfg(windows)]
+            pairing_notification::clear_pairing_notification,
             wallpaper::import_wallpaper,
             wallpaper::list_wallpapers,
             wallpaper::delete_wallpaper,
@@ -634,6 +649,19 @@ pub fn run() {
             app_quit_ready,
             secret_store_get,
             secret_store_set,
+            discord_rpc::discord_rpc_update,
+            discord_rpc::discord_rpc_clear,
+            discord_rpc::discord_rpc_status,
+            obs_overlay::obs_overlay_configure,
+            obs_overlay::obs_overlay_update,
+            obs_overlay::obs_overlay_status,
+            download::download_track,
+            download::download_default_dir,
+            download::download_reveal,
+            download::download_cancel,
+            download::download_list_local,
+            download::download_local_stream,
+            download::download_delete_local,
         ])
         .on_window_event(|window, event| match event {
             WindowEvent::CloseRequested { api, .. } => match window.label() {
@@ -675,6 +703,7 @@ pub fn run() {
         .setup(|app| {
             app.state::<http::Http>().network.initialize(app.handle())?;
             journal::init(app.handle());
+            journal::install_panic_hook();
             browser_login::init_in_background(app.handle());
             extension_bridge::init_in_background(app.handle());
             if let Err(e) = deep_link::register_protocol() {
@@ -716,6 +745,10 @@ pub fn run() {
         .expect("error while building tauri application")
         .run(|app, event| {
             if let tauri::RunEvent::Exit = event {
+                #[cfg(windows)]
+                app.state::<pairing_notification::PairingNotification>().clear(None);
+                app.state::<discord_rpc::DiscordRpcState>().clear_sync();
+                app.state::<obs_overlay::ObsOverlayState>().shutdown_sync();
                 browser_login::shutdown_all(app);
             }
         });

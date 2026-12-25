@@ -51,4 +51,19 @@ describe('Settings search', () => {
     expect(findSettings('автосинк кук')).toContainEqual({ tab: 'about', title: 'YouTube и автосинк кук' })
     expect(findSettings('ошибка обновлений')).toContainEqual({ tab: 'about', title: 'Последняя ошибка обновлений' })
   })
+  it('indexes download directory settings for VK and SoundCloud', () => {
+    for (const q of ['папка загрузок', 'скачать трек', 'mp3', 'm4a']) {
+      expect(findSettings(q)).toContainEqual({ tab: 'player', title: 'Папка загрузок' })
+    }
+  })
+  it('indexes Discord Rich Presence setting', () => {
+    for (const q of ['discord', 'дискорд', 'rich presence', 'rpc']) {
+      expect(findSettings(q)).toContainEqual({ tab: 'player', title: 'Статус в Discord' })
+    }
+  })
+  it('indexes OBS streamer widget settings', () => {
+    for (const q of ['obs', 'обс', 'стрим', 'оверлей', 'виджет']) {
+      expect(findSettings(q)).toContainEqual({ tab: 'player', title: 'Виджет для стримов (OBS)' })
+    }
+  })
 })

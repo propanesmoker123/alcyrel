@@ -116,6 +116,33 @@ impl ProxyConfig {
         }
         Ok(())
     }
+
+    /// Privacy-safe summary for diagnostics logs: mode + per-service schemes only, NEVER host/port/creds.
+    pub(crate) fn diagnostic_summary(&self) -> String {
+        let mut summary = if self.mode == Mode::System {
+            "mode=system".to_string()
+        } else {
+            let parts: Vec<String> = TARGETS
+                .into_iter()
+                .filter_map(|s| {
+                    let raw = self.address(s)?;
+                    let scheme = if let Ok(upstream) = parse_proxy(raw) {
+                        upstream.scheme
+                    } else if raw.is_empty() {
+                        "unset".into()
+                    } else {
+                        "invalid".into()
+                    };
+                    Some(format!("{}:{scheme}", key(s)))
+                })
+                .collect();
+            format!("mode=custom services=[{}]", parts.join(","))
+        };
+        if self.load_error.is_some() {
+            summary.push_str(" load_error=true");
+        }
+        summary
+    }
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -609,6 +636,10 @@ impl NetworkProxy {
             .map_err(|_| "Нет доступа к каталогу настроек.")?;
         self.configure(storage::load(&directory), |_| Ok(())).map(|_| ())
     }
+
+    pub(crate) fn diagnostic_summary(&self) -> String {
+        self.active().config.diagnostic_summary()
+    }
 }
 
 pub(crate) fn browser_args(app: &tauri::AppHandle, existing: &str) -> Option<String> {
@@ -670,9 +701,14 @@ pub(crate) async fn proxy_set_config(
         .app_local_data_dir()
         .map_err(|_| "Нет доступа к каталогу настроек.")?;
     let network = http.network.clone();
-    tokio::task::spawn_blocking(move || network.configure(config, |cfg| storage::save(&dir, cfg)))
+    let res = tokio::task::spawn_blocking(move || network.configure(config, |cfg| storage::save(&dir, cfg)))
         .await
-        .map_err(|_| "Не удалось сохранить настройки прокси.")?
+        .map_err(|_| "Не удалось сохранить настройки прокси.")?;
+    match &res {
+        Ok(saved) => crate::journal::write("proxy", &format!("updated: {}", saved.diagnostic_summary())),
+        Err(err) => crate::journal::write("proxy", &format!("save failed: {err}")),
+    }
+    res
 }
 
 #[derive(Serialize)]
@@ -725,7 +761,17 @@ pub(crate) async fn proxy_test(window: tauri::Webview, config: ProxyConfig) -> R
     let checks = TARGETS
         .into_iter()
         .filter_map(|s| routes.0.get(&s).map(|p| probe(s, p.1.normal.clone())));
-    Ok(futures_util::future::join_all(checks).await)
+    let results = futures_util::future::join_all(checks).await;
+    let summary: Vec<String> = results
+        .iter()
+        .map(|r| match (r.latency_ms, r.error) {
+            (Some(ms), None) => format!("{}={}ms", r.service, ms),
+            (_, Some(err)) => format!("{}=err({})", r.service, err),
+            _ => format!("{}=unknown", r.service),
+        })
+        .collect();
+    crate::journal::write("proxy", &format!("test: {}", summary.join(" ")));
+    Ok(results)
 }
 
 #[cfg(test)]
@@ -1157,5 +1203,41 @@ mod tests {
         assert!(active.snapshot().restart_required);
         let args = active.vk_webview_args().expect("vk proxy args");
         assert!(args.contains("127.0.0.1:41234"));
+    }
+
+    #[test]
+    fn diagnostic_summary_omits_hosts_ports_and_credentials() {
+        let default_cfg = ProxyConfig::default();
+        assert_eq!(default_cfg.diagnostic_summary(), "mode=system");
+
+        let custom_cfg = ProxyConfig {
+            mode: Mode::Custom,
+            services: Services {
+                vk: false,
+                sc: true,
+                spotify: false,
+                youtube: true,
+            },
+            url: "socks5://alice:secretpass@198.51.100.7:10808".into(),
+            overrides: Services {
+                vk: String::new(),
+                sc: String::new(),
+                spotify: String::new(),
+                youtube: "https://bob:pw123@proxy.internal:8443".into(),
+            },
+            restart_required: false,
+            load_error: None,
+        };
+        let summary = custom_cfg.diagnostic_summary();
+        assert_eq!(summary, "mode=custom services=[sc:socks5h,youtube:https]");
+        for forbidden in ["alice", "secretpass", "198.51.100.7", "10808", "bob", "pw123", "proxy.internal", "8443"] {
+            assert!(!summary.contains(forbidden), "leaked {forbidden} in {summary}");
+        }
+
+        let errored = ProxyConfig {
+            load_error: Some("cred missing".into()),
+            ..custom_cfg
+        };
+        assert!(errored.diagnostic_summary().contains("load_error=true"));
     }
 }

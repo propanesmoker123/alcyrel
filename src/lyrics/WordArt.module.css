@@ -25,12 +25,12 @@
   rotate: calc(-2deg * var(--crest));
 }
 
-.paint[data-word-active][data-motif] {
-  --p: var(--progress, 0);
+.paint[data-motif-active][data-motif] {
+  --p: var(--motif-p, var(--progress, 0));
   --crest: sin(calc(var(--p) * 180deg));
   --pulse: sin(calc(var(--p) * 360deg));
-  --show: min(1, calc(4 * var(--crest)));
-  --draw: clamp(0, calc(var(--p) * 1.7), 1);
+  --show: min(1, calc(5.5 * var(--crest)));
+  --draw: clamp(0, calc(var(--p) * 2.1), 1);
   --wash: #c5d9ff;
   --tint: color-mix(in srgb, var(--wash) calc(54% * var(--crest)), transparent);
   --shine: color-mix(in srgb, white calc(65% * var(--crest)), transparent);
@@ -43,7 +43,7 @@
   scale: calc(1 + var(--grow) * var(--crest));
   text-shadow: 0 .022em .18em color-mix(in srgb, var(--wash) 33%, transparent);
 }
-.paint[data-word-active] > .ink {
+.paint[data-motif-active] > .ink {
   display: block;
   position: absolute;
   pointer-events: none;
@@ -61,7 +61,7 @@
 }
 .ink > *, .hand, .halfLeft, .halfRight, .wingLeft, .wingRight { transform-origin: 16px 12px; }
 .trace { stroke-dasharray: 1; stroke-dashoffset: calc(1 - var(--draw)); }
-.paint[data-motif='tear'][data-word-active] {
+.paint[data-motif='tear'][data-motif-active] {
   --lift: .037em;
   --wash: #6cdaff;
   --motif-ink: radial-gradient(ellipse .38em .74em at 57% calc(6% + 102% * var(--draw)), var(--shine), var(--tint) 37%, transparent);
@@ -69,7 +69,7 @@
   --impact: clamp(0, calc((var(--p) - .61) * 2.72), 1);
   text-shadow: 0 .045em .12em #44bdff66;
 }
-.paint[data-motif='tear'][data-word-active] > .ink {
+.paint[data-motif='tear'][data-motif-active] > .ink {
   width: 1.1em;
   height: .825em;
   left: 57%;
@@ -87,14 +87,14 @@
   opacity: sin(calc(var(--impact) * 180deg));
   transform: scale(calc(.1 + var(--impact) * .98), calc(.5 + var(--impact) * .57));
 }
-.paint[data-motif='heart'][data-word-active] {
+.paint[data-motif='heart'][data-motif-active] {
   --wash: #ff89ac;
   --motif-ink: radial-gradient(ellipse at 50% 60%, var(--shine), var(--tint) calc(28% + 26% * var(--pulse)), transparent 78%);
   --grow: calc(.038 + .021 * cos(calc(var(--p) * 540deg)));
 }
 .pulse { transform: scale(calc(.9 + var(--crest) * .12 + .1 * cos(calc(var(--p) * 540deg)))); }
 .halo { opacity: calc(1 - var(--p)); transform: scale(calc(.9 + .61 * var(--p))); }
-.paint[data-motif='flame'][data-word-active] {
+.paint[data-motif='flame'][data-motif-active] {
   --wash: #ff8f46;
   --motif-ink: linear-gradient(0deg, var(--shine), var(--tint) calc(35% + 28% * var(--crest)), transparent 85%);
   --lift: -.06em;
@@ -103,17 +103,17 @@
 .flare, .core { transform-origin: 16px 23px; }
 .flare { transform: skewX(calc(var(--pulse) * 10deg)) scaleY(calc(.6 + .6 * var(--crest))); }
 .core { transform: skewX(calc(var(--pulse) * -8deg)) scaleY(calc(.76 + .26 * var(--pulse))); }
-.paint[data-motif='frost'][data-word-active] { --wash: #75e4ff; --grow: -.016; }
+.paint[data-motif='frost'][data-motif-active] { --wash: #75e4ff; --grow: -.016; }
 .crystal { transform: rotate(calc(80deg * var(--p))) scale(calc(.44 + .71 * var(--crest))); }
-.paint[data-motif='rain'][data-word-active] { --wash: #95cafa; --lift: .045em; }
-.paint[data-motif='rain'][data-word-active], .paint[data-motif='ocean'][data-word-active] {
+.paint[data-motif='rain'][data-motif-active] { --wash: #95cafa; --lift: .045em; }
+.paint[data-motif='rain'][data-motif-active], .paint[data-motif='ocean'][data-motif-active] {
   --motif-ink: radial-gradient(ellipse 75% 65% at var(--wp) 92%, var(--tint), var(--shine) 51%, transparent 64%);
 }
 .paint[data-motif='rain'] > .ink { top: calc(100% - .36em); bottom: auto; }
 .rainLeft, .rainCenter, .rainRight { transform: translate(-2px, calc(-6px + 13px * var(--p))); }
 .rainCenter { transform: translate(-1px, calc(9px * var(--p))); }
 .rainRight { transform: translate(-2px, calc(-3px + 12px * var(--p))); }
-.paint[data-motif='ocean'][data-word-active] { --wash: #79f7e3; --turn: 2deg; --lift: -.082em; }
+.paint[data-motif='ocean'][data-motif-active] { --wash: #79f7e3; --turn: 2deg; --lift: -.082em; }
 .paint[data-motif='ocean'] > .ink {
   width: min(86%, 2.32em);
   height: .61em;
@@ -121,119 +121,121 @@
   bottom: auto;
 }
 .tide { transform: translate(calc(-4px + 8px * var(--p)), calc(2px * var(--pulse))); }
-.paint[data-motif='star'][data-word-active] { --wash: #ffe699; --grow: .035; }
+.paint[data-motif='star'][data-motif-active] { --wash: #ffe699; --grow: .035; }
 .paint[data-motif='star'] > .ink { left: calc(17% + 66% * var(--p)); }
-.paint[data-motif='moon'][data-word-active] { --wash: #aaabff; --lift: -.06em; }
+.paint[data-motif='moon'][data-motif-active] { --wash: #aaabff; --lift: -.06em; }
 .moon { transform: rotate(calc(36deg * var(--pulse))) translateY(calc(-3px * var(--crest))); }
-.paint[data-motif='flower'][data-word-active] { --grow: .044; --wash: #ffa9dc; }
+.paint[data-motif='flower'][data-motif-active] { --grow: .044; --wash: #ffa9dc; }
 .blossom { transform: rotate(calc(52deg * var(--p))) scale(calc(.24 + .87 * var(--draw))); }
-.paint[data-motif='flight'][data-word-active], .paint[data-motif='butterfly'][data-word-active] {
+.paint[data-motif='flight'][data-motif-active], .paint[data-motif='butterfly'][data-motif-active] {
   --lift: -.105em;
   --turn: 1.6deg;
   --wash: #e6b8ff;
 }
 .wingLeft { transform: rotate(calc(18deg * var(--pulse))) scaleX(calc(.8 + .2 * var(--pulse))); }
 .wingRight { transform: rotate(calc(-18deg * var(--pulse))) scaleX(calc(.8 + .2 * var(--pulse))); }
-.paint[data-motif='wind'][data-word-active] { --wash: #a6fff1; --turn: 2.2deg; }
+.paint[data-motif='wind'][data-motif-active] { --wash: #a6fff1; --turn: 2.2deg; }
 .paint[data-motif='wind'] > .ink { left: calc(35% + 35% * var(--p)); }
-.paint[data-motif='lightning'][data-word-active] { --wash: #e09dff; --turn: -1.3deg; }
-.paint[data-motif='music'][data-word-active] { --wash: #cab6ff; --turn: 2deg; --lift: -.065em; }
+.paint[data-motif='lightning'][data-motif-active] { --wash: #e09dff; --turn: -1.3deg; }
+.paint[data-motif='music'][data-motif-active] { --wash: #cab6ff; --turn: 2deg; --lift: -.065em; }
 .notes { transform: translateY(calc(-3px * var(--crest))) rotate(calc(-14deg * var(--pulse))); }
-.paint[data-motif='time'][data-word-active] { --wash: #ffd781; }
+.paint[data-motif='time'][data-motif-active] { --wash: #ffd781; }
 .hand { transform: rotate(calc(-45deg + 270deg * var(--p))); }
-.paint[data-motif='broken'][data-word-active] { --wash: #ff8299; --turn: -1.8deg; --lift: .035em; }
+.paint[data-motif='broken'][data-motif-active] { --wash: #ff8299; --turn: -1.8deg; --lift: .035em; }
 .halfLeft { transform: translateX(calc(-3px * var(--crest))) rotate(calc(-13deg * var(--crest))); }
 .halfRight { transform: translateX(calc(3px * var(--crest))) rotate(calc(13deg * var(--crest))); }
-.paint[data-motif='broken'][data-word-active] {
+.paint[data-motif='broken'][data-motif-active] {
   --motif-ink: linear-gradient(109deg, transparent 37%, var(--tint) 47%, var(--shine) 49%, transparent 51%, var(--tint) 53%, transparent 63%);
 }
-.paint[data-motif='echo'][data-word-active] {
+.paint[data-motif='echo'][data-motif-active] {
   --wash: #c1cdff;
   text-shadow: 0 .06em .035em #b3bbff48, 0 .13em .07em #ac99ff35;
 }
 /* Each image rides the audible word, including dense syllables and reverse seeks.
-   Only a currently voiced glyph receives these transforms. */
-.paint[data-motif='dawn'][data-word-active] {
+   Only an active motif window receives these transforms. */
+.paint[data-motif='dawn'][data-motif-active] {
   --wash: #ffc886;
   --lift: -.085em;
   --grow: .031;
   --motif-ink: linear-gradient(0deg, var(--tint), var(--shine) calc(22% + 48% * var(--draw)), transparent);
 }
 .sun { transform: translateY(calc(-5px * var(--crest))) scale(calc(.74 + .26 * var(--draw))); }
-.paint[data-motif='orbit'][data-word-active] { --wash: #a9b4ff; --turn: -2.2deg; --grow: .027; }
+.paint[data-motif='orbit'][data-motif-active] { --wash: #a9b4ff; --turn: -2.2deg; --grow: .027; }
 .orbit { transform: rotate(calc(-27deg + 78deg * var(--p))); }
-.paint[data-motif='rainbow'][data-word-active] {
+.paint[data-motif='rainbow'][data-motif-active] {
   --wash: #ffc2e8;
   --grow: .044;
   --motif-ink: linear-gradient(105deg, transparent calc(var(--wp) - 44%), #fd8eb676 calc(var(--wp) - 24%), #ffd2809b calc(var(--wp) - 12%), #94edde8c var(--wp), #c8acfa6e calc(var(--wp) + 13%), transparent calc(var(--wp) + 22%));
 }
 .rainbow { transform: scaleX(calc(.32 + .68 * var(--draw))); }
-.paint[data-motif='forest'][data-word-active] { --wash: #b4f2d1; --turn: 1.8deg; --lift: -.044em; }
+.paint[data-motif='forest'][data-motif-active] { --wash: #b4f2d1; --turn: 1.8deg; --lift: -.044em; }
 .forest { transform-origin: 16px 22px; transform: rotate(calc(12deg * var(--pulse))) scaleY(calc(.6 + .4 * var(--draw))); }
-.paint[data-motif='mountain'][data-word-active] { --wash: #c6d4ff; --lift: -.095em; --grow: -.016; }
+.paint[data-motif='mountain'][data-motif-active] { --wash: #c6d4ff; --lift: -.095em; --grow: -.016; }
 .mountain { transform-origin: 16px 20px; transform: scaleY(calc(.56 + .44 * var(--draw))); }
-.paint[data-motif='cloud'][data-word-active] { --wash: #bfcaff; --lift: -.07em; --grow: .021; }
+.paint[data-motif='cloud'][data-motif-active] { --wash: #bfcaff; --lift: -.07em; --grow: .021; }
 .cloud { transform: translateX(calc(-6px + 12px * var(--p))); }
 .cloudDrift { transform: translateX(calc(-4px * var(--pulse))); opacity: var(--crest); }
-.paint[data-motif='mirror'][data-word-active] {
+.paint[data-motif='mirror'][data-motif-active] {
   --wash: #e8c5ff; --grow: .024; --turn: -1.6deg;
   --motif-ink: linear-gradient(84deg, transparent 7%, var(--tint) calc(var(--wp) - 14%), var(--shine) var(--wp), transparent calc(var(--wp) + 4%));
 }
 .mirror { transform: scaleX(calc(.5 + .5 * var(--crest))); }
-.paint[data-motif='key'][data-word-active] { --wash: #ffd08b; --turn: -3deg; --grow: .009; }
+.paint[data-motif='key'][data-motif-active] { --wash: #ffd08b; --turn: -3deg; --grow: .009; }
 .key { transform: rotate(calc(-28deg + 65deg * var(--draw))); }
-.paint[data-motif='hourglass'][data-word-active] { --wash: #daba91; --lift: .047em; }
+.paint[data-motif='hourglass'][data-motif-active] { --wash: #daba91; --lift: .047em; }
 .sand { stroke-dashoffset: calc(-10 * var(--p)); opacity: var(--crest); }
-.paint[data-motif='feather'][data-word-active] { --wash: #c9fff5; --lift: -.099em; --turn: 3.2deg; }
+.paint[data-motif='feather'][data-motif-active] { --wash: #c9fff5; --lift: -.099em; --turn: 3.2deg; }
 .feather { transform: translate(calc(4px * var(--pulse)), calc(-6px * var(--crest))) rotate(calc(32deg * var(--pulse))); }
-.paint[data-motif='comet'][data-word-active] { --wash: #b0dcff; --turn: 3.5deg; --lift: -.033em; }
+.paint[data-motif='comet'][data-motif-active] { --wash: #b0dcff; --turn: 3.5deg; --lift: -.033em; }
 .paint[data-motif='comet'] > .ink { left: calc(26% + 50% * var(--p)); }
 .comet { transform: translate(calc(-8px + 16px * var(--p)), calc(4px - 9px * var(--p))); }
-.paint[data-motif='dream'][data-word-active] { --wash: #d4b9ff; --turn: -1.14deg; --lift: -.077em; }
+.paint[data-motif='dream'][data-motif-active] { --wash: #d4b9ff; --turn: -1.14deg; --lift: -.077em; }
 .dream { transform: translate(calc(2px * var(--pulse)), calc(-5px * var(--crest))); opacity: calc(.5 + .5 * var(--crest)); }
-.paint[data-motif='footprint'][data-word-active] {
+.paint[data-motif='footprint'][data-motif-active] {
   --wash: #ffd2a7; --grow: calc(.018 + .018 * cos(calc(var(--p) * 720deg)));
   --lift: .028em;
 }
 .stepA { opacity: clamp(0, calc(4 * var(--p)), 1); }
 .stepB { opacity: clamp(0, calc((var(--p) - .34) * 3.6), 1); }
-.paint[data-motif='compass'][data-word-active] { --wash: #ace8ff; --turn: -1.25deg; }
+.paint[data-motif='compass'][data-motif-active] { --wash: #ace8ff; --turn: -1.25deg; }
 .needle { transform-origin: 16px 12px; transform: rotate(calc(-75deg + 148deg * var(--p) + 26deg * var(--pulse))); }
-.paint[data-motif='lens'][data-word-active] { --wash: #cdcbff; --grow: .035; }
+.paint[data-motif='lens'][data-motif-active] { --wash: #cdcbff; --grow: .035; }
 .aperture { transform-origin: 16px 13px; transform: rotate(calc(54deg * var(--p))) scale(calc(.77 + .23 * var(--crest))); }
-.paint[data-motif='ink'][data-word-active] {
+.paint[data-motif='ink'][data-motif-active] {
   --wash: #b9d1ff; --turn: 1.3deg;
   --motif-ink: linear-gradient(83deg, transparent calc(var(--wp) - 23%), var(--tint) calc(var(--wp) - 4%), var(--shine) var(--wp), transparent calc(var(--wp) + 5%));
 }
 .paint[data-motif='ink'] > .ink { left: calc(25% + 48% * var(--p)); }
 .nib { transform: translate(calc(-6px + 9px * var(--p)), calc(-3px * var(--pulse))) rotate(calc(20deg * var(--pulse))); }
-.paint[data-motif='mask'][data-word-active] { --wash: #f1baff; --turn: -2.5deg; --lift: -.035em; }
+.paint[data-motif='mask'][data-motif-active] { --wash: #f1baff; --turn: -2.5deg; --lift: -.035em; }
 .mask { transform: rotate(calc(-22deg * var(--pulse))) scaleX(calc(.72 + .28 * var(--crest))); }
-.paint[data-motif='candle'][data-word-active] { --wash: #ffd2a0; --lift: -.015em; --grow: .027; }
+.paint[data-motif='candle'][data-motif-active] { --wash: #ffd2a0; --lift: -.015em; --grow: .027; }
 .candleFlame { transform-origin: 16px 11px; transform: skewX(calc(12deg * var(--pulse))) scale(calc(.72 + .27 * var(--crest)), calc(.73 + .35 * var(--draw))); }
-.paint[data-motif='railway'][data-word-active] { --wash: #dab0ff; --lift: .024em; --turn: .85deg; }
+.paint[data-motif='railway'][data-motif-active] { --wash: #dab0ff; --lift: .024em; --turn: .85deg; }
 .rail { transform: scale(calc(.7 + .3 * var(--draw)), calc(.8 + .2 * var(--draw))); }
 .railShine { transform: translateY(calc(-11px + 11px * var(--p))) scaleX(calc(.56 + .44 * var(--p))); }
-.paint[data-motif='wingspan'][data-word-active] { --wash: #dcd0ff; --turn: 2.4deg; --lift: -.099em; }
+.paint[data-motif='wingspan'][data-motif-active] { --wash: #dcd0ff; --turn: 2.4deg; --lift: -.099em; }
 .paper { transform: translate(calc(-7px + 13px * var(--p)), calc(2px - 6px * var(--draw))) rotate(calc(-14deg * var(--pulse))); }
-.paint[data-motif='umbrella'][data-word-active] { --wash: #b1c7ff; --turn: 1.8deg; --lift: -.036em; }
+.paint[data-motif='umbrella'][data-motif-active] { --wash: #b1c7ff; --turn: 1.8deg; --lift: -.036em; }
 .canopy { transform-origin: 16px 12px; transform: scaleX(calc(.1 + .9 * var(--draw))) rotate(calc(-12deg * var(--pulse))); }
 .drops { transform: translateY(calc(-5px + 9px * var(--p))); opacity: var(--crest); }
-.paint[data-motif='lantern'][data-word-active] {
+.paint[data-motif='lantern'][data-motif-active] {
   --wash: #ffd18a; --lift: -.083em;
   --motif-ink: radial-gradient(ellipse 85% 78% at var(--wp) 13%, var(--shine), var(--tint) 43%, transparent 73%);
 }
 .lantern { opacity: calc(.36 + .64 * var(--crest)); }
-.paint[data-motif='snowglobe'][data-word-active] { --wash: #ccf3ff; --turn: -1.8deg; --grow: .031; }
+.paint[data-motif='snowglobe'][data-motif-active] { --wash: #ccf3ff; --turn: -1.8deg; --grow: .031; }
 .globeSnow { transform: translateY(calc(-2px + 6px * var(--p))) rotate(calc(11deg * var(--pulse))); opacity: var(--crest); }
 
 @media (forced-colors: active), (prefers-reduced-motion: reduce) {
-  .paint[data-word-active] {
+  .paint[data-word-active],
+  .paint[data-motif-active] {
     rotate: none !important;
     scale: none !important;
     translate: none !important;
     text-shadow: none !important;
     --motif-ink: linear-gradient(transparent, transparent) !important;
   }
-  .paint[data-word-active] > .ink { display: none; }
+  .paint[data-word-active] > .ink,
+  .paint[data-motif-active] > .ink { display: none; }
 }

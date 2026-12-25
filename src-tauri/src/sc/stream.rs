@@ -98,6 +98,153 @@ fn source_from_reply(answer: &Value, protected: bool, app_id: &str, waveform: Op
     Ok(PlaybackSource { url: url.to_string(), drm, waveform_url })
 }
 
+pub const SC_DRM_ERROR: &str = "Этот трек SoundCloud защищён DRM и недоступен для скачивания";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DownloadTranscodingError {
+    DrmProtected,
+    Unavailable,
+}
+
+/// Picks a clear (non-DRM) downloadable SoundCloud transcoding for `track`.
+/// Preference order (highest bitrate within each tier):
+/// 1. `progressive` + `audio/mpeg` (direct `.mp3`)
+/// 2. `hls` + `audio/mpeg` (clear HLS `.mp3`)
+/// 3. `hls` + `audio/mp4` (clear HLS `.m4a`)
+///
+/// Rejects all DRM protocols (`ctr-encrypted-hls`, `cbc-encrypted-hls`, etc.).
+pub fn pick_download_transcoding(track: &Value) -> Result<String, DownloadTranscodingError> {
+    if track.get("streamable").and_then(Value::as_bool) == Some(false) {
+        return Err(DownloadTranscodingError::Unavailable);
+    }
+    if matches!(track.get("policy").and_then(Value::as_str), Some("BLOCK" | "SNIP")) {
+        return Err(DownloadTranscodingError::Unavailable);
+    }
+    if track.get("snipped").and_then(Value::as_bool) == Some(true) {
+        return Err(DownloadTranscodingError::Unavailable);
+    }
+    let Some(list) = track
+        .get("media")
+        .and_then(|m| m.get("transcodings"))
+        .and_then(Value::as_array)
+    else {
+        return Err(DownloadTranscodingError::Unavailable);
+    };
+
+    let mut saw_drm = false;
+    let mut best: Option<(u8, u32, String)> = None;
+    for t in list {
+        if t.get("snipped").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let format = t.get("format");
+        let protocol = format
+            .and_then(|f| f.get("protocol"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let mime = format
+            .and_then(|f| f.get("mime_type"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let url = t.get("url").and_then(Value::as_str).unwrap_or_default();
+        if url.is_empty() {
+            continue;
+        }
+        if matches!(protocol, "ctr-encrypted-hls" | "cbc-encrypted-hls")
+            || protocol.contains("encrypted")
+        {
+            saw_drm = true;
+            continue;
+        }
+        let tier = if protocol == "progressive"
+            && mime.starts_with("audio/mpeg")
+            && !mime.starts_with("audio/mpegurl")
+        {
+            3
+        } else if protocol == "hls"
+            && mime.starts_with("audio/mpeg")
+            && !mime.starts_with("audio/mpegurl")
+        {
+            2
+        } else if protocol == "hls" && mime.starts_with("audio/mp4") {
+            1
+        } else {
+            continue;
+        };
+        let rate = kbps(t.get("preset").and_then(Value::as_str).unwrap_or_default());
+        if best
+            .as_ref()
+            .is_none_or(|(best_tier, best_rate, _)| (tier, rate) > (*best_tier, *best_rate))
+        {
+            best = Some((tier, rate, url.to_string()));
+        }
+    }
+
+    if let Some((_, _, url)) = best {
+        Ok(url)
+    } else if saw_drm {
+        Err(DownloadTranscodingError::DrmProtected)
+    } else {
+        Err(DownloadTranscodingError::Unavailable)
+    }
+}
+
+fn describe_sc_download_error(err: ScError) -> String {
+    match err {
+        ScError::SignedOut => "Войдите в SoundCloud, чтобы скачивать треки".into(),
+        ScError::Challenge => "SoundCloud запросил проверку безопасности".into(),
+        ScError::Http { status: 403 | 404 } => "Этот трек SoundCloud недоступен для скачивания".into(),
+        ScError::Http { status } => format!("Ошибка SoundCloud (HTTP {status})"),
+        ScError::Network { .. } => super::api::UNREACHABLE.into(),
+        ScError::Invalid { .. } => "Не удалось получить аудиопоток SoundCloud".into(),
+    }
+}
+
+/// Resolves a fresh, clear (non-DRM) SoundCloud media URL for downloading. Never journaled.
+pub(crate) async fn resolve_download_stream(app: &AppHandle, track_id: u64) -> Result<String, String> {
+    if let Some((_, generation)) = app.state::<ScState>().browser_grant() {
+        let url = super::public_api::download_stream(app, track_id, generation)
+            .await
+            .map_err(describe_sc_download_error)?;
+        if crate::proxy::origin_for(&url) != Some(crate::proxy::Origin::Sc) {
+            return Err("Неожиданный адрес аудиопотока SoundCloud".into());
+        }
+        return Ok(url);
+    }
+
+    let list = request(app, "GET", &format!("/tracks?ids={track_id}"))
+        .await
+        .map_err(describe_sc_download_error)?;
+    let track = list
+        .as_array()
+        .and_then(|a| a.first())
+        .ok_or_else(|| "Трек SoundCloud не найден".to_string())?;
+    let transcoding_url = pick_download_transcoding(track).map_err(|err| match err {
+        DownloadTranscodingError::DrmProtected => SC_DRM_ERROR.to_string(),
+        DownloadTranscodingError::Unavailable => "Этот трек SoundCloud недоступен для скачивания".to_string(),
+    })?;
+    if !transcoding_url.starts_with("https://api-v2.soundcloud.com/media/") {
+        return Err("Неожиданный адрес аудиопотока SoundCloud".into());
+    }
+    let parsed = Url::parse(&transcoding_url)
+        .map_err(|_| "Неожиданный адрес аудиопотока SoundCloud".to_string())?;
+    let mut url = super::api::with_client_id(&parsed, &app.state::<ScState>().ids().client_id);
+    if let Some(auth) = track.get("track_authorization").and_then(Value::as_str) {
+        url.query_pairs_mut().append_pair("track_authorization", auth);
+    }
+    let answer = request_url(app, Method::GET, url)
+        .await
+        .map_err(describe_sc_download_error)?;
+    let media_url = answer
+        .get("url")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "Не удалось получить аудиопоток SoundCloud".to_string())?;
+    if crate::proxy::origin_for(media_url) != Some(crate::proxy::Origin::Sc) {
+        return Err("Неожиданный адрес аудиопотока SoundCloud".into());
+    }
+    Ok(media_url.to_string())
+}
+
 /// The m3u8 link for a track, fresh: SoundCloud's links last minutes and may be single-use.
 /// Never journaled.
 #[tauri::command]
@@ -211,5 +358,98 @@ mod tests {
         let plain = source_from_reply(&json!({"url": url, "licenseAuthToken": "unused"}), false, "46941", None).unwrap();
         assert_eq!(serde_json::to_value(plain).unwrap(), json!({"url": url}));
         assert!(source_from_reply(&json!({"url": "https://evil.test/x.m3u8", "licenseAuthToken": "temporary"}), true, "46941", None).is_err());
+    }
+
+    #[test]
+    fn pick_download_transcoding_prefers_progressive_mp3_then_hls_mp3_then_hls_m4a() {
+        let with_prog = json!({
+            "policy": "ALLOW",
+            "media": {
+                "transcodings": [
+                    tc("hls", "audio/mp4; codecs=\"mp4a.40.2\"", "aac_160k", "hls_m4a"),
+                    tc("hls", "audio/mpeg", "mp3_128k", "hls_mp3"),
+                    tc("progressive", "audio/mpeg", "mp3_128k", "prog_mp3_128"),
+                    tc("progressive", "audio/mpeg", "mp3_320k", "prog_mp3_320"),
+                ]
+            }
+        });
+        assert_eq!(pick_download_transcoding(&with_prog), Ok("prog_mp3_320".to_string()));
+
+        let hls_mp3_over_m4a = json!({
+            "policy": "ALLOW",
+            "media": {
+                "transcodings": [
+                    tc("hls", "audio/mp4; codecs=\"mp4a.40.2\"", "aac_160k", "hls_m4a"),
+                    tc("hls", "audio/mpeg", "mp3_128k", "hls_mp3"),
+                ]
+            }
+        });
+        assert_eq!(pick_download_transcoding(&hls_mp3_over_m4a), Ok("hls_mp3".to_string()));
+
+        let hls_m4a_fallback = json!({
+            "policy": "ALLOW",
+            "media": {
+                "transcodings": [
+                    tc("hls", "audio/mp4; codecs=\"mp4a.40.2\"", "aac_96k", "hls_m4a_96"),
+                    tc("hls", "audio/mp4; codecs=\"mp4a.40.2\"", "aac_160k", "hls_m4a_160"),
+                    tc("hls", "audio/ogg; codecs=\"opus\"", "opus_64k", "hls_opus"),
+                ]
+            }
+        });
+        assert_eq!(pick_download_transcoding(&hls_m4a_fallback), Ok("hls_m4a_160".to_string()));
+    }
+
+    #[test]
+    fn pick_download_transcoding_rejects_drm_and_blocked_or_snipped() {
+        let drm_only = json!({
+            "policy": "MONETIZE",
+            "media": {
+                "transcodings": [
+                    tc("ctr-encrypted-hls", "audio/mp4", "aac_160k", "drm_ctr"),
+                    tc("cbc-encrypted-hls", "audio/mp4", "aac_160k", "drm_cbc"),
+                ]
+            }
+        });
+        assert_eq!(pick_download_transcoding(&drm_only), Err(DownloadTranscodingError::DrmProtected));
+
+        let clear_beats_drm = json!({
+            "policy": "MONETIZE",
+            "media": {
+                "transcodings": [
+                    tc("ctr-encrypted-hls", "audio/mp4", "aac_160k", "drm_ctr"),
+                    tc("hls", "audio/mpeg", "mp3_128k", "clear_mp3"),
+                ]
+            }
+        });
+        assert_eq!(pick_download_transcoding(&clear_beats_drm), Ok("clear_mp3".to_string()));
+
+        for policy in ["BLOCK", "SNIP"] {
+            let t = json!({
+                "policy": policy,
+                "media": { "transcodings": [tc("progressive", "audio/mpeg", "mp3_128k", "u")] }
+            });
+            assert_eq!(pick_download_transcoding(&t), Err(DownloadTranscodingError::Unavailable));
+        }
+
+        let mut snipped = tc("progressive", "audio/mpeg", "mp3_128k", "u");
+        snipped["snipped"] = json!(true);
+        assert_eq!(
+            pick_download_transcoding(&json!({ "media": { "transcodings": [snipped] } })),
+            Err(DownloadTranscodingError::Unavailable)
+        );
+        assert_eq!(
+            pick_download_transcoding(&json!({
+                "snipped": true,
+                "media": { "transcodings": [tc("progressive", "audio/mpeg", "mp3_128k", "u")] }
+            })),
+            Err(DownloadTranscodingError::Unavailable)
+        );
+        assert_eq!(
+            pick_download_transcoding(&json!({
+                "streamable": false,
+                "media": { "transcodings": [tc("progressive", "audio/mpeg", "mp3_128k", "u")] }
+            })),
+            Err(DownloadTranscodingError::Unavailable)
+        );
     }
 }

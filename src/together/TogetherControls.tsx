@@ -1,18 +1,46 @@
-import { Users } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { ArrowLeft, Check, ChevronRight, Copy, LogIn, LogOut, Users, X } from 'lucide-react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { create } from 'zustand'
 import { toast } from '../app/toast'
-import { Button, IconButton, Spinner } from '../components/controls'
+import { Button, IconButton, Spinner, Switch } from '../components/controls'
+import { useSettings } from '../lib/settings'
 import { invoke, isTauri } from '../lib/tauri'
-import { inviteText, normalizeCode } from './code'
-import type { ListenerState } from './protocol'
-import { TOGETHER_ERRORS, clearTogetherError, joinSession, leaveSession, startHosting, useTogether } from './session'
+import { usePlayer } from '../player/store'
+import { isLocalTrack, serviceOf } from '../vk/models'
+import { codeFromInvite, inviteText } from './code'
+import { FriendAccess, useVkAccount } from './FriendControls'
+import { LinkFriends } from './LinkFriends'
+import { PairingProgress } from './PairingProgress'
+import { usePairingTask } from './pairingTask'
+import { usePanelDismiss } from './usePanelDismiss'
+import { MAX_LISTENERS, type ListenerState } from './protocol'
+import { TOGETHER_ERRORS, clearTogetherError, joinSession, leaveSession, startHosting, useTogether, type TogetherState } from './session'
 import s from './together.module.css'
 
-const usePanel = create<{ open: boolean; set(open: boolean): void }>((set) => ({ open: false, set: (open) => set({ open }) }))
+const usePanel = create<{
+  open: boolean
+  prefillCode: string | null
+  set(open: boolean): void
+  openWithCode(code: string): void
+  consumePrefill(): string | null
+}>((set, get) => ({
+  open: false,
+  prefillCode: null,
+  set: (open) => set((prev) => ({ open, prefillCode: open ? prev.prefillCode : null })),
+  openWithCode: (code) => set({ open: true, prefillCode: code }),
+  consumePrefill: () => {
+    const code = get().prefillCode
+    if (code !== null) set({ prefillCode: null })
+    return code
+  },
+}))
 
 export function openTogetherPanel(): void {
   usePanel.getState().set(true)
+}
+
+export function openTogetherJoinWithCode(code: string): void {
+  usePanel.getState().openWithCode(code)
 }
 
 /** A listener does not seek or skip: the host does. Null when the player is the person's own. */
@@ -27,250 +55,345 @@ const STATE_LABEL: Record<ListenerState, string> = {
   unavailable: 'трек недоступен',
 }
 
-function ErrorLine() {
-  const error = useTogether((t) => t.error)
-  return error ? (
-    <p className={s.error} role="alert">
-      {TOGETHER_ERRORS[error]}
-    </p>
-  ) : null
-}
-
-function Start({ onJoin }: { onJoin(): void }) {
+function RoomIcon({ size = 20 }: { size?: number }) {
   return (
-    <>
-      <h3 className={s.title}>Слушать вместе</h3>
-      <p className={s.text}>Друзья слышат то же, что и вы, с той же секунды. Всё, что передаётся между вами, зашифровано.</p>
-      <ErrorLine />
-      <div className={s.actions}>
-        <Button
-          variant="primary"
-          onClick={() => {
-            clearTogetherError()
-            void startHosting()
-          }}
-        >
-          Начать
-        </Button>
-        <Button variant="tinted" onClick={onJoin}>
-          Присоединиться
-        </Button>
-      </div>
-    </>
+    <svg className={s.headphones} width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M2 15v-2a10 10 0 0 1 20 0v2M2 15a2 2 0 0 1 2-2h1v7H4a2 2 0 0 1-2-2zM22 15a2 2 0 0 0-2-2h-1v7h1a2 2 0 0 0 2-2z" />
+      <path className={s.wave} d="M9 14v4" />
+      <path className={s.wave} d="M12 11v10" />
+      <path className={s.wave} d="M15 13v6" />
+    </svg>
   )
 }
 
-function Join({ onBack }: { onBack(): void }) {
-  const [code, setCode] = useState('')
+function ErrorLine({ error }: Pick<TogetherState, 'error'>) {
+  return error ? <p className={s.warning} role="alert">{TOGETHER_ERRORS[error]}</p> : null
+}
+
+function Join({ room, initialCode, onBack }: { room: TogetherState; initialCode?: string | null; onBack(): void }) {
+  const connecting = room.role === 'listener'
+  const [code, setCode] = useState(room.code ?? initialCode ?? '')
   const [fromClipboard, setFromClipboard] = useState(false)
   const input = useRef<HTMLInputElement>(null)
+  const edited = useRef(Boolean(initialCode))
+  const normalized = codeFromInvite(code)
   useEffect(() => {
+    if (!initialCode || connecting) return
+    edited.current = true
+    setCode(initialCode)
+    setFromClipboard(false)
+  }, [initialCode, connecting])
+  useEffect(() => {
+    if (connecting) return
     input.current?.focus()
-    // A copied invite fills itself in. The app reads the clipboard natively and hands over only
-    // the code, so there is no browser prompt and nothing else that was copied is seen here.
-    if (!isTauri()) return
+    if (!isTauri() || edited.current) return
+    // Native code returns just the invitation code. Never replace a manual edit with a late read.
+    let cancelled = false
     invoke<string | null>('clipboard_invite_code')
       .then((raw) => {
-        const found = raw && normalizeCode(raw)
-        if (!found) return
-        setCode((c) => c || found)
+        const found = raw && codeFromInvite(raw)
+        if (!found || cancelled || edited.current) return
+        setCode(found)
         setFromClipboard(true)
       })
       .catch(() => {})
-  }, [])
-  const submit = () => {
-    clearTogetherError()
-    void joinSession(code)
-  }
-  return (
-    <>
-      <h3 className={s.title}>Присоединиться</h3>
-      <input
-        ref={input}
-        className={s.code}
-        value={code}
-        placeholder="Код из приглашения"
-        spellCheck={false}
-        autoComplete="off"
-        aria-label="Код из приглашения"
-        onChange={(e) => {
-          setCode(e.target.value)
-          setFromClipboard(false)
-          if (useTogether.getState().error) clearTogetherError()
-        }}
-        onKeyDown={(e) => e.key === 'Enter' && submit()}
-      />
-      {fromClipboard && <p className={s.hint}>Код взят из скопированного приглашения</p>}
-      <ErrorLine />
-      <div className={s.actions}>
-        <Button variant="primary" onClick={submit} disabled={!code.trim()}>
-          Подключиться
-        </Button>
-        <Button
-          onClick={() => {
-            clearTogetherError()
-            onBack()
-          }}
-        >
-          Назад
-        </Button>
-      </div>
-    </>
-  )
-}
+    return () => { cancelled = true }
+  }, [connecting])
 
-function Hosting() {
-  const { code, listeners, phase, offline } = useTogether()
-  const [copied, setCopied] = useState(false)
-  if (phase === 'connecting' || !code) {
-    return (
-      <p className={s.wait}>
-        <Spinner size={16} /> Готовим комнату…
-      </p>
-    )
-  }
-  const copy = () =>
-    void navigator.clipboard.writeText(inviteText(code)).then(
-      () => {
-        setCopied(true)
-        setTimeout(() => setCopied(false), 1800)
-      },
-      () => toast('Не удалось скопировать — перепишите код вручную', 'error'),
-    )
-  return (
-    <>
-      <h3 className={s.title}>Вы ведёте</h3>
-      <p className={s.label}>Код приглашения</p>
-      <p className={s.bigCode}>{code}</p>
-      <Button variant="tinted" onClick={copy}>
-        {copied ? 'Скопировано' : 'Скопировать приглашение'}
-      </Button>
-      {offline && <p className={s.error}>Нет связи для поиска собеседников — друзья пока не найдут вас</p>}
-      <p className={s.label}>
-        Слушатели · {listeners.length} из 5
-      </p>
-      {listeners.length === 0 ? (
-        <p className={s.text}>Пока никого. Отправьте приглашение другу в любом мессенджере.</p>
-      ) : (
-        <ul className={s.people}>
-          {listeners.map((l) => (
-            <li key={l.peer}>
-              <span className={s.avatar} aria-hidden="true">
-                {l.name.slice(0, 1).toUpperCase()}
-              </span>
-              <span className={s.name}>{l.name}</span>
-              <span className={s.state} data-state={l.state}>
-                {STATE_LABEL[l.state]}
-              </span>
-            </li>
-          ))}
-        </ul>
-      )}
-      <div className={s.actions}>
-        <Button variant="danger" onClick={leaveSession}>
-          Завершить
-        </Button>
-      </div>
-    </>
-  )
-}
-
-function Listening() {
-  const { hostName, phase, unavailable } = useTogether()
-  if (phase === 'connecting') {
+  if (connecting) {
     return (
       <>
-        <p className={s.wait}>
-          <Spinner size={16} /> Ищем ведущего…
-        </p>
-        <div className={s.actions}>
-          <Button onClick={leaveSession}>Отменить</Button>
-        </div>
+        <p className={s.wait} role="status"><Spinner size={16} /> Ищем комнату…</p>
+        <Button onClick={leaveSession}>Отменить подключение</Button>
       </>
     )
   }
   return (
-    <>
-      <h3 className={s.title}>Вместе с {hostName ?? 'ведущим'}</h3>
-      <p className={s.text}>
-        {phase === 'reconnecting'
-          ? 'Связь с ведущим потеряна — переподключаемся…'
-          : unavailable
-            ? 'У вас этот трек недоступен — ждём следующий'
-            : 'Играет синхронно с ведущим'}
+    <form className={s.join} onSubmit={(e) => {
+      e.preventDefault()
+      if (normalized) void joinSession(normalized)
+    }}>
+      <label className={s.label}>
+        Код приглашения
+        <input
+          ref={input}
+          className={s.code}
+          value={code}
+          placeholder="XXXX-XXXX-XXXX-XXXX"
+          spellCheck={false}
+          autoComplete="off"
+          maxLength={256}
+          aria-invalid={Boolean(code.trim() && !normalized)}
+          onChange={(e) => {
+            edited.current = true
+            const value = e.target.value
+            setCode(codeFromInvite(value) ?? value)
+            setFromClipboard(false)
+            if (room.error) clearTogetherError()
+          }}
+        />
+      </label>
+      <p className={s.hint} aria-live="polite">
+        {fromClipboard ? 'Код вставлен из буфера обмена.' : code.trim() && !normalized
+          ? 'Проверьте код. В нём 16 латинских букв и цифр.'
+          : 'Можно вставить приглашение целиком.'}
       </p>
-      <p className={s.hint}>Пауза — только у вас. «Играть» — догнать ведущего.</p>
+      <ErrorLine error={room.error} />
       <div className={s.actions}>
-        <Button onClick={leaveSession}>Выйти</Button>
+        <Button onClick={onBack}><ArrowLeft size={15} /> Назад</Button>
+        <Button variant="primary" type="submit" disabled={!normalized}>Подключиться</Button>
       </div>
+    </form>
+  )
+}
+
+function Invite({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false)
+  useEffect(() => {
+    if (!copied) return
+    const id = setTimeout(() => setCopied(false), 1800)
+    return () => clearTimeout(id)
+  }, [copied])
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(inviteText(code))
+      setCopied(true)
+    } catch {
+      toast('Не удалось скопировать. Выделите код и нажмите Ctrl+C.', 'error')
+    }
+  }
+  return (
+    <div className={s.invite}>
+      <p className={s.bigCode}>{code}</p>
+      <Button variant="primary" onClick={copy} aria-live="polite">
+        {copied ? <Check size={16} /> : <Copy size={16} />}
+        {copied ? 'Скопировано' : 'Скопировать приглашение'}
+      </Button>
+    </div>
+  )
+}
+
+function MyRoom({ room, me, onJoin, manage }: { room: TogetherState; me: number; onJoin(): void; manage(): void }) {
+  const { role, code, phase, offline, listeners, error } = room
+  const hosting = role === 'host'
+  const current = usePlayer((p) => p.current)
+  const unsupported = current && (isLocalTrack(current) || serviceOf(current) !== 'vk')
+  const remote = usePlayer((p) => p.remoteName)
+  const waiting = hosting && phase === 'connecting'
+  const discordRpc = useSettings((x) => x.discordRpc)
+  const discordRpcTogether = useSettings((x) => x.discordRpcTogether)
+  const updateSettings = useSettings((x) => x.update)
+  const desktop = isTauri()
+  const discordEnabled = hosting && discordRpc && discordRpcTogether
+  const full = listeners.length >= MAX_LISTENERS
+  const discordHint = !hosting
+    ? 'Откроет комнату и добавит кнопку «Слушать вместе» в ваш профиль Discord.'
+    : !discordEnabled
+      ? 'Добавит кнопку «Слушать вместе» в ваш профиль Discord.'
+      : waiting
+        ? 'Кнопка «Слушать вместе» появится в Discord, когда комната запустится.'
+        : offline
+          ? 'Нет связи — кнопка в Discord появится после восстановления.'
+          : full
+            ? `Комната заполнена (${MAX_LISTENERS} из ${MAX_LISTENERS}) — кнопка в Discord временно скрыта.`
+            : 'Кнопка «Слушать вместе» активна в вашем профиле Discord.'
+
+  const toggleDiscordJoin = (enabled: boolean) => {
+    if (enabled) {
+      updateSettings({ discordRpc: true, discordRpcTogether: true })
+      if (!hosting) void startHosting()
+    } else {
+      updateSettings({ discordRpcTogether: false })
+    }
+  }
+
+  return (
+    <>
+      {me > 0 && (!hosting || room.friendsOnly) && (
+        <FriendAccess key={me} me={me} hosting={hosting} manage={manage} />
+      )}
+      {!room.friendsOnly && (
+        <div className={s.room} data-hosting={hosting || undefined}>
+          <label className={s.access}>
+            <span>
+              <span className={s.heading}>Вход по коду</span>
+              <span className={s.hint}>{hosting
+                ? 'Выключите, чтобы закрыть комнату и отключить слушателей.'
+                : 'Разовое приглашение для тех, кого нет в списке.'}</span>
+            </span>
+            <Switch label="Разрешить вход по коду" checked={hosting} onChange={(enabled) => {
+              if (enabled) void startHosting()
+              else leaveSession()
+            }} />
+          </label>
+          {hosting && !waiting && code && <Invite key={code} code={code} />}
+        </div>
+      )}
+      {!room.friendsOnly && desktop && (
+        <div className={s.room} data-hosting={(discordEnabled && !waiting && !offline && !full) || undefined}>
+          <label className={s.access}>
+            <span>
+              <span className={s.heading}>Вход из Discord</span>
+              <span className={s.hint}>{discordHint}</span>
+            </span>
+            <Switch label="Разрешить вход из Discord" checked={discordEnabled} onChange={toggleDiscordJoin} />
+          </label>
+        </div>
+      )}
+      {waiting && <p className={s.wait} role="status"><Spinner size={16} /> Создаём комнату…</p>}
+      {remote && !hosting && <p className={s.warning}>При входе в комнату управление устройством «{remote}» отключится.</p>}
+      {unsupported && <p className={s.warning}>Этот трек друзья не услышат. Для совместного прослушивания включите музыку из VK.</p>}
+      {offline && <p className={s.warning} role="status">Нет связи. Новые слушатели пока не смогут войти.</p>}
+      <ErrorLine error={error} />
+      {!hosting ? (
+        <button type="button" className={s.joinLink} onClick={onJoin}>
+          <LogIn size={19} />
+          <span>Войти по коду</span>
+          <ChevronRight size={17} />
+        </button>
+      ) : !waiting && (
+        <>
+          <div className={s.count}><Users size={16} /> Слушатели <span>{listeners.length} из {MAX_LISTENERS}</span></div>
+          {listeners.length > 0 && (
+            <ul className={s.people}>
+              {listeners.map((l) => (
+                <li key={l.peer}>
+                  <span className={s.avatar} aria-hidden="true">{Array.from(l.name)[0]?.toUpperCase()}</span>
+                  <span className="truncate">{l.name}</span>
+                  <span className={s.state} data-state={l.state}>{STATE_LABEL[l.state]}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className={s.hint}>{room.friendsOnly
+            ? 'Выключите доступ, чтобы завершить сеанс для всех.'
+            : 'Войти может любой с кодом. Делитесь им только с друзьями.'}</p>
+        </>
+      )}
     </>
   )
 }
 
-/** «Слушать вместе» in the mini player: the button and its card above the bar. */
-export function TogetherButton({ buttonClassName }: { buttonClassName?: string } = {}) {
+function Listening({ room }: { room: TogetherState }) {
+  const { hostName, phase, unavailable } = room
+  return (
+    <>
+      <div className={s.room}>
+        <p className={s.heading}>Ведущий — {hostName ?? 'подключается…'}</p>
+        <p className={s.hint} role="status">
+          {phase === 'reconnecting' ? 'Связь потеряна. Переподключаемся…'
+            : unavailable ? 'Трек недоступен. Ждём следующий.'
+              : 'Ведущий выбирает треки. Пауза работает только у вас. Нажмите «Играть», чтобы догнать ведущего.'}
+        </p>
+      </div>
+      <Button onClick={leaveSession}><LogOut size={16} /> Выйти из комнаты</Button>
+    </>
+  )
+}
+
+export function TogetherPanel({ room, onClose }: { room: TogetherState; onClose(): void }) {
+  const me = useVkAccount()
+  const pairing = usePairingTask(p => p.task?.me === me ? p.task : null)
+  const prefillCode = usePanel((p) => p.prefillCode)
+  const [initialJoinCode, setInitialJoinCode] = useState<string | null>(prefillCode)
+  const [managing, setManaging] = useState<number | null>(null)
+  const manage = !room.role && me > 0 && (managing === me || !!pairing)
+  const [joining, setJoining] = useState(
+    Boolean(prefillCode) || (!room.friendsOnly && room.role === 'listener' && room.phase === 'connecting'),
+  )
+  const listening = room.role === 'listener' && room.phase !== 'connecting'
+  const join = !listening && (room.role === 'listener' || (joining && !room.role))
+  const changeView = (next: boolean) => {
+    clearTogetherError()
+    if (!next) setInitialJoinCode(null)
+    setJoining(next)
+  }
+  useEffect(() => {
+    if (!prefillCode) return
+    const taken = usePanel.getState().consumePrefill()
+    if (!taken) return
+    setInitialJoinCode(taken)
+    setManaging(null)
+    if (!room.role) setJoining(true)
+  }, [prefillCode, room.role])
+  useEffect(() => {
+    if (listening) {
+      setJoining(false)
+      setInitialJoinCode(null)
+    }
+  }, [listening])
+  return (
+    <>
+      <header className={s.header}>
+        <span className={s.emblem}><RoomIcon size={25} /></span>
+        <div>
+          <h3 className={s.title}>{manage ? 'Друзья VK' : join && !room.friendsOnly ? 'Войти по коду' : 'Слушать вместе'}</h3>
+          <p className={s.hint}>{manage ? 'Вход без кода' : <>VK Музыка · до {MAX_LISTENERS} слушателей</>}</p>
+        </div>
+        <IconButton size={32} label="Закрыть панель" onClick={onClose}><X size={17} /></IconButton>
+      </header>
+      {manage && pairing ? <PairingProgress task={pairing} hide={onClose} inPanel />
+        : manage ? <LinkFriends key={me} me={me} onBack={() => setManaging(null)} />
+        : listening ? <Listening room={room} /> : join ? <Join room={room} initialCode={initialJoinCode} onBack={() => changeView(false)} />
+          : <MyRoom room={room} me={me} onJoin={() => changeView(true)} manage={() => { clearTogetherError(); setManaging(me) }} />}
+    </>
+  )
+}
+
+export function TogetherButton() {
   const { open, set } = usePanel()
-  const role = useTogether((t) => t.role)
-  const [joining, setJoining] = useState(false)
+  const pairing = usePairingTask(p => p.task?.phase)
+  const room = useTogether()
+  const { role, phase, offline } = room
   const box = useRef<HTMLDivElement>(null)
+  const panel = useRef<HTMLDivElement>(null)
+  const id = useId()
+
+  const dismiss = useCallback((restoreFocus: boolean) => {
+    set(false)
+    if (restoreFocus) box.current?.querySelector('button')?.focus({ preventScroll: true })
+  }, [set])
+  usePanelDismiss(box, open, dismiss)
 
   useEffect(() => {
-    if (!open) return
-    const onDown = (e: PointerEvent) => {
-      if (!box.current?.contains(e.target as Node)) set(false)
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault()
-        e.stopImmediatePropagation()
-        set(false)
-      }
-    }
-    window.addEventListener('pointerdown', onDown, true)
-    window.addEventListener('keydown', onKey, true)
-    return () => {
-      window.removeEventListener('pointerdown', onDown, true)
-      window.removeEventListener('keydown', onKey, true)
-    }
-  }, [open, set])
-  useEffect(() => {
-    if (!open || role) setJoining(false)
-  }, [open, role])
+    if (open && !panel.current?.contains(document.activeElement)) panel.current?.focus({ preventScroll: true })
+  }, [open, role, phase])
 
   return (
     <div ref={box} className={s.anchor}>
-      <IconButton className={buttonClassName} size={32} label="Слушать вместе" active={open || !!role} onClick={() => set(!open)}>
-        <Users size={18} strokeWidth={2.1} />
+      <IconButton className={s.trigger} size={32} label="Слушать вместе"
+        title={role ? 'Слушать вместе · открыть комнату' : pairing ? (pairing === 'compare' ? 'Сверить цифры' : 'Ожидание друга') : 'Слушать вместе · друзья VK или вход по коду'}
+        data-pairing={!open && !role && pairing ? pairing : undefined}
+        aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
+        active={open || !!role} data-live={!!role || undefined}
+        data-warn={offline || phase === 'reconnecting' || undefined} onClick={() => set(!open)}>
+        <RoomIcon size={18} />
       </IconButton>
       {open && (
-        <div className={s.card} role="dialog" aria-label="Слушать вместе">
-          {role === 'host' ? <Hosting /> : role === 'listener' ? <Listening /> : joining ? <Join onBack={() => setJoining(false)} /> : <Start onJoin={() => setJoining(true)} />}
+        <div ref={panel} id={id} className={s.card} role="dialog" tabIndex={-1} aria-label="Слушать вместе">
+          <TogetherPanel room={room} onClose={() => dismiss(true)} />
         </div>
       )}
     </div>
   )
 }
 
-/** A pill above the mini player while a session is on; it opens the card. */
 export function TogetherBanner() {
   const { role, phase, hostName, listeners, offline } = useTogether()
-  const openPanel = usePanel((p) => p.set)
-  if (!role || phase === 'connecting') return null
-  const text =
-    role === 'host'
-      ? `Вы ведёте · слушателей: ${listeners.length}${offline ? ' · нет связи' : ''}`
+  const open = usePanel((p) => p.open)
+  if (open || !role) return null
+  const text = phase === 'connecting' ? (role === 'host' ? 'Создаём комнату…' : 'Ищем комнату…')
+    : role === 'host'
+      ? `Ваша комната · ${listeners.length} из ${MAX_LISTENERS}${offline ? ' · нет связи' : ''}`
       : `Вместе с ${hostName ?? 'ведущим'}${phase === 'reconnecting' ? ' · переподключаемся…' : ''}`
   return (
     <div className={s.banner} data-warn={phase === 'reconnecting' || offline || undefined}>
-      <button type="button" className={s.bannerText} onClick={() => openPanel(true)}>
+      <button type="button" className={s.bannerText} onClick={openTogetherPanel}>
         <span className={s.dot} aria-hidden="true" />
-        {text}
+        <span className="truncate">{text}</span>
       </button>
-      {role === 'listener' && (
-        <button type="button" className={s.bannerAction} onClick={leaveSession}>
-          Выйти
-        </button>
-      )}
+      {role === 'listener' && <button type="button" className={s.bannerAction} onClick={leaveSession}>Выйти</button>}
     </div>
   )
 }

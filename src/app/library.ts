@@ -9,7 +9,7 @@ import { spKeys } from '../spotify/queries'
 import { spotifyError } from '../spotify/status'
 import * as vk from '../vk/api'
 import { describeError } from '../vk/errors'
-import { serviceOf, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type Track } from '../vk/models'
 import { setYouTubeLiked } from '../youtube/api'
 import { useYtLocal } from '../youtube/localStore'
 import { patchTrackInCache, queryClient } from './queryClient'
@@ -23,6 +23,7 @@ export function clearDeletedOwnKeys() {
 }
 
 export function isInLibrary(t: Track): boolean {
+  if (isLocalTrack(t)) return false
   if (serviceOf(t) === 'youtube') {
     const local = useYtLocal.getState()
     const override = local.getLikedOverride(t.key)
@@ -178,7 +179,7 @@ async function likeOnYouTube(t: Track) {
 
 /** Adds the track to "Моя музыка" or removes it (with an undo action); for SoundCloud/Spotify/YouTube, its like. */
 export async function toggleLibrary(t: Track | null | undefined): Promise<void> {
-  if (!t) return
+  if (!t || isLocalTrack(t)) return
   if (serviceOf(t) === 'youtube') return likeOnYouTube(t)
   if (serviceOf(t) === 'sc') return likeOnSoundCloud(t)
   if (serviceOf(t) === 'spotify') return likeOnSpotify(t)

@@ -205,3 +205,52 @@ test('track mix uses the selected VK, SoundCloud or Spotify track, not its surro
   }
   expect(labels({ ...song, service: 'spotify' })).not.toContain('Микс по треку')
 })
+
+test('track and playlist menus offer download ONLY for VK and SoundCloud, never for Spotify or YouTube', () => {
+  const vkTrack = { id: 1, ownerId: 5, key: '5_1', artist: 'A', title: 'T', duration: 1, urlFetchedAt: 0, explicit: false, artists: [], playable: true, hasLyrics: false, liked: false } as Track
+  const scTrack = { ...vkTrack, service: 'sc' as const, key: 'sc_1', permalink: 'https://soundcloud.com/a/t' }
+  const spTrack = { ...vkTrack, service: 'spotify' as const, spotifyId: '4cOdK2wGLETKBW3PvgPWqT', key: 'sp_1' }
+  const ytTrack = { ...vkTrack, service: 'youtube' as const, youtubeId: 'dQw4w9WgXcQ', key: 'yt_1' }
+
+  expect(labels(vkTrack)).toContain('Скачать трек')
+  expect(labels(scTrack)).toContain('Скачать трек')
+  expect(trackMenuItems({ ...vkTrack, playable: false }).find((i) => i.label === 'Скачать трек')?.disabled).toBe(true)
+  expect(trackMenuItems({ ...scTrack, playable: false }).find((i) => i.label === 'Скачать трек')?.disabled).toBe(true)
+
+  expect(labels(spTrack)).not.toContain('Скачать трек')
+  expect(labels(ytTrack)).not.toContain('Скачать трек')
+
+  const basePl: Playlist = { id: 10, ownerId: 5, title: 'Pl', count: 5, covers: [], isOwn: false, isFollowed: false, canEdit: false, type: 'playlist' }
+  const plLabels = (p: Playlist) => playlistMenuItems(p, undefined).flatMap((i) => ('label' in i && i.label ? [i.label] : []))
+
+  expect(plLabels(basePl)).toContain('Скачать плейлист')
+  expect(plLabels({ ...basePl, service: 'sc' })).toContain('Скачать плейлист')
+  expect(plLabels({ ...basePl, service: 'spotify', spotifyId: '37i9dQZF1DXcBWIGoYBM5M' })).not.toContain('Скачать плейлист')
+  expect(plLabels({ ...basePl, service: 'youtube', youtubeId: 'PL123456' })).not.toContain('Скачать плейлист')
+})
+
+test('local downloaded track menu offers folder reveal and delete without remote service actions', () => {
+  const localTrack = {
+    id: 1,
+    ownerId: 0,
+    key: 'local_abc123',
+    artist: 'Кино',
+    title: 'Звезда по имени Солнце',
+    duration: 225,
+    urlFetchedAt: 0,
+    explicit: false,
+    artists: [{ name: 'Кино' }],
+    playable: true,
+    hasLyrics: false,
+    liked: false,
+    localPath: 'C:\\Users\\demo\\Music\\Alcyrel\\Кино - Звезда по имени Солнце.mp3',
+  } as Track
+  const got = labels(localTrack)
+  expect(got).toContain('Показать в папке')
+  expect(got).toContain('Удалить файл')
+  expect(got).toContain('Найти исполнителя')
+  expect(got).not.toContain('Скачать трек')
+  expect(got).not.toContain('Микс по треку')
+  expect(got).not.toContain('Отправить другу')
+  expect(got).not.toContain('Добавить в Мою музыку')
+})

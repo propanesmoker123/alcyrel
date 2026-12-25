@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { COLLAPSE_DELAY, FLASH_MS, PEEK_MS, SHAPES, VOLUME_HUD_MS, WINDOW, hitRect, isInteractive, moment, pickShape, volumeChanged } from './geometry'
+import { COLLAPSE_DELAY, FLASH_MS, PEEK_MS, SHAPES, VOLUME_HUD_MS, WINDOW, hitRect, isInteractive, islandSourceMeta, moment, pickShape, volumeChanged } from './geometry'
 
 describe('island moments', () => {
   afterEach(() => void vi.useRealTimers())
@@ -73,5 +73,16 @@ describe('volume HUD', () => {
 describe('COLLAPSE_DELAY', () => {
   test('collapses a tenth of a second after the cursor leaves', () => {
     expect(COLLAPSE_DELAY).toBe(100)
+  })
+})
+
+describe('islandSourceMeta', () => {
+  test('resolves local tracks and each streaming platform with its brand color', () => {
+    expect(islandSourceMeta({ key: 'local_abc', service: undefined })).toEqual({ label: 'Локальный', color: '#a78bfa' })
+    expect(islandSourceMeta({ key: 'local:abc', service: 'vk' })).toEqual({ label: 'Локальный', color: '#a78bfa' })
+    expect(islandSourceMeta({ key: 'vk:1_2', service: 'vk' })).toEqual({ label: 'VK Музыка', color: '#0077ff' })
+    expect(islandSourceMeta({ key: 'sc:42', service: 'sc' })).toEqual({ label: 'SoundCloud', color: '#ff5500' })
+    expect(islandSourceMeta({ key: 'sp:xyz', service: 'spotify' })).toEqual({ label: 'Spotify', color: '#1ed760' })
+    expect(islandSourceMeta({ key: 'yt:vid', service: 'youtube' })).toEqual({ label: 'YouTube', color: '#ff0033' })
   })
 })

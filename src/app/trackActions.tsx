@@ -1,7 +1,8 @@
-import { Clock3, Copy, Disc3, ExternalLink, Heart, ListEnd, ListPlus, ListX, Mic2, Plus, Radio, Send, SquarePlus, Trash2 } from 'lucide-react'
+import { Clock3, Copy, Disc3, Download, ExternalLink, FolderOpen, Heart, ListEnd, ListPlus, ListX, Mic2, Plus, Radio, Send, SquarePlus, Trash2 } from 'lucide-react'
 import type { MouseEvent } from 'react'
 import { albumMenuItems } from '../albums/addMenu'
 import { IconPlay } from '../components/Icons'
+import { deleteLocalDownload, downloadPlaylist, downloadTrack, findDownloadedPath, isTrackDownloading, revealDownload } from '../lib/downloads'
 import { fullTrackName } from '../lib/format'
 import { isTauri } from '../lib/tauri'
 import { usePlayer, type QueueSource } from '../player/store'
@@ -13,7 +14,7 @@ import * as spotify from '../spotify/api'
 import { spKeys } from '../spotify/queries'
 import * as vk from '../vk/api'
 import { describeError } from '../vk/errors'
-import { serviceOf, type Playlist, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type Playlist, type Track } from '../vk/models'
 import { toggleYouTubeWatchLater } from '../youtube/api'
 import { useYtLocal } from '../youtube/localStore'
 import { isInLibrary, likeLabel, toggleLibrary } from './library'
@@ -70,6 +71,7 @@ export async function copyTrackLink(t: Pick<Track, 'ownerId' | 'id' | 'service' 
 
 /** «Поделиться треком»: a VK track goes to a friend; a SoundCloud/Spotify one has its link copied. */
 export function shareTrack(t: Track) {
+  if (isLocalTrack(t)) return copyTrackName(t)
   if (serviceOf(t) === 'vk') return useSheet.getState().open({ kind: 'send-track', track: t })
   void copyTrackLink(t).then(
     () => toast('Ссылка скопирована', 'info'),
@@ -115,8 +117,9 @@ export function trackMenuItems(track: Track, ctx: TrackMenuContext = {}): MenuIt
       onSelect: () => player.playList(ctx.list ?? [track], ctx.index ?? 0, playSource ? { source: playSource } : undefined),
     })
   }
+  const local = isLocalTrack(track)
   const service = serviceOf(track)
-  if (service !== 'youtube' && (service === 'spotify' ? !!track.spotifyId :
+  if (!local && service !== 'youtube' && (service === 'spotify' ? !!track.spotifyId :
     Number.isSafeInteger(track.id) && track.id > 0 && (service === 'sc' || (Number.isSafeInteger(track.ownerId) && track.ownerId !== 0)))) {
     items.push({
       label: 'Микс по треку',
@@ -144,6 +147,7 @@ export function trackMenuItems(track: Track, ctx: TrackMenuContext = {}): MenuIt
       { separator: true },
     )
   }
+  if (local) return withExtra(items.concat(localTrackItems(track)), ctx.extra)
   if (serviceOf(track) === 'sc') return withExtra(items.concat(scTrackItems(track, liked)), ctx.extra)
   if (serviceOf(track) === 'spotify') return withExtra(items.concat(spotifyTrackItems(track, liked)), ctx.extra)
   if (serviceOf(track) === 'youtube') return withExtra(items.concat(youtubeTrackItems(track, liked)), ctx.extra)
@@ -163,7 +167,10 @@ export function trackMenuItems(track: Track, ctx: TrackMenuContext = {}): MenuIt
       },
     },
   )
-  items.push({ label: 'Отправить другу', icon: <Send {...ic} />, onSelect: () => useSheet.getState().open({ kind: 'send-track', track }) })
+  items.push(
+    { label: 'Отправить другу', icon: <Send {...ic} />, onSelect: () => useSheet.getState().open({ kind: 'send-track', track }) },
+    ...downloadTrackItems(track),
+  )
   if (ctx.playlist?.canEdit) {
     const p = ctx.playlist
     items.push({ label: 'Убрать из плейлиста', icon: <ListX {...ic} />, danger: true, onSelect: () => void removeTracksFromPlaylist(p, [track]) })
@@ -211,6 +218,81 @@ const likeItem = (track: Track, liked: boolean): MenuItem => ({
 
 /** The plus: one of Alcyrel's albums, for a track of any service. */
 const albumItem = (track: Track): MenuItem => ({ label: 'Добавить в альбом Alcyrel', icon: <SquarePlus {...ic} />, submenu: async () => albumMenuItems([track]) })
+
+/** Track download action — strictly VK Music and SoundCloud only. */
+function downloadTrackItems(track: Track): MenuItem[] {
+  const downloading = isTrackDownloading(track.key)
+  const downloadedPath = findDownloadedPath(track)
+  const items: MenuItem[] = [
+    {
+      label: downloading ? 'Скачивается…' : 'Скачать трек',
+      icon: <Download {...ic} />,
+      disabled: !track.playable || downloading,
+      onSelect: () => {
+        void downloadTrack(track)
+      },
+    },
+  ]
+  if (downloadedPath && !downloading) {
+    items.push({
+      label: 'Показать скачанный файл',
+      icon: <FolderOpen {...ic} />,
+      onSelect: () => {
+        void revealDownload(downloadedPath)
+      },
+    })
+  }
+  return items
+}
+
+function localTrackItems(track: Track): MenuItem[] {
+  const localPath = track.localPath
+  const items: MenuItem[] = []
+  if (localPath) {
+    items.push(
+      {
+        label: 'Показать в папке',
+        icon: <FolderOpen {...ic} />,
+        onSelect: () => {
+          void revealDownload(localPath)
+        },
+      },
+      {
+        label: 'Удалить файл',
+        icon: <Trash2 {...ic} />,
+        danger: true,
+        onSelect: () =>
+          useSheet.getState().open({
+            kind: 'confirm',
+            title: 'Удалить файл с диска?',
+            message: `«${fullTrackName(track)}» будет удалён из папки загрузок.`,
+            confirmLabel: 'Удалить',
+            danger: true,
+            onConfirm: () => {
+              void deleteLocalDownload(localPath)
+            },
+          }),
+      },
+    )
+  }
+  items.push({ separator: true })
+  if (track.artist && track.artist !== 'Неизвестный исполнитель') {
+    items.push({
+      label: 'Найти исполнителя',
+      icon: <Mic2 {...ic} />,
+      onSelect: () => {
+        useUi.getState().closeNowPlaying()
+        useRouter.getState().push({ name: 'all-search', q: track.artist })
+      },
+    })
+  }
+  items.push({
+    label: 'Скопировать название',
+    icon: <Copy {...ic} />,
+    onSelect: () => copyTrackName(track),
+  })
+  return items
+}
 
 const withExtra = (items: MenuItem[], extra?: MenuItem[]) => (extra?.length ? [...items, { separator: true } as MenuItem, ...extra] : items)
 
@@ -301,6 +383,7 @@ function scTrackItems(track: Track, liked: boolean): MenuItem[] {
   return [
     likeItem(track, liked),
     albumItem(track),
+    ...downloadTrackItems(track),
     { separator: true },
     {
       label: 'Перейти к исполнителю',
@@ -509,9 +592,26 @@ export function playlistMenuItems(p: Playlist, tracks: Track[] | undefined): Men
     { label: 'Играть следующим', icon: <ListPlus {...ic} />, disabled: hasExplicitEmpty, onSelect: runWithTracks((list) => player.playNext(list)) },
     { label: 'В конец очереди', icon: <ListEnd {...ic} />, disabled: hasExplicitEmpty, onSelect: runWithTracks((list) => player.addToQueue(list)) },
   ]
-  // a SoundCloud or Spotify playlist is only listened to here; editing it stays in its service
+  const playlistService = serviceOf(p)
+  if (playlistService === 'vk' || playlistService === 'sc') {
+    items.push(
+      { separator: true },
+      {
+        label: 'Скачать плейлист',
+        icon: <Download {...ic} />,
+        disabled: hasExplicitEmpty,
+        onSelect: () => {
+          void downloadPlaylist(p, tracks)
+        },
+      },
+    )
+  }
+  // a SoundCloud, Spotify or YouTube playlist is only listened to here; editing it stays in its service
   if (p.service === 'sc') {
     if (p.permalink) items.push({ separator: true }, { label: 'Открыть в SoundCloud', icon: <ExternalLink {...ic} />, onSelect: () => void openInSoundCloud(p.permalink) })
+    return items
+  }
+  if (p.service === 'youtube') {
     return items
   }
   if (p.service === 'spotify') {

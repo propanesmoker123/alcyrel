@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-download-delete-local"
+description = "Enables the download_delete_local command without any pre-configured scope."
+commands.allow = ["download_delete_local"]
+
+[[permission]]
+identifier = "deny-download-delete-local"
+description = "Denies the download_delete_local command without any pre-configured scope."
+commands.deny = ["download_delete_local"]

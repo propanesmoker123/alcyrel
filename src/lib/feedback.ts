@@ -1,3 +1,4 @@
+import { collectDiagnosticsContext } from './journal'
 import { useNotifications } from './notifications'
 import { invoke, isTauri } from './tauri'
 
@@ -19,6 +20,7 @@ export async function sendFeedback(input: FeedbackSubmission): Promise<void> {
     message: input.message,
     contact: input.contact?.trim() || null,
     includeLog: input.includeLog,
+    context: input.includeLog ? collectDiagnosticsContext() : null,
   })
   void useNotifications.getState().refresh(true)
 }

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import type { Track } from '../vk/models'
+import type { OpenTransport, TransportEvents } from './transport'
 
 const h = vi.hoisted(() => ({
   calls: [] as string[],
@@ -93,13 +94,21 @@ function trackOf(owner: number, id: number): Track {
 
 const { usePlayer } = await import('../player/store')
 const { joinSession, leaveSession, resolveTrack, setTransportFactory, startHosting, toWire, useTogether } = await import('./session')
-type Events = Parameters<Parameters<typeof setTransportFactory>[0]>[1]
-
-let ev: Events
+let ev: TransportEvents
 let sent: { msg: { type: string } & Record<string, unknown>; to?: string }[]
 let kicked: string[]
 let left: boolean
 let relays: boolean
+
+const openTestTransport: OpenTransport = async (_opts, events) => {
+  ev = events
+  return {
+    send: (msg, to) => void sent.push({ msg: msg as never, to }),
+    relaysUp: async () => relays,
+    kick: (peer) => void kicked.push(peer),
+    leave: () => void (left = true),
+  }
+}
 
 beforeEach(() => {
   vi.useFakeTimers()
@@ -111,15 +120,7 @@ beforeEach(() => {
   left = false
   relays = true
   usePlayer.setState({ current: null, isPlaying: false, isLoading: false, position: 0 })
-  setTransportFactory(async (_opts, events) => {
-    ev = events
-    return {
-      send: (msg, to) => void sent.push({ msg: msg as never, to }),
-      relaysUp: async () => relays,
-      kick: (peer) => void kicked.push(peer),
-      leave: () => void (left = true),
-    }
-  })
+  setTransportFactory(openTestTransport)
 })
 
 afterEach(() => {
@@ -135,7 +136,90 @@ const flush = async () => {
   await vi.advanceTimersByTimeAsync(1)
 }
 
+describe('changing sessions', () => {
+  test.each(['host', 'listener'])('a cancelled %s connection failing late cannot end the new room', async (role) => {
+    const opening = new Promise<(error: Error) => void>((ready) => {
+      setTransportFactory(() => new Promise<never>((_, reject) => ready(reject)))
+    })
+    const first = role === 'host' ? startHosting() : joinSession('K7QM-2XFD-9WRA-HT4C')
+    const failFirst = await opening
+    leaveSession()
+    setTransportFactory(openTestTransport)
+    await startHosting()
+    failFirst(new Error('offline'))
+    await first
+    expect(useTogether.getState()).toMatchObject({ phase: 'live', role: 'host', error: null })
+    expect(left).toBe(false)
+    expect(h.toasts).toEqual([])
+  })
+
+  test('restarting hosting changes the invite, keeps local playback and ignores old peers', async () => {
+    const playback = { current: trackOf(-2001, 1), isPlaying: true, position: 73 }
+    usePlayer.setState(playback)
+    await startHosting()
+    const firstCode = useTogether.getState().code
+    const old = ev
+    old.onPeerJoin('old')
+    leaveSession()
+    expect(usePlayer.getState()).toMatchObject(playback)
+    await startHosting()
+    expect(useTogether.getState().code).not.toBe(firstCode)
+    ev.onPeerJoin('new')
+    old.onPeerLeave('old')
+    old.onPeerJoin('late')
+    expect(useTogether.getState().listeners.map((l) => l.peer)).toEqual(['new'])
+    expect(old.admit('late', { role: 'listener', full: false })).toBe('reject')
+    ev.onMessage({ v: 1, type: 'hello', name: 'Саша' }, 'new')
+    expect(sentTo('new', 'state')[0]).toMatchObject({ track: { id: 1 }, playing: true, position: 73 })
+    expect(usePlayer.getState()).toMatchObject(playback)
+    expect(h.calls).toEqual([])
+  })
+
+  test('a late room-full error cannot stop hosting after cancelling a join', async () => {
+    await joinSession('K7QM-2XFD-9WRA-HT4C')
+    const old = ev
+    leaveSession()
+    await startHosting()
+    old.onError('full')
+    expect(useTogether.getState()).toMatchObject({ phase: 'live', role: 'host', error: null })
+    expect(h.toasts).toEqual([])
+  })
+})
+
 describe('hosting', () => {
+  test('confirmed friends follow VK without a code, private keys or activity from other services', async () => {
+    const track = { ...trackOf(-2001, 23), accessKey: 'secret' }
+    usePlayer.setState({ current: track, isPlaying: true, position: 41 })
+    await startHosting(events => openTestTransport({ roomId: '', password: '', role: 'host' }, events))
+    expect(useTogether.getState()).toMatchObject({ friendsOnly: true, code: null, role: 'host', phase: 'live' })
+    ev.onPeerJoin('linked')
+    ev.onMessage({ v: 1, type: 'hello', name: 'Друг' }, 'linked')
+    const state = sentTo('linked', 'state')[0]
+    expect(state).toMatchObject({ track: { id: 23 }, playing: true, position: 41 })
+    expect(state.track).not.toHaveProperty('accessKey')
+    expect(track.accessKey).toBe('secret')
+    usePlayer.setState({ current: { ...track, service: 'sc', key: 'sc:5' } })
+    expect(sentAll('state').at(-1)).toMatchObject({ track: null, playing: false, position: 0 })
+    ev.onError('relays')
+    expect(useTogether.getState()).toMatchObject({ role: null, friendsOnly: false, error: 'friends' })
+    expect(sentAll('bye')).toHaveLength(1)
+    expect(left).toBe(true)
+  })
+
+  test('visiting a friend syncs using the existing player and leaves without keeping a reusable code', async () => {
+    await joinSession(events => openTestTransport({ roomId: '', password: '', role: 'listener' }, events))
+    ev.onPeerJoin('linked')
+    await flush()
+    ev.onMessage({ v: 1, type: 'welcome', host: 'Саша', listeners: 1 }, 'linked')
+    ev.onMessage({ v: 1, type: 'state', seq: 1, track: toWire(trackOf(-2001, 23)), playing: true, position: 41, at: Date.now() }, 'linked')
+    await flush()
+    expect(useTogether.getState()).toMatchObject({ friendsOnly: true, code: null, role: 'listener', hostName: 'Саша' })
+    expect(h.calls).toContain('playList -2001_23 at=41 playing')
+    ev.onMessage({ v: 1, type: 'bye' }, 'linked')
+    expect(useTogether.getState()).toMatchObject({ role: null, friendsOnly: false, code: null })
+    expect(left).toBe(true)
+  })
+
   test('a listener who says hello gets a welcome and the current state', async () => {
     usePlayer.setState({ current: trackOf(-2001, 5123), isPlaying: true, position: 30 })
     await startHosting()
@@ -199,6 +283,15 @@ describe('listening', () => {
     await flush()
     ev.onMessage({ v: 1, type: 'welcome', host: 'Дима', listeners: 1 }, 'h1')
   }
+
+  test('a queued exit for picking local music cannot close the next room', async () => {
+    await connected()
+    usePlayer.getState().playList([trackOf(1, 77)], 0)
+    leaveSession()
+    await startHosting()
+    expect(useTogether.getState()).toMatchObject({ phase: 'live', role: 'host' })
+    expect(h.toasts).toEqual([])
+  })
 
   test('says hello, then plays the host track from the host position', async () => {
     await connected()

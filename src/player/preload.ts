@@ -8,7 +8,7 @@ import * as vk from '../vk/api'
 import * as sc from '../sc/api'
 import * as spotify from '../spotify/api'
 import type { ScPlaybackSource } from '../sc/playback'
-import { serviceOf, type ServiceId, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type ServiceId, type Track } from '../vk/models'
 import { resolveYouTubeStream } from '../youtube/api'
 import { needsFreshUrl, SC_URL_MAX_AGE_MS } from './logic'
 import * as waveform from './waveform'
@@ -279,7 +279,7 @@ export function clearPreloadExcept(keepKey: string) {
 
 /** Keeps at most one next track preloaded; cancels and evicts immediately when `track` changes. */
 export function syncNextPreload(track: Track | null | undefined) {
-  if (useSettings.getState().lowPower || !track || !track.playable) {
+  if (useSettings.getState().lowPower || !track || !track.playable || isLocalTrack(track)) {
     if (activeKey !== null) clearPreload()
     return
   }

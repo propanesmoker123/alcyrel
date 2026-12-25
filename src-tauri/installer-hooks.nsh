@@ -57,6 +57,13 @@
   ${EndIf}
 !macroend
 
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $UpdateMode <> 1
+    DeleteRegValue HKCU "Software\Classes\AppUserModelId\${BUNDLEID}" "DisplayName"
+    DeleteRegKey /ifempty HKCU "Software\Classes\AppUserModelId\${BUNDLEID}"
+  ${EndIf}
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   !if "${INSTALLMODE}" == "currentUser"
     ${If} ${FileExists} "$INSTDIR\${MAINBINARYNAME}.exe"

@@ -290,17 +290,18 @@ async fn stream_location(
     Err(invalid("too many stream redirects"))
 }
 
-pub(super) async fn stream(
+async fn stream_with_order(
     app: &AppHandle,
     track_id: u64,
     generation: u64,
+    order: &[&str],
 ) -> Result<String, ScError> {
     let path = format!("/tracks/soundcloud:tracks:{track_id}/streams");
     let streams = request(app, Method::GET, &path, generation).await?;
     let token = oauth::access(app, generation, None).await?;
     let http = app.state::<Http>();
     let mut last = invalid("no stream");
-    for key in ["hls_aac_160_url", "hls_mp3_128_url", "http_mp3_128_url", "hls_opus_64_url"] {
+    for &key in order {
         if let Some(value) = streams.get(key).and_then(Value::as_str) {
             match stream_location(&http, value, track_id, &token).await {
                 Ok(url) if app.state::<ScState>().session_generation() == generation => {
@@ -312,6 +313,39 @@ pub(super) async fn stream(
         }
     }
     Err(last)
+}
+
+pub(super) async fn stream(
+    app: &AppHandle,
+    track_id: u64,
+    generation: u64,
+) -> Result<String, ScError> {
+    stream_with_order(
+        app,
+        track_id,
+        generation,
+        &[
+            "hls_aac_160_url",
+            "hls_mp3_128_url",
+            "http_mp3_128_url",
+            "hls_opus_64_url",
+        ],
+    )
+    .await
+}
+
+pub(super) async fn download_stream(
+    app: &AppHandle,
+    track_id: u64,
+    generation: u64,
+) -> Result<String, ScError> {
+    stream_with_order(
+        app,
+        track_id,
+        generation,
+        &["http_mp3_128_url", "hls_mp3_128_url", "hls_aac_160_url"],
+    )
+    .await
 }
 
 #[cfg(test)]

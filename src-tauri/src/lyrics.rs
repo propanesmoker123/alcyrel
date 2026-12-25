@@ -100,11 +100,19 @@ fn lyrics_referer_for(url: &str) -> Option<&'static str> {
     }
 }
 
+fn lyrics_host(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_ascii_lowercase))
+        .unwrap_or_else(|| "unknown".into())
+}
+
 #[tauri::command]
 pub async fn lyrics_fetch(http: State<'_, Http>, url: String) -> Result<String, String> {
     if !lyrics_url_allowed(&url) {
         return Err("url not allowed".into());
     }
+    let host = lyrics_host(&url);
     let mut resp = http
         .send_with_validated_redirects(
             &url,
@@ -122,22 +130,32 @@ pub async fn lyrics_fetch(http: State<'_, Http>, url: String) -> Result<String, 
                 req
             },
         )
-        .await?;
+        .await
+        .inspect_err(|err| crate::journal::write("lyrics", &format!("{host}: {err}")))?;
 
     let status = resp.status();
     if status == reqwest::StatusCode::NOT_FOUND {
         return Ok(String::new());
     }
     if !status.is_success() {
-        return Err(format!("HTTP {}", status.as_u16()));
+        let err = format!("HTTP {}", status.as_u16());
+        crate::journal::write("lyrics", &format!("{host}: {err}"));
+        return Err(err);
     }
     if resp.content_length().is_some_and(|n| n > MAX_BYTES as u64) {
+        crate::journal::write("lyrics", &format!("{host}: response too large"));
         return Err("response too large".into());
     }
 
     let mut buf = Vec::new();
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("network: {}", e.without_url()))? {
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|e| format!("network: {}", e.without_url()))
+        .inspect_err(|err| crate::journal::write("lyrics", &format!("{host}: {err}")))?
+    {
         if buf.len() + chunk.len() > MAX_BYTES {
+            crate::journal::write("lyrics", &format!("{host}: response too large"));
             return Err("response too large".into());
         }
         buf.extend_from_slice(&chunk);

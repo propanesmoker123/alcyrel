@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { ChartNoAxesColumn } from 'lucide-react'
-import { Bell, Clock3, Compass, Disc3, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users, X } from 'lucide-react'
+import { Bell, Clock3, Compass, Disc3, Download, Film, Heart, History, Home, LibraryBig, ListMusic, Plus, Rss, Search, Settings, ThumbsUp, UserRound, Users, X } from 'lucide-react'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Artwork, ServiceImage } from '../components/Artwork'
 import { ActionButton, IconButton } from '../components/controls'
@@ -27,6 +27,8 @@ import { useUi } from './ui'
 import { myPlaylistsKey, playlistMenuItems } from './trackActions'
 import { showMenu } from './menu'
 import { useUpdates } from '../lib/updates'
+import { isTauri } from '../lib/tauri'
+import { toast } from './toast'
 import { dismissUpdateBanner, unreadNotificationCount, useNotifications } from '../lib/notifications'
 import { filterSearchHistory, useSearchHistory } from '../lib/searchHistory'
 import { Spinner } from '../components/controls'
@@ -35,6 +37,20 @@ import { queryClient } from './queryClient'
 import { scKeys } from '../sc/queries'
 
 const ic = { size: 18, strokeWidth: 2 } as const
+const newsUrl = 'https://t.me/alcyrel_news'
+
+async function openTelegramNews() {
+  if (!isTauri()) {
+    window.open(newsUrl, '_blank', 'noopener,noreferrer')
+    return
+  }
+  try {
+    const { openUrl } = await import('@tauri-apps/plugin-opener')
+    await openUrl(newsUrl)
+  } catch {
+    toast('Не удалось открыть Telegram. Канал — @alcyrel_news', 'error')
+  }
+}
 
 function NavItem({ route, icon, label, compact }: { route: Route; icon: ReactNode; label: string; compact?: boolean }) {
   const current = useRouter((r) => r.route)
@@ -452,6 +468,7 @@ function MineNav() {
     <>
       <div className={s.group + ' ' + s.mine}>
         <NavItem route={{ name: 'recent' }} icon={<History {...ic} />} label="Недавние" />
+        <NavItem route={{ name: 'downloads' }} icon={<Download {...ic} />} label="Загрузки" />
         <NavItem route={{ name: 'saved-queues' }} icon={<ListMusic {...ic} />} label="Мои плейлисты" />
         <NavItem route={{ name: 'stats' }} icon={<ChartNoAxesColumn {...ic} />} label="Статистика" />
         <NavItem route={{ name: 'albums' }} icon={<Disc3 {...ic} />} label="Альбомы" />
@@ -597,6 +614,11 @@ export function Sidebar() {
           </span>
         </button>
         <div className={s.footerActions}>
+          <IconButton size={30} className={s.telegramBtn} label="Новости Alcyrel в Telegram" onClick={openTelegramNews}>
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M2.13 10.74C8.03 8.17 11.96 6.47 13.93 5.65C19.55 3.31 20.72 2.9 21.48 2.89C21.65 2.89 22.02 2.93 22.26 3.13C22.46 3.29 22.51 3.52 22.54 3.68C22.56 3.84 22.59 4.2 22.57 4.48C22.26 7.68 20.94 15.45 20.27 19.04C19.99 20.56 19.43 21.07 18.89 21.12C17.72 21.23 16.83 20.35 15.7 19.61C13.93 18.45 12.93 17.73 11.21 16.6C9.23 15.29 10.51 14.57 11.64 13.4C11.93 13.1 17.11 8.39 17.21 7.96C17.22 7.91 17.23 7.71 17.11 7.6C16.99 7.49 16.82 7.53 16.69 7.56C16.51 7.6 13.66 9.48 8.16 13.2C7.35 13.75 6.62 14.01 5.96 14C5.24 13.98 3.85 13.6 2.82 13.26C1.56 12.85.56 12.63.65 11.94C.69 11.58 1.18 11.18 2.13 10.74Z" />
+            </svg>
+          </IconButton>
           <IconButton
             size={30}
             active={onSettings}

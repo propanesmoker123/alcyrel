@@ -164,6 +164,7 @@ class Engine {
 
   private isMuted = false
   private rate = 1
+  private keepPitch = true
   private preFadeFactor = 1
   private fadingOut: { audio: HTMLAudioElement; hls: Hls | null; objectUrl: string | null; startVolume: number } | null = null
   private fadeTimer: ReturnType<typeof setInterval> | null = null
@@ -277,8 +278,15 @@ class Engine {
   private applyPlaybackRate(a: HTMLAudioElement) {
     a.defaultPlaybackRate = this.rate
     a.playbackRate = this.rate
+    const pitchAudio = a as HTMLAudioElement & {
+      preservesPitch?: boolean
+      webkitPreservesPitch?: boolean
+      mozPreservesPitch?: boolean
+    }
     try {
-      ;(a as HTMLAudioElement & { preservesPitch?: boolean }).preservesPitch = true
+      pitchAudio.preservesPitch = this.keepPitch
+      if ('webkitPreservesPitch' in pitchAudio) pitchAudio.webkitPreservesPitch = this.keepPitch
+      if ('mozPreservesPitch' in pitchAudio) pitchAudio.mozPreservesPitch = this.keepPitch
     } catch {
       /* ignore */
     }
@@ -342,6 +350,18 @@ class Engine {
     if (this.lastError) return
     this.lastError = message
     this.lastErrorKind = kind
+    const mode = this.spotifyTrackId
+      ? 'spotify'
+      : this.ytWebviewVideoId
+        ? 'yt-webview'
+        : this.hls
+          ? 'hls'
+          : 'audio'
+    const mediaDetail =
+      mode === 'audio' || mode === 'hls'
+        ? ` mediaErr=${this.audio.error?.code ?? 0} net=${this.audio.networkState} ready=${this.audio.readyState}`
+        : ''
+    journal('player', `fail(${kind}) mode=${mode}${mediaDetail}: ${message}`)
     this.emit('error')
   }
 
@@ -1951,9 +1971,21 @@ class Engine {
     const rounded = Math.round(clamped * 100) / 100
     this.rate = rounded
     this.applyPlaybackRate(this.audio)
+    if (this.fadingOut) this.applyPlaybackRate(this.fadingOut.audio)
     if (this.ytWebviewVideoId && isTauri()) {
       void invoke('yt_player_control', { action: 'rate', value: rounded }).catch(() => {})
     }
+    this.emit('state')
+  }
+
+  get preservesPitch(): boolean {
+    return this.keepPitch
+  }
+
+  setPreservesPitch(preserve: boolean) {
+    this.keepPitch = Boolean(preserve)
+    this.applyPlaybackRate(this.audio)
+    if (this.fadingOut) this.applyPlaybackRate(this.fadingOut.audio)
     this.emit('state')
   }
 

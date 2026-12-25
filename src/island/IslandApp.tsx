@@ -12,7 +12,7 @@ import { formatTime } from '../lib/format'
 import { DEFAULT_SETTINGS, type IslandProgress, type IslandSettings } from '../lib/settings'
 import { emitTo, invoke, isTauri, listen } from '../lib/tauri'
 import { useWaveform } from '../player/waveformStore'
-import { COLLAPSE_DELAY, FLASH_MS, PEEK_MS, SHAPES, VOLUME_HUD_MS, hitRect, isInteractive, moment, pickShape, volumeChanged } from './geometry'
+import { COLLAPSE_DELAY, FLASH_MS, PEEK_MS, SHAPES, VOLUME_HUD_MS, hitRect, isInteractive, islandSourceMeta, moment, pickShape, volumeChanged } from './geometry'
 import { roundedPath } from './shapes'
 import s from './island.module.css'
 
@@ -147,6 +147,7 @@ function Expanded({ st, accent, locked, moved, waveColor, visible, reduced }: { 
   const pos = drag ?? live
   const d = st.duration || t.duration
   const fade = reduced ? fadeReduced : fadeMotion
+  const source = islandSourceMeta(t)
   return (
     <motion.div
       className={s.expanded}
@@ -165,7 +166,13 @@ function Expanded({ st, accent, locked, moved, waveColor, visible, reduced }: { 
             <span className="truncate">{t.title}</span>
             {t.explicit && <span className={s.explicit}>E</span>}
           </div>
-          <div className={`${s.artist} truncate`}>{t.artist}</div>
+          <div className={s.artistRow}>
+            <span className={`${s.artist} truncate`}>{t.artist}</span>
+            <span className={s.sourceBadge} data-tip={source.label}>
+              <i style={{ background: source.color }} aria-hidden="true" />
+              {source.label}
+            </span>
+          </div>
           {st.together && (
             <div className={`${s.together} truncate`}>
               <Users size={12} strokeWidth={2.4} aria-hidden="true" />
@@ -188,22 +195,24 @@ function Expanded({ st, accent, locked, moved, waveColor, visible, reduced }: { 
               <LocateFixed size={15} strokeWidth={2.2} />
             </IconButton>
           )}
-          <IconButton
-            className={s.round}
-            size={30}
-            label={
-              !t.service || t.service === 'vk'
-                ? t.liked
-                  ? 'Убрать из Моей музыки'
-                  : 'Добавить в Мою музыку'
-                : t.liked
-                  ? 'Убрать из лайков'
-                  : 'Нравится'
-            }
-            onClick={() => send({ type: 'toggleLike' })}
-          >
-            {t.liked ? <IconCheck size={16} /> : <IconPlus size={16} />}
-          </IconButton>
+          {!(t.key.startsWith('local_') || t.key.startsWith('local:')) && (
+            <IconButton
+              className={s.round}
+              size={30}
+              label={
+                !t.service || t.service === 'vk'
+                  ? t.liked
+                    ? 'Убрать из Моей музыки'
+                    : 'Добавить в Мою музыку'
+                  : t.liked
+                    ? 'Убрать из лайков'
+                    : 'Нравится'
+              }
+              onClick={() => send({ type: 'toggleLike' })}
+            >
+              {t.liked ? <IconCheck size={16} /> : <IconPlus size={16} />}
+            </IconButton>
+          )}
           <StatusGlyph st={st} accent={accent} size={16} animate={visible} />
         </div>
       </div>
@@ -416,7 +425,9 @@ export function IslandApp() {
               <span className={s.volumePct}>{st.muted ? 'без звука' : `${volumePct} %`}</span>
             </motion.div>
           )}
-          {shape === 'peek' && (
+          {shape === 'peek' && (() => {
+            const source = islandSourceMeta(t)
+            return (
             <motion.div key="peek" className={s.peek} {...fade}>
               <Artwork crossfade src={t.cover} size={44} radius={10} seed={t.key} />
               <div style={{ minWidth: 0 }}>
@@ -431,7 +442,15 @@ export function IslandApp() {
                         : 'Убрано из лайков'
                       : t.title}
                 </div>
-                <div className={`${s.peekSub} truncate`}>{flash ? t.title : t.artist}</div>
+                <div className={s.peekSubRow}>
+                  <span className={`${s.peekSub} truncate`}>{flash ? t.title : t.artist}</span>
+                  {!flash && (
+                    <span className={s.sourceBadge} data-tip={source.label}>
+                      <i style={{ background: source.color }} aria-hidden="true" />
+                      {source.label}
+                    </span>
+                  )}
+                </div>
               </div>
               {flash ? (
                 <span className={s.badge} data-kind={flash}>
@@ -441,7 +460,8 @@ export function IslandApp() {
                 <StatusGlyph st={st} accent={accent} size={18} animate={docVisible} />
               )}
             </motion.div>
-          )}
+            )
+          })()}
           {shape === 'expanded' && <Expanded key="expanded" st={st} accent={accent} locked={settings.locked} moved={!!settings.position} waveColor={waveColor} visible={docVisible} reduced={reduced} />}
         </AnimatePresence>
       </motion.div>

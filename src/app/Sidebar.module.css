@@ -325,11 +325,11 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 6px;
-  padding: 11px 8px 11px 10px;
+  gap: 4px;
+  padding: 11px 6px 11px 10px;
   box-shadow: 0 -0.5px 0 var(--separator-soft);
 }
-.footerActions { display: flex; gap: 4px; flex: none; }
+.footerActions { display: flex; gap: 2px; flex: none; }
 .footerActions > button {
   border-radius: 10px;
   color: #dcdde8;
@@ -345,6 +345,10 @@
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--nav-accent) 24%, transparent);
 }
 .footer button:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 2px; }
+.footerActions > .telegramBtn:is(:hover, :focus-visible) {
+  color: #68c9ff;
+  background: transparent;
+}
 .bellBtn { position: relative; }
 .bellBtn[data-unread='true'] { color: var(--accent-text); }
 @media (prefers-reduced-motion: no-preference) {
@@ -356,6 +360,16 @@
   :global(html:not([data-low-power])) .bellWrap > svg { transition: transform .19s var(--ease-out); }
   :global(html:not([data-low-power])) .bellBtn:is(:hover, :focus-visible) .bellWrap > svg {
     transform: translateY(-1px) rotate(-7deg);
+  }
+  :global(html:not([data-low-power])) .telegramBtn svg {
+    transition: transform var(--dur-3) var(--ease-out);
+  }
+  :global(html:not([data-low-power])) .telegramBtn:is(:hover, :focus-visible) svg {
+    transform: translate(2px, -2px) rotate(-8deg);
+  }
+  :global(html:not([data-low-power])) .telegramBtn:active svg {
+    transform: translate(3px, -3px) rotate(-12deg);
+    transition-duration: var(--dur-1);
   }
   :global(html:not([data-low-power])) .settingsBtn svg {
     transition: transform .32s var(--ease-out);
@@ -397,10 +411,10 @@
 .user {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
   flex: 1;
   min-width: 0;
-  padding: 5px 6px;
+  padding: 5px 0 5px 6px;
   margin: -3px 0 -3px -4px;
   border-radius: 10px;
   text-align: left;
@@ -538,11 +552,12 @@
 .scShortcuts .item[aria-label] { padding: 0; justify-content: center; }
 .scShortcuts .item:focus-visible { outline: 2px solid var(--accent-text); outline-offset: 1px; }
 
-.mine .item { height: 41px; padding-inline: 8px; gap: 9px; border-radius: 11px; }
+.mine .item { --personal: var(--accent-text); height: 41px; padding-inline: 8px; gap: 9px; border-radius: 11px; }
 .mine .item:nth-child(1) { --personal: #96c6ff; }
 .mine .item:nth-child(2) { --personal: #d1abff; }
 .mine .item:nth-child(3) { --personal: #80dacf; }
 .mine .item:nth-child(4) { --personal: #ffacb9; }
+.mine .item:nth-child(5) { --personal: #ffd08a; }
 .mine .itemIcon {
   width: 26px;
   height: 26px;

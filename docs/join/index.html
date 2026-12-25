@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Слушать вместе в Alcyrel</title>
+  <meta name="description" content="Присоединяйтесь к комнате «Слушать вместе» в музыкальном плеере Alcyrel для Windows.">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="theme-color" content="#07070b">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" sizes="48x48" href="/favicon-48.png">
+  <link rel="icon" type="image/png" sizes="96x96" href="/favicon-96.png">
+  <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="/favicon-192.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/styles.css?v=20261225">
+  <script defer src="/release.js"></script>
+  <style>
+    body.join-page {
+      min-height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      background:
+        radial-gradient(64% 52% at 50% 0%, rgb(168 122 255 / 16%), transparent 68%),
+        radial-gradient(50% 42% at 85% 92%, rgb(255 187 152 / 10%), transparent 66%),
+        var(--bg);
+    }
+    .join-main {
+      flex: 1;
+      display: grid;
+      place-items: center;
+      padding: clamp(28px, 6vh, 72px) 0 clamp(48px, 8vh, 88px);
+    }
+    .join-card {
+      width: min(560px, 100%);
+      padding: clamp(28px, 4.5vw, 44px);
+      border-radius: 28px;
+      background: linear-gradient(165deg, rgb(255 255 255 / 6%), rgb(255 255 255 / 2.5%));
+      border: 1px solid rgb(255 255 255 / 12%);
+      box-shadow: 0 32px 90px rgb(0 0 0 / 55%), inset 0 1px 0 rgb(255 255 255 / 10%);
+      text-align: center;
+    }
+    .join-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 14px;
+      border-radius: 999px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--peach);
+      background: rgb(255 187 152 / 10%);
+      border: 1px solid rgb(255 187 152 / 24%);
+      margin-bottom: 20px;
+    }
+    .join-card h1 {
+      font-size: clamp(28px, 4.2vw, 38px);
+      letter-spacing: -.034em;
+      line-height: 1.14;
+      margin-bottom: 12px;
+    }
+    .join-lead {
+      font-size: 16px;
+      color: var(--copy);
+      max-width: 44ch;
+      margin: 0 auto 24px;
+    }
+    .code-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 14px 12px 18px;
+      border-radius: 16px;
+      background: rgb(6 6 10 / 72%);
+      border: 1px solid rgb(255 255 255 / 11%);
+      margin-bottom: 22px;
+    }
+    .code-value {
+      font: 600 clamp(15px, 2.8vw, 19px)/1.2 ui-monospace, "Cascadia Mono", Consolas, monospace;
+      letter-spacing: .09em;
+      color: var(--ink);
+      user-select: all;
+      overflow-wrap: anywhere;
+    }
+    .copy-btn {
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 36px;
+      padding: 0 14px;
+      border-radius: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink);
+      background: rgb(255 255 255 / 9%);
+      border: 1px solid rgb(255 255 255 / 14%);
+      transition: background .18s, border-color .18s;
+    }
+    .copy-btn:hover { background: rgb(255 255 255 / 15%); border-color: rgb(255 255 255 / 24%) }
+    .join-actions {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .join-actions .primary {
+      width: 100%;
+      margin: 0;
+      white-space: normal;
+      height: auto;
+      min-height: 54px;
+      padding: 12px 20px;
+      text-align: center;
+    }
+    .secondary-btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      width: 100%;
+      min-height: 52px;
+      padding: 12px 20px;
+      text-align: center;
+      border-radius: 100px;
+      font-size: 16px;
+      font-weight: 500;
+      color: var(--ink);
+      background: rgb(255 255 255 / 6%);
+      border: 1px solid rgb(255 255 255 / 16%);
+      transition: background .2s, border-color .2s;
+    }
+    .secondary-btn:hover { background: rgb(255 255 255 / 11%); border-color: rgb(255 255 255 / 26%) }
+    @media (max-width: 460px) {
+      .code-box {
+        flex-direction: column;
+        padding: 14px;
+      }
+      .copy-btn {
+        width: 100%;
+        justify-content: center;
+      }
+    }
+    .join-hint {
+      margin-top: 18px;
+      font-size: 14px;
+      color: var(--muted);
+    }
+    .join-hint b { font-weight: 500; color: var(--copy) }
+    .join-status {
+      min-height: 22px;
+      margin-top: 14px;
+      font-size: 14px;
+      color: var(--peach);
+    }
+    [hidden] { display: none !important }
+  </style>
+</head>
+<body class="join-page">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <defs>
+      <linearGradient id="foil" x1="0" x2="0.8" y1="0" y2="1">
+        <stop stop-color="#fff5df"/><stop offset="1" stop-color="#ffa17e"/>
+      </linearGradient>
+      <symbol id="i-brand" viewBox="0 0 32 32" fill="url(#foil)" stroke="none">
+        <path d="M5 2.8a1.6 1.6 0 0 1 2.45-1.35L29 14 5 16Z"/>
+        <path d="M2 19.2 30.5 16 4.4 30.8A1.6 1.6 0 0 1 2 29.4Z"/>
+      </symbol>
+      <symbol id="i-windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M1 1h10.3v10.3H1zM12.7 1H23v10.3H12.7zM1 12.7h10.3V23H1zm11.7 0H23V23H12.7z"/></symbol>
+      <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v2a3 3 0 0 0 3 3h10a3 3 0 0 0 3-3v-2"/></symbol>
+      <symbol id="i-people" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 20a7 6 0 0 1 14 0m0-16a4 4 0 0 1 0 8m2 3q4 1 4 5"/></symbol>
+      <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></symbol>
+      <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 13 4 4L19 7"/></symbol>
+      <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M6.5 4 20 12 6.5 20Z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="bar wrap">
+    <a class="brand" href="/" aria-label="Alcyrel — на главную"><svg class="icon" aria-hidden="true"><use href="#i-brand"/></svg>Alcyrel</a>
+    <div class="actions">
+      <a class="small-download" data-download-exe href="https://github.com/propanesmokerx/alcyrel/releases/download/v0.4.5/Alcyrel_0.4.5_x64-setup.exe" aria-label="Скачать Alcyrel для Windows"><span>Скачать</span><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg></a>
+    </div>
+  </header>
+
+  <main class="join-main">
+    <div class="wrap" style="display:grid;place-items:center">
+      <section class="join-card" id="valid-view" hidden aria-labelledby="join-heading">
+        <div class="join-badge"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>Слушать вместе</div>
+        <h1 id="join-heading">Подключение к комнате</h1>
+        <p class="join-lead">Откройте приглашение в настольном плеере Alcyrel, чтобы слушать музыку синхронно с ведущим.</p>
+
+        <div class="code-box">
+          <span class="code-value" id="room-code"></span>
+          <button type="button" class="copy-btn" id="copy-code">
+            <svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg>
+            <span>Скопировать</span>
+          </button>
+        </div>
+
+        <div class="join-actions">
+          <a class="primary" id="open-app" href="#"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Открыть в Alcyrel</a>
+          <a class="secondary-btn" data-download-exe href="https://github.com/propanesmokerx/alcyrel/releases/download/v0.4.5/Alcyrel_0.4.5_x64-setup.exe"><svg class="icon" aria-hidden="true"><use href="#i-windows"/></svg>Скачать Alcyrel для Windows</a>
+        </div>
+
+        <p class="join-status" id="launch-status" role="status" aria-live="polite"></p>
+        <p class="join-hint">Windows 10/11 (x64) <b>·</b> <span data-release-version>v0.4.5</span> <b>·</b> <span data-release-size>4.2 МБ</span> <b>·</b> Если плеер ещё не установлен, скачайте его и нажмите «Открыть в Alcyrel» снова.</p>
+      </section>
+
+      <section class="join-card" id="invalid-view" hidden aria-labelledby="invalid-heading">
+        <div class="join-badge"><svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>Слушать вместе</div>
+        <h1 id="invalid-heading">Ссылка на комнату не найдена</h1>
+        <p class="join-lead">Попросите друга прислать актуальную ссылку или 16-значный код комнаты в Alcyrel.</p>
+        <div class="join-actions">
+          <a class="primary" data-download-exe href="https://github.com/propanesmokerx/alcyrel/releases/download/v0.4.5/Alcyrel_0.4.5_x64-setup.exe"><svg class="icon" aria-hidden="true"><use href="#i-windows"/></svg>Скачать Alcyrel для Windows</a>
+          <a class="secondary-btn" href="/">На главную alcyrel.space</a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    (() => {
+      const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
+      const LOOKALIKE = { O: '0', I: '1', L: '1' };
+
+      function normalizeCode(input) {
+        if (!input) return null;
+        const clean = String(input)
+          .trim()
+          .toUpperCase()
+          .replace(/[\s-]/g, '')
+          .replace(/[OIL]/g, (c) => LOOKALIKE[c]);
+        if (clean.length !== 16) return null;
+        for (const ch of clean) {
+          if (!ALPHABET.includes(ch)) return null;
+        }
+        return clean.match(/.{4}/g).join('-');
+      }
+
+      let fromHash = '';
+      try {
+        fromHash = location.hash ? decodeURIComponent(location.hash.slice(1)) : '';
+      } catch {
+        fromHash = location.hash ? location.hash.slice(1) : '';
+      }
+      const fromQuery = new URLSearchParams(location.search).get('code') || '';
+      const code = normalizeCode(fromHash) || normalizeCode(fromQuery);
+
+      if (!code) {
+        document.getElementById('invalid-view').hidden = false;
+        return;
+      }
+
+      // Move any legacy ?code=... into the fragment so the room code never leaks via query/Referer.
+      if (location.search || location.hash !== '#' + code) {
+        try {
+          history.replaceState(null, '', '/join/#' + code);
+        } catch {}
+      }
+
+      const deepLink = 'nocturne://together?code=' + encodeURIComponent(code);
+      const validView = document.getElementById('valid-view');
+      const codeEl = document.getElementById('room-code');
+      const openBtn = document.getElementById('open-app');
+      const copyBtn = document.getElementById('copy-code');
+      const statusEl = document.getElementById('launch-status');
+
+      codeEl.textContent = code;
+      openBtn.setAttribute('href', deepLink);
+      validView.hidden = false;
+
+      let copyResetTimer = 0;
+      copyBtn.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(code);
+          copyBtn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><span>Скопировано</span>';
+          clearTimeout(copyResetTimer);
+          copyResetTimer = setTimeout(() => {
+            copyBtn.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg><span>Скопировать</span>';
+          }, 1800);
+        } catch {
+          statusEl.textContent = 'Не удалось скопировать автоматически — выделите код выше.';
+        }
+      });
+
+      openBtn.addEventListener('click', () => {
+        statusEl.textContent = 'Пробуем открыть Alcyrel… Если окно не появилось, установите плеер кнопкой ниже.';
+      });
+
+      // Gently attempt to hand off straight to installed Alcyrel once the page paints.
+      setTimeout(() => {
+        statusEl.textContent = 'Открываем Alcyrel… Если браузер спросит разрешение, подтвердите запуск.';
+        window.location.href = deepLink;
+      }, 240);
+    })();
+  </script>
+</body>
+</html>

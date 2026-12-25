@@ -114,6 +114,8 @@ export interface EqAnchorRect {
 }
 
 export type EqMode = 'ready' | 'spotify' | 'drm'
+export type SpeedPresetId = 'slowed' | 'nightcore'
+export type SpeedChangeListener = (rate: number, preservesPitch: boolean) => void
 
 interface EqPersisted {
   enabled: boolean
@@ -125,6 +127,8 @@ interface EqPersisted {
   clarity: number
   stereoWidth: number
   reverb: number
+  playbackRate: number
+  preservesPitch: boolean
 }
 
 export interface EqualizerState extends EqPersisted {
@@ -143,6 +147,11 @@ export interface EqualizerState extends EqPersisted {
   setReverb(pct: number): void
   setPreampDb(db: number): void
   setAutoGain(autoGain: boolean): void
+  setPlaybackRate(rate: number): void
+  setPreservesPitch(preserve: boolean): void
+  toggleSlowedReverb(): void
+  toggleNightcore(): void
+  resetSpeed(): void
   resetEqualizer(): void
   setEqMode(eqMode: EqMode, attached?: boolean | null): void
   openPopover(anchorRect?: EqAnchorRect | null): void
@@ -167,6 +176,19 @@ export const clampBassBoost = (v: number): number => clampStep(v, 0, 12, 1, 0)
 export const clampClarity = (v: number): number => clampStep(v, -6, 10, 1, 0)
 export const clampStereoWidth = (v: number): number => clampStep(v, 0, 200, 0, 100)
 export const clampReverb = (v: number): number => clampStep(v, 0, 100, 0, 0)
+export const clampPlaybackRate = (v: number): number => clampStep(v, 0.5, 1.5, 2, 1)
+
+export function activeSpeedPreset(
+  st: Pick<EqualizerState, 'playbackRate' | 'preservesPitch' | 'reverb'>,
+): SpeedPresetId | null {
+  if (Math.abs(st.playbackRate - 0.85) < 0.015 && !st.preservesPitch && st.reverb >= 25) {
+    return 'slowed'
+  }
+  if (Math.abs(st.playbackRate - 1.25) < 0.015 && !st.preservesPitch) {
+    return 'nightcore'
+  }
+  return null
+}
 
 function normalizeBands(raw: unknown): EqBands {
   const arr = Array.isArray(raw) ? raw : []
@@ -184,7 +206,12 @@ export function isEqualizerActive(st: {
   clarity: number
   stereoWidth: number
   reverb: number
+  playbackRate?: number
+  preservesPitch?: boolean
 }): boolean {
+  if ((st.playbackRate !== undefined && Math.abs(st.playbackRate - 1) > 0.005) || st.preservesPitch === false) {
+    return true
+  }
   if (!st.enabled) return false
   if (Math.abs(st.preampDb) > 0.05 || st.bassBoost > 0.05 || Math.abs(st.clarity) > 0.05) return true
   if (Math.abs(st.stereoWidth - 100) > 0.5 || st.reverb > 0.5) return true
@@ -201,6 +228,8 @@ const DEFAULT_STATE: EqPersisted = {
   clarity: 0,
   stereoWidth: 100,
   reverb: 0,
+  playbackRate: 1,
+  preservesPitch: true,
 }
 
 function snapshotPersisted(s: EqualizerState): EqPersisted {
@@ -214,15 +243,58 @@ function snapshotPersisted(s: EqualizerState): EqPersisted {
     clarity: s.clarity,
     stereoWidth: s.stereoWidth,
     reverb: s.reverb,
+    playbackRate: s.playbackRate,
+    preservesPitch: s.preservesPitch,
   }
+}
+
+const speedListeners = new Set<SpeedChangeListener>()
+
+function notifySpeedChange(st: Pick<EqualizerState, 'playbackRate' | 'preservesPitch'>): void {
+  for (const listener of speedListeners) {
+    try {
+      listener(st.playbackRate, st.preservesPitch)
+    } catch {
+      // keep equalizer state updates isolated from subscriber errors
+    }
+  }
+}
+
+/**
+ * Registers a callback fired whenever `playbackRate` or `preservesPitch` changes
+ * (including after `initEqualizer()` hydrates persisted settings).
+ */
+export function onSpeedChange(listener: SpeedChangeListener): () => void {
+  speedListeners.add(listener)
+  return () => {
+    speedListeners.delete(listener)
+  }
+}
+
+/**
+ * Applies the current equalizer speed & pitch immediately via `apply`, and re-applies
+ * on every subsequent change (including post-hydration from `initEqualizer()`).
+ */
+export function applyEqualizerSpeedToEngine(apply: SpeedChangeListener): () => void {
+  const { playbackRate, preservesPitch } = useEqualizer.getState()
+  try {
+    apply(playbackRate, preservesPitch)
+  } catch {
+    // isolate initial apply errors
+  }
+  return onSpeedChange(apply)
 }
 
 export const useEqualizer = create<EqualizerState>((set, get) => {
   const commit = (patch: Partial<EqualizerState>) => {
+    const prev = get()
     editRevision++
     set(patch)
     const next = get()
     syncDspFromState(next)
+    if (prev.playbackRate !== next.playbackRate || prev.preservesPitch !== next.preservesPitch) {
+      notifySpeedChange(next)
+    }
     eqSaver.save(snapshotPersisted(next))
   }
 
@@ -280,6 +352,59 @@ export const useEqualizer = create<EqualizerState>((set, get) => {
 
     setAutoGain(autoGain) {
       commit({ autoGain })
+    },
+
+    setPlaybackRate(rate) {
+      commit({ playbackRate: clampPlaybackRate(rate) })
+    },
+
+    setPreservesPitch(preserve) {
+      commit({ preservesPitch: Boolean(preserve) })
+    },
+
+    toggleSlowedReverb() {
+      const cur = get()
+      if (activeSpeedPreset(cur) === 'slowed') {
+        const restoreSpace = cur.presetId === 'custom' || cur.reverb !== 0 || cur.stereoWidth !== 100
+        commit({
+          playbackRate: 1,
+          preservesPitch: true,
+          ...(restoreSpace ? { reverb: 0, stereoWidth: 100 } : {}),
+        })
+        return
+      }
+      commit({
+        enabled: true,
+        playbackRate: 0.85,
+        preservesPitch: false,
+        reverb: Math.max(cur.reverb, 42),
+        stereoWidth: Math.max(cur.stereoWidth, 118),
+        presetId: 'custom',
+      })
+    },
+
+    toggleNightcore() {
+      const cur = get()
+      if (activeSpeedPreset(cur) === 'nightcore') {
+        commit({
+          playbackRate: 1,
+          preservesPitch: true,
+          clarity: 0,
+        })
+        return
+      }
+      commit({
+        enabled: true,
+        playbackRate: 1.25,
+        preservesPitch: false,
+        clarity: Math.max(cur.clarity, 2),
+        reverb: 0,
+        presetId: 'custom',
+      })
+    },
+
+    resetSpeed() {
+      commit({ playbackRate: 1, preservesPitch: true })
     },
 
     resetEqualizer() {
@@ -483,6 +608,7 @@ export async function initEqualizer(): Promise<void> {
       ? saved.presetId
       : 'flat'
 
+  const prev = useEqualizer.getState()
   useEqualizer.setState({
     enabled: typeof saved.enabled === 'boolean' ? saved.enabled : true,
     presetId: validPreset,
@@ -493,8 +619,14 @@ export async function initEqualizer(): Promise<void> {
     clarity: clampClarity(Number(saved.clarity ?? 0)),
     stereoWidth: clampStereoWidth(Number(saved.stereoWidth ?? 100)),
     reverb: clampReverb(Number(saved.reverb ?? 0)),
+    playbackRate: saved.playbackRate != null ? clampPlaybackRate(Number(saved.playbackRate)) : 1,
+    preservesPitch: typeof saved.preservesPitch === 'boolean' ? saved.preservesPitch : true,
   })
-  syncDspFromState(useEqualizer.getState())
+  const next = useEqualizer.getState()
+  syncDspFromState(next)
+  if (prev.playbackRate !== next.playbackRate || prev.preservesPitch !== next.preservesPitch) {
+    notifySpeedChange(next)
+  }
 }
 
 export interface YtEqDockLayout {

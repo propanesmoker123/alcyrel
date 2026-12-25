@@ -204,10 +204,12 @@ describe('Alcyrel themed tooltips and sidebar action polish', () => {
     }
   })
 
-  test('Sidebar settings gear button has hover rotation motion matching notification bell conventions', () => {
+  test('Sidebar gear and Telegram plane react to hover and keyboard focus', () => {
     const sidebarTsx = readFileSync(new URL('../app/Sidebar.tsx', import.meta.url), 'utf8')
     const sidebarCss = readFileSync(new URL('../app/Sidebar.module.css', import.meta.url), 'utf8')
     expect(sidebarTsx).toContain('className={s.settingsBtn}')
     expect(sidebarCss).toMatch(/\.settingsBtn:is\(:hover,\s*:focus-visible\)\s+svg\s*\{[^}]*transform:\s*rotate\(/s)
+    expect(sidebarTsx).toContain('className={s.telegramBtn}')
+    expect(sidebarCss).toMatch(/:global\(html:not\(\[data-low-power\]\)\)\s+\.telegramBtn:is\(:hover,\s*:focus-visible\)\s+svg\s*\{[^}]*transform:\s*translate\(/s)
   })
 })

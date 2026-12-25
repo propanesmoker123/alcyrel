@@ -21,6 +21,8 @@ export interface Scene {
   time: number
   energy: number
   beat: number
+  /** Slow-inertia water swell for `tide`; defaults to a damped blend of energy & beat. */
+  swell?: number
   accent: string
   pearl: string
   glow: HTMLCanvasElement | null
@@ -258,26 +260,34 @@ function snow(s: Scene) {
 function tide(s: Scene) {
   const { ctx, width: w, height: h, time: t, energy, beat, accent, pearl } = s
   const points = Math.min(92, Math.max(36, Math.round(w / 22)))
-  const amplitude = .04 + energy * .027 + beat * .01
+  // Heavy-water swell: rolling motion without sudden vertical snapping on bass hits.
+  // Beat transients shimmer gently along the top crests instead of jerking the whole shoreline.
+  const swell = Math.max(0, Math.min(1, s.swell ?? (energy * 0.55 + beat * 0.12)))
+  const drift = t * 0.56
+  const shimmer = Math.max(0, Math.min(1, beat * 0.38 + swell * 0.35))
   for (let i = 0; i < 6; i++) {
     const color = i % 3 === 0 ? '#84ddec' : i % 3 === 1 ? accent : pearl
+    const layerWeight = 1 - i * 0.1
+    const amplitude = (0.032 + swell * 0.013) * layerWeight
+    const lag = i * 0.82
+    const baseline = 0.815 + i * 0.024 - swell * 0.008 * layerWeight
     ctx.strokeStyle = color
     ctx.fillStyle = color
-    ctx.lineWidth = .9 + (i % 3) * .35
+    ctx.lineWidth = (0.95 + (i % 3) * 0.32) + (i < 2 ? shimmer * 0.42 : 0)
     ctx.beginPath()
     for (let j = 0; j <= points; j++) {
       const u = j / points
-      const y = h * (.81 + i * .025 + amplitude * (
-        Math.sin(u * 8 + i * .74 + t * .61) + .45 * Math.cos(u * 16 - t * .48 + i * .36)
-      ))
+      const primary = Math.sin(u * 7.2 + lag + drift * (1 - i * 0.06))
+      const secondary = 0.38 * Math.cos(u * 13.5 - t * (0.42 - i * 0.025) + i * 0.45)
+      const y = h * (baseline + amplitude * (primary + secondary))
       ctx.lineTo(u * w, y)
     }
-    ctx.globalAlpha = .32 - i * .028
+    ctx.globalAlpha = Math.min(0.6, 0.28 - i * 0.026 + (i < 2 ? shimmer * 0.11 : swell * 0.035))
     ctx.stroke()
     ctx.lineTo(w, h)
     ctx.lineTo(0, h)
     ctx.closePath()
-    ctx.globalAlpha = .044
+    ctx.globalAlpha = 0.042 + swell * 0.012
     ctx.fill()
   }
 }

@@ -1,4 +1,4 @@
-import { LibraryBig, RotateCw, Shuffle } from 'lucide-react'
+import { Download, LibraryBig, RotateCw, Shuffle } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { myTracksKey } from '../app/library'
 import { ActionButton, Button } from '../components/controls'
@@ -7,6 +7,7 @@ import { EmptyState, TrackListSkeleton } from '../components/cards'
 import { IconPlay } from '../components/Icons'
 import { PageHeader } from '../components/PageHeader'
 import { TrackList } from '../components/TrackList'
+import { confirmAndDownloadTracks } from '../lib/downloads'
 import { filterTracks, formatLongDuration, pluralRu } from '../lib/format'
 import { useAllPages, useRefetchOnFocus } from '../lib/hooks'
 import { usePlayer } from '../player/store'
@@ -41,6 +42,9 @@ export function Library() {
           </ActionButton>
           <ActionButton label="Перемешать" disabled={!playable.length} onClick={() => usePlayer.getState().playList(shown, 0, { shuffle: true })}>
             <Shuffle size={17} aria-hidden />
+          </ActionButton>
+          <ActionButton label="Скачать все" disabled={!playable.length} onClick={() => confirmAndDownloadTracks(shown, 'Моя музыка')}>
+            <Download size={16} aria-hidden />
           </ActionButton>
           <ActionButton label="Обновить список" disabled={q.isFetching} onClick={() => void q.refetch()}>
             <RotateCw size={16} className={q.isFetching && !q.isLoading ? s.spin : undefined} aria-hidden />

@@ -712,7 +712,7 @@
 .macroLabel { color: #cecfdf; font: 480 12px/17px var(--font); }
 .macroLabelWrap { gap: 5px; }
 .macroIcon { color: #b2b4ca; }
-.macroCard [role='slider'], .preampSlider [role='slider'] { width: calc(100% - 12px); margin-inline: 6px; }
+.macroCard [role='slider'], .preampSlider [role='slider'], .speedSlider [role='slider'] { width: calc(100% - 12px); margin-inline: 6px; }
 .responseHead { margin: 2px 3px -7px; display: flex; align-items: center; gap: 12px; font: 480 12px/18px var(--font); color: #b4b6c7; }
 .responseHead > :first-child { color: #f1f2fb; font-weight: 580; }
 .headroom { margin-left: auto; color: var(--accent-text); font-variant-numeric: tabular-nums; }
@@ -728,18 +728,227 @@
 .preampLabel, .preampVal, .autoGainBtn { font: 500 13px/17px var(--font); }
 .autoGainBtn { height: 34px; border-radius: 11px; }
 .footer { gap: 17px; }
+/* ── Tempo & Speed Effects Bar ───────────────────────────────── */
+
+.speedBar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #ffffff07;
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.08);
+  transition:
+    background-color 180ms var(--ease-out),
+    box-shadow 180ms var(--ease-out);
+}
+
+.speedBar[data-active] {
+  background: color-mix(in oklab, var(--accent, #ff375f) 8%, rgba(255, 255, 255, 0.04));
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--accent, #ff375f) 34%, rgba(255, 255, 255, 0.08));
+}
+
+.speedHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+
+.speedTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 580 12px/16px var(--font);
+  color: #f1f2fb;
+  white-space: nowrap;
+}
+
+.speedTitle svg {
+  color: #b2b4ca;
+  transition: color 160ms var(--ease-out);
+}
+
+.speedBar[data-active] .speedTitle svg {
+  color: var(--accent-text);
+}
+
+.speedNote {
+  font: 500 11px/15px var(--font);
+  color: rgba(255, 209, 136, 0.86);
+  text-align: right;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.speedControls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.speedBar[data-disabled] .speedControls {
+  opacity: 0.44;
+  filter: saturate(0.45);
+}
+
+.speedPresets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.speedPresetPill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 9.5px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.085);
+  color: #d5d6e1;
+  font: 550 12px/1 var(--font);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+
+.speedPresetPill:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  color: #ffffff;
+}
+
+.speedPresetPill:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.speedPresetPill:disabled {
+  cursor: not-allowed;
+}
+
+.speedPresetPill[data-active] {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-text) 52%, transparent);
+  color: #ffffff;
+}
+
+.speedPresetPill[data-active] svg {
+  color: var(--accent-text);
+}
+
+.speedPresetRate {
+  font: 500 11px/1 var(--font);
+  font-variant-numeric: tabular-nums;
+  color: rgba(235, 235, 245, 0.58);
+}
+
+.speedPresetPill[data-active] .speedPresetRate {
+  color: color-mix(in oklab, var(--accent-text) 58%, #ffffff);
+}
+
+.speedSliderRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 200px;
+  min-width: 0;
+}
+
+.speedSliderWrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1;
+  min-width: 112px;
+}
+
+.speedSlider {
+  flex: 1;
+  min-width: 72px;
+}
+
+.speedVal {
+  min-width: 39px;
+  text-align: right;
+  font: 600 12px/16px var(--font);
+  color: var(--label-2);
+  font-variant-numeric: tabular-nums;
+  transition: color 140ms var(--ease-out);
+}
+
+.speedVal[data-accent] {
+  color: color-mix(in oklab, var(--accent, #ff375f) 42%, #ffffff);
+}
+
+.pitchBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 29px;
+  padding: 0 9.5px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.055);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  color: rgba(235, 235, 245, 0.68);
+  font: 550 12px/1 var(--font);
+  white-space: nowrap;
+  cursor: pointer;
+  flex: none;
+  transition:
+    background-color 140ms var(--ease-out),
+    color 140ms var(--ease-out),
+    box-shadow 140ms var(--ease-out),
+    transform 100ms var(--ease-out);
+}
+
+.pitchBtn:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.11);
+  color: #ffffff;
+}
+
+.pitchBtn:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.pitchBtn:disabled {
+  cursor: not-allowed;
+}
+
+.pitchBtn[data-on] {
+  background: color-mix(in oklab, var(--accent, #ff375f) 20%, rgba(255, 255, 255, 0.05));
+  box-shadow: inset 0 0 0 0.5px color-mix(in oklab, var(--accent, #ff375f) 48%, transparent);
+  color: color-mix(in oklab, var(--accent, #ff375f) 32%, #ffffff);
+}
+
 @media (max-height: 735px) {
-  .popover { gap: 10px; padding: 14px 17px; }
-  .presetPill { height: 34px; }
-  .stage { height: 164px; }
-  .macroCard { padding-block: 9px 5px; gap: 1px; }
+  .popover { gap: 9px; padding: 13px 17px; }
+  .presetPill { height: 32px; }
+  .stage { height: 150px; }
+  .macroCard { padding-block: 8px 5px; gap: 1px; }
   .macroTop { gap: 3px; }
   .responseHead { margin-top: 0; margin-bottom: -4px; }
+  .speedBar { padding: 8px 11px; gap: 6px; }
+  .speedPresetPill, .pitchBtn { height: 27px; }
 }
 @media (max-width: 650px) {
   .macroIcon, .presetMark { display: none; }
   .presetPill { justify-content: center; padding-inline: 6px; font-size: 11.5px; }
   .macroCard { padding-inline: 9px; }
+}
+@media (max-width: 590px) {
+  .speedPresets { width: 100%; }
+  .speedPresetPill { flex: 1; justify-content: center; padding-inline: 7px; }
+  .speedSliderRow { flex-basis: 100%; }
 }
 @media (max-width: 530px) {
   .macrosGrid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -758,7 +967,7 @@
 }
 .popover[data-compact] {
   padding: 15px 16px 14px;
-  gap: 11px;
+  gap: 10px;
 }
 .popover[data-compact] .macroIcon,
 .popover[data-compact] .presetMark,
@@ -776,4 +985,20 @@
 .popover[data-compact] .macrosGrid,
 .popover[data-compact] .presetsRow {
   grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.popover[data-compact] .speedBar {
+  padding: 8px 10px;
+  gap: 6px;
+}
+.popover[data-compact] .speedPresets {
+  width: 100%;
+}
+.popover[data-compact] .speedPresetPill {
+  flex: 1;
+  justify-content: center;
+  padding-inline: 7px;
+  font-size: 11.5px;
+}
+.popover[data-compact] .speedSliderRow {
+  flex-basis: 100%;
 }

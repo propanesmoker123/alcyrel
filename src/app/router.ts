@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { serviceOf, type ServiceId, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type ServiceId, type Track } from '../vk/models'
 
 export type Route =
   | { name: 'home' }
@@ -39,6 +39,7 @@ export type Route =
   /** «Моё»: Alcyrel's own albums, across services */
   | { name: 'albums' }
   | { name: 'album'; id: string }
+  | { name: 'downloads' }
 
 /** Which service a page belongs to; null for the shared ones («Моё», settings). */
 export function routeService(r: Route): ServiceId | null {
@@ -50,7 +51,7 @@ export function routeService(r: Route): ServiceId | null {
 }
 
 function isMine(r: Route) {
-  return ['albums', 'album', 'recent', 'all-search', 'saved-queues', 'stats'].includes(r.name)
+  return ['albums', 'album', 'recent', 'all-search', 'saved-queues', 'stats', 'downloads'].includes(r.name)
 }
 
 /** Where a page sits on the rail: «Моё», a service, or nowhere (settings). */
@@ -61,6 +62,9 @@ export function routeSection(r: Route): 'mine' | ServiceId | null {
 
 /** Where a tap on a track's artist goes: their Spotify/SoundCloud/YouTube profile, or the VK artist page. */
 export function artistRoute(t: Track, a: { id?: string; name: string } | undefined = t.artists[0]): Route {
+  if (isLocalTrack(t)) {
+    return { name: 'all-search', q: a?.name ?? t.artist }
+  }
   if (serviceOf(t) === 'youtube') {
     const cid = a?.id ?? t.channelId
     if (cid) return { name: 'yt-channel', id: cid, title: a?.name ?? t.artist }

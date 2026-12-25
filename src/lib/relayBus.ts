@@ -1,11 +1,10 @@
 import { schnorr } from '@noble/secp256k1'
-import { seal, signedEvent, unseal } from '../together/seal'
+import { seal, signedEvent, unseal, type EventKeys } from '../together/seal'
 import { serverNow } from './serverTime'
 
 /**
- * Sealed, signed ephemeral events in one topic over a handful of public Nostr relays — the
- * plumbing listening together and the device remote share: connect (and reconnect with
- * backoff), ask for the topic, open each message once whichever relay brought it.
+ * Sealed, signed ephemeral events for shared listening and device control. A single set of
+ * relay connections can carry several topics, each with its own key and replay history.
  */
 
 /** Ephemeral kind (20000–29999): relays pass such events on and do not keep them. */
@@ -15,16 +14,27 @@ const OPEN = 1
 const MAX_CONTENT = 16 * 1024
 const SEEN_LIMIT = 600
 
-export interface RelayBusOptions {
+interface RelayOptions {
   relays: string[]
   WebSocketImpl?: typeof WebSocket
+  /** A relay connected and was asked for the topics. */
+  onOpen?(): void
+}
+
+export interface RelayBusOptions extends RelayOptions {
   /** The tag events go out and are asked for under. */
   topic: string
   key: CryptoKey
   /** Every message that opened with `key`, once. */
   onData(data: unknown): void
-  /** A relay connected and was asked for the topic. */
-  onOpen?(): void
+}
+
+export interface RelayGroupOptions extends RelayOptions {
+  /** Each pairing has a unique private topic and a separate encryption key. */
+  channels: ReadonlyMap<string, CryptoKey>
+  /** Outgoing invitations share sockets without subscribing to another account's inbox. */
+  publishOnly?: ReadonlyMap<string, CryptoKey>
+  onData(topic: string, data: unknown): void
 }
 
 export interface RelayBus {
@@ -34,21 +44,40 @@ export interface RelayBus {
   close(): void
 }
 
+export interface RelayGroup extends Omit<RelayBus, 'publish'> {
+  publish(topic: string, data: unknown): Promise<void>
+}
+
+interface Channel {
+  key: CryptoKey
+  signer?: EventKeys
+  seen: Set<string>
+}
+
 const randomHex = (bytes: number) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (b) => b.toString(16).padStart(2, '0')).join('')
 
 export function openRelayBus(o: RelayBusOptions): RelayBus {
+  const group = openChannels({
+    ...o,
+    channels: new Map([[o.topic, o.key]]),
+    onData: (_, data) => o.onData(data),
+  }, o.topic)
+  return { ...group, publish: (data) => group.publish(o.topic, data) }
+}
+
+export function openRelayGroup(o: RelayGroupOptions): RelayGroup {
+  return openChannels(o)
+}
+
+/** The original single-topic transport also accepts relays that omit tags. */
+function openChannels(o: RelayGroupOptions, singleTopic?: string): RelayGroup {
   const WebSocketImpl = o.WebSocketImpl ?? globalThis.WebSocket
-  const keys = schnorr.keygen()
+  const channels = new Map<string, Channel>()
+  for (const [topic, key] of o.channels) channels.set(topic, { key, seen: new Set() })
   const subId = `n${randomHex(4)}`
   const sockets = new Set<WebSocket>()
   const timers = new Set<ReturnType<typeof setTimeout>>()
-  const seen = new Set<string>()
   let closed = false
-
-  const remember = (id: string) => {
-    seen.add(id)
-    if (seen.size > SEEN_LIMIT) seen.delete(seen.values().next().value!)
-  }
 
   const schedule = (fn: () => void, ms: number) => {
     if (closed) return
@@ -70,7 +99,10 @@ export function openRelayBus(o: RelayBusOptions): RelayBus {
   // Only live events (`limit: 0`), and no `since`: relays hold live events to it too, so a clock a
   // little ahead of another device's would stop hearing that device while still being heard by it.
   // Freshness is the envelope's job, with its wide window.
-  const subscribe = (ws: WebSocket) => safeSend(ws, JSON.stringify(['REQ', subId, { kinds: [KIND], '#x': [o.topic], limit: 0 }]))
+  const subscription = JSON.stringify(['REQ', subId, { kinds: [KIND], '#x': [...channels.keys()], limit: 0 }])
+  const outbound = new Map<string, Channel>()
+  for (const [topic, key] of o.publishOnly ?? []) outbound.set(topic, { key, seen: new Set() })
+  const subscribe = (ws: WebSocket) => safeSend(ws, subscription)
 
   const connect = (url: string, attempt = 0) => {
     if (closed) return
@@ -115,26 +147,37 @@ export function openRelayBus(o: RelayBusOptions): RelayBus {
       }, 5000)
     }
     if (frame[0] !== 'EVENT' || frame[1] !== subId) return
-    const event = frame[2] as { content?: unknown } | undefined
+    const event = frame[2] as { content?: unknown; tags?: unknown } | undefined
     const content = event?.content
     if (typeof content !== 'string' || content.length > MAX_CONTENT) return
+    const tags = event?.tags
+    const tag = Array.isArray(tags) && tags.length === 1 ? tags[0] : null
+    const topic = singleTopic ?? (Array.isArray(tag) && tag[0] === 'x' ? tag[1] : undefined)
+    if (typeof topic !== 'string') return
+    const channel = channels.get(topic)
+    if (!channel) return
+    const { key, seen } = channel
     // The same sealed message comes from every relay, and could be re-posted: one look only.
     // Record the nonce ONLY after AES-GCM authentication succeeds so forged frames cannot poison `seen`.
     const nonce = content.slice(0, 16)
     if (seen.has(nonce)) return
-    const data = await unseal(o.key, content)
+    const data = await unseal(key, content)
     if (closed || data === null) return
     if (seen.has(nonce)) return
-    remember(nonce)
-    o.onData(data)
+    seen.add(nonce)
+    if (seen.size > SEEN_LIMIT) seen.delete(seen.values().next().value!)
+    o.onData(topic, data)
   }
 
-  for (const url of o.relays) connect(url)
+  if (channels.size) for (const url of o.relays) connect(url)
 
   return {
-    publish: async (data) => {
-      if (closed) return
-      const event = await signedEvent(keys, KIND, o.topic, await seal(o.key, data), Math.floor(serverNow() / 1000))
+    publish: async (topic, data) => {
+      const channel = channels.get(topic) ?? outbound.get(topic)
+      if (closed || !channel) return
+      // Avoid publishing one public signing identity across all a user's friends.
+      channel.signer ??= schnorr.keygen()
+      const event = await signedEvent(channel.signer, KIND, topic, await seal(channel.key, data), Math.floor(serverNow() / 1000))
       if (closed) return
       const frame = JSON.stringify(['EVENT', event])
       for (const ws of sockets) safeSend(ws, frame)
@@ -142,6 +185,8 @@ export function openRelayBus(o: RelayBusOptions): RelayBus {
     up: () => [...sockets].some((ws) => ws.readyState === OPEN),
     close: () => {
       closed = true
+      channels.clear()
+      outbound.clear()
       for (const t of timers) clearTimeout(t)
       timers.clear()
       for (const ws of sockets) {

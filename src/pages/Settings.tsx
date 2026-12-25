@@ -38,6 +38,7 @@ import { onlineDevices } from '../connect/logic'
 import { toast } from '../app/toast'
 import { Button, IconButton, Spinner, Switch } from '../components/controls'
 import { HotkeyInput } from '../components/HotkeyInput'
+import { ObsOverlaySettings } from '../components/ObsOverlaySettings'
 import { PageHeader } from '../components/PageHeader'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { Slider } from '../components/Slider'
@@ -64,6 +65,8 @@ import {
   type WallpaperConfig,
 } from '../lib/settings'
 import { isTauri } from '../lib/tauri'
+import { getDiscordRpcStatus } from '../lib/discordRpc'
+import { getDefaultDownloadDir, revealDownload } from '../lib/downloads'
 import { deleteWallpaper, listWallpapers, pickWallpaper, wallpaperKind, wallpaperUrl } from '../lib/wallpaper'
 import { useUpdates } from '../lib/updates'
 import { clearCatalogSnapshotsOnly, readCacheUsageBytes } from '../lib/warmCache'
@@ -128,6 +131,115 @@ function Row({ title, sub, stacked, children }: { title: string; sub?: ReactNode
       </div>
       {children}
     </div>
+  )
+}
+
+function DiscordRpcRow() {
+  const enabled = useSettings((x) => x.discordRpc)
+  const togetherButton = useSettings((x) => x.discordRpcTogether)
+  const update = useSettings((x) => x.update)
+  const [status, setStatus] = useState<{ configured: boolean; connected: boolean } | null>(null)
+  const desktop = isTauri()
+
+  useEffect(() => {
+    if (!desktop || !enabled) {
+      setStatus(null)
+      return
+    }
+    let alive = true
+    void getDiscordRpcStatus()
+      .then((res) => {
+        if (alive) setStatus(res)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [desktop, enabled])
+
+  const sub = !desktop
+    ? 'Доступно в приложении для Windows'
+    : !enabled
+      ? 'Показывать текущий трек в профиле Discord'
+      : status?.connected
+        ? 'Подключено к Discord — текущий трек отображается в профиле'
+        : 'Показывает текущий трек в профиле Discord, когда приложение запущено'
+
+  return (
+    <>
+      <Row title="Статус в Discord" sub={sub}>
+        <Switch label="Статус в Discord" checked={enabled} onChange={(v) => update({ discordRpc: v })} />
+      </Row>
+      {desktop && enabled && (
+        <Row
+          title="Кнопка «Слушать вместе» в Discord"
+          sub="Пока вы ведёте открытую комнату по коду, друзья в Discord смогут подключиться в один клик. Комнаты «только для друзей» не публикуются"
+        >
+          <Switch
+            label="Кнопка «Слушать вместе» в Discord"
+            checked={togetherButton}
+            onChange={(v) => update({ discordRpcTogether: v })}
+          />
+        </Row>
+      )}
+    </>
+  )
+}
+
+function DownloadDirRow() {
+  const downloadDir = useSettings((x) => x.downloadDir)
+  const update = useSettings((x) => x.update)
+  const [defaultDir, setDefaultDir] = useState('')
+  const desktop = isTauri()
+
+  useEffect(() => {
+    if (!desktop) return
+    let alive = true
+    void getDefaultDownloadDir()
+      .then((dir) => {
+        if (alive) setDefaultDir(dir)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+    }
+  }, [desktop])
+
+  const shownPath = downloadDir || defaultDir || 'Музыка\\Alcyrel'
+
+  const pickDir = async () => {
+    if (!desktop) return
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog')
+      const picked = await open({
+        directory: true,
+        multiple: false,
+        defaultPath: downloadDir || defaultDir || undefined,
+      })
+      if (typeof picked === 'string' && picked.trim()) {
+        update({ downloadDir: picked.trim() })
+      }
+    } catch (e) {
+      toast(`Не удалось выбрать папку: ${String(e)}`, 'error')
+    }
+  }
+
+  return (
+    <Row title="Папка загрузок" sub={shownPath}>
+      <div className={s.rowButtons}>
+        <Button disabled={!desktop} onClick={() => void pickDir()}>
+          Выбрать
+        </Button>
+        <Button disabled={!desktop} onClick={() => void revealDownload()}>
+          <FolderOpen size={15} /> Открыть
+        </Button>
+        {downloadDir && (
+          <Button onClick={() => update({ downloadDir: '' })}>
+            <RotateCcw size={14} /> Сбросить
+          </Button>
+        )}
+      </div>
+    </Row>
   )
 }
 
@@ -819,9 +931,17 @@ export function SettingsPage() {
               <Row title="Закрывать в трей" sub="Музыка продолжит играть после закрытия окна">
                 <Switch label="Закрывать в трей" checked={st.closeToTray} onChange={(v) => st.update({ closeToTray: v })} />
               </Row>
+              <Row title="Приглашения от друзей VK" sub="Получать приглашения слушать вместе в Alcyrel и в трее">
+                <Switch label="Приглашения от друзей VK" checked={st.friendInvitations} onChange={(v) => st.update({ friendInvitations: v })} />
+              </Row>
               <Row title="Транслировать трек в статус VK">
                 <Switch label="Транслировать трек в статус VK" checked={st.broadcastStatus} onChange={(v) => st.update({ broadcastStatus: v })} />
               </Row>
+              <DiscordRpcRow />
+            </Group>
+
+            <Group title="Загрузки" note="Скачивание аудиофайлов доступно для VK Музыки и SoundCloud">
+              <DownloadDirRow />
             </Group>
 
             <Group title="Остров мини-плеера">
@@ -890,6 +1010,10 @@ export function SettingsPage() {
               <Row title="Скрывать в полноэкранных играх и видео">
                 <Switch label="Скрывать в полноэкранных играх и видео" checked={st.island.hideInFullscreen} onChange={(v) => st.updateIsland({ hideInFullscreen: v })} />
               </Row>
+            </Group>
+
+            <Group title="Остров для стримеров (OBS)">
+              <ObsOverlaySettings value={st.obsOverlay} onChange={(patch) => st.updateObsOverlay(patch)} onToast={toast} />
             </Group>
           </>
         )}

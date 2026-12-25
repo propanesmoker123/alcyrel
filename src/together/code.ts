@@ -28,6 +28,13 @@ export function normalizeCode(input: string): string | null {
 
 export const inviteText = (code: string) => `Слушаем вместе в Alcyrel. Код: ${code}`
 
+/** Only accept a bare code or the complete Alcyrel invitation, never a code embedded in other text. */
+export function codeFromInvite(input: string): string | null {
+  const code = input.trim().replace(/^Слушаем\s+вместе\s+в\s+Alcyrel\s*\.\s*Код\s*:\s*/i, '')
+  if (!/^[a-z0-9]{4}(?:[\s-]*[a-z0-9]{4}){3}$/i.test(code)) return null
+  return normalizeCode(code)
+}
+
 /** What the relays see instead of the code: the first 16 hex digits of its SHA-256. */
 export async function roomIdFor(code: string): Promise<string> {
   const canonical = (normalizeCode(code) ?? code).replace(/-/g, '')

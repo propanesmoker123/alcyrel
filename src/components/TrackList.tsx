@@ -10,7 +10,7 @@ import { formatTime } from '../lib/format'
 import { usePlayer, type QueueSource } from '../player/store'
 import { unplayableHint, useScSession } from '../sc/session'
 import { useSpotifySession } from '../spotify/session'
-import { serviceOf, type Playlist, type Track } from '../vk/models'
+import { isLocalTrack, serviceOf, type Playlist, type Track } from '../vk/models'
 import { Artwork } from './Artwork'
 import { EqualizerBars, IconButton } from './controls'
 import c from './cards.module.css'
@@ -28,6 +28,9 @@ const playClick = (e: MouseEvent) => e.detail <= 1 && !tappedButton(e)
 
 export function ArtistLinks({ track }: { track: Track }) {
   const push = useRouter((r) => r.push)
+  if (track.artists.length === 0) {
+    return <span className="truncate" style={{ display: 'block' }}>{track.artist}</span>
+  }
   return (
     <span className="truncate" style={{ display: 'block' }}>
       {track.artists.map((a, i) => (
@@ -126,7 +129,7 @@ const Row = memo(function Row({ track, index, top, isCurrent, isPlaying, showAlb
             <span className="truncate">{track.title}</span>
             {track.subtitle && <span className="truncate" style={{ color: 'var(--label-3)', flexShrink: 2 }}>{track.subtitle}</span>}
             {track.explicit && <span className={s.explicit} aria-label="Нецензурное">E</span>}
-            {markService && <ServiceLogo id={serviceOf(track)} size={14} />}
+            {markService && !isLocalTrack(track) && <ServiceLogo id={serviceOf(track)} size={14} />}
           </div>
           <div className={s.artists}>
             <ArtistLinks track={track} />
@@ -137,20 +140,23 @@ const Row = memo(function Row({ track, index, top, isCurrent, isPlaying, showAlb
         <div className={s.note}>{note}</div>
       ) : showAlbum && (
         <div className={`${s.album} truncate`}>
-          {track.album && (
-            <button
-              type="button"
-              onClick={() =>
-                push(
-                  track.album!.spotifyId
-                    ? { name: 'spotify-playlist', id: track.album!.spotifyId, kind: 'album', title: track.album!.title }
-                    : { name: 'playlist', ownerId: track.album!.ownerId, id: track.album!.id, accessKey: track.album!.accessKey },
-                )
-              }
-            >
-              {track.album.title}
-            </button>
-          )}
+          {track.album &&
+            (isLocalTrack(track) ? (
+              <span>{track.album.title}</span>
+            ) : (
+              <button
+                type="button"
+                onClick={() =>
+                  push(
+                    track.album!.spotifyId
+                      ? { name: 'spotify-playlist', id: track.album!.spotifyId, kind: 'album', title: track.album!.title }
+                      : { name: 'playlist', ownerId: track.album!.ownerId, id: track.album!.id, accessKey: track.album!.accessKey },
+                  )
+                }
+              >
+                {track.album.title}
+              </button>
+            ))}
         </div>
       )}
       <div className={s.trail}>

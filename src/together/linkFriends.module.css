@@ -1,0 +1,140 @@
+.tools, .search, .identity, .row, .status, .paired, .link {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.tools { margin-left: -6px; }
+.tools > button { flex: none; }
+.search {
+  flex: 1;
+  min-width: 0;
+  padding-inline: 12px;
+  height: 38px;
+  border-radius: var(--r-lg);
+  color: var(--label-2);
+  background: var(--fill-4);
+  box-shadow: var(--mat-edge);
+}
+.search:focus-within { box-shadow: inset 0 0 0 1px var(--accent-text); }
+.search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  padding: 0;
+  background: none;
+  color: var(--label);
+}
+.search input::placeholder { color: var(--label-3); }
+.hint, .detail p, .status {
+  margin: 0;
+  color: var(--label-2);
+  font: var(--t-subhead);
+  text-wrap: pretty;
+}
+.status { justify-content: center; }
+.detail [role='alert'], .status[role='alert'] {
+  color: color-mix(in oklab, var(--sys-orange) 60%, white);
+}
+.list {
+  display: grid;
+  gap: 2px;
+  margin: -5px -5px -4px;
+}
+.list .hint { padding: 8px; }
+.row {
+  width: 100%;
+  min-width: 0;
+  padding: 7px 9px 7px 6px;
+  border-radius: var(--r-lg);
+  font: var(--t-headline);
+  text-align: left;
+  transition: background-color var(--dur-1);
+}
+.row:is(:hover, :focus-visible) { background: var(--fill-4); }
+.photo {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 33px;
+  height: 33px;
+  border-radius: 50%;
+  object-fit: cover;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  font: 600 15px/1 var(--font-display);
+}
+.paired, .link {
+  flex: none;
+  margin-left: auto;
+  gap: 5px;
+  font: var(--t-meta);
+  color: var(--accent-text);
+}
+.paired { color: var(--label-2); }
+.paired svg:first-child { color: var(--accent-text); }
+.paired svg:last-child { margin-left: 5px; }
+.row:is(:hover, :focus-visible) .paired svg:last-child { color: color-mix(in oklab, var(--sys-red) 66%, white); }
+
+.detail {
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+  border-radius: var(--r-xl);
+  background: var(--fill-4);
+  box-shadow: var(--mat-edge);
+}
+.identity {
+  font: 590 16px/21px var(--font-display);
+  overflow-wrap: anywhere;
+}
+.digits {
+  padding: 10px 0;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font: 600 29px/36px var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .13em;
+  text-align: center;
+  user-select: all;
+}
+.buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.buttons button {
+  flex: 1 0 auto;
+  height: 40px;
+  padding-inline: 12px;
+}
+
+.notice {
+  position: fixed;
+  top: calc(var(--titlebar-h) + 10px);
+  right: 18px;
+  z-index: 95;
+  width: min(364px, calc(100vw - 36px));
+  max-height: calc(100vh - var(--titlebar-h) - 30px);
+  overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding: 14px;
+  background: linear-gradient(120deg, color-mix(in oklab, var(--accent-base) 12%, #202029), #191920 76%);
+  color: var(--label);
+  border-radius: var(--r-2xl);
+  box-shadow: inset 0 0 0 1px #ffffff18, var(--shadow-float);
+}
+.prompt, .reviewHeader {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: var(--t-headline);
+}
+.prompt > svg, .reviewHeader > svg { flex: none; color: var(--accent-text); }
+.prompt > div { min-width: 0; display: grid; gap: 2px; }
+.prompt span { color: var(--label-2); font: var(--t-footnote); }
+.prompt button, .reviewHeader button { flex: none; margin-left: auto; }
+.prompt button { font-size: 13px; padding: 0 13px; }
