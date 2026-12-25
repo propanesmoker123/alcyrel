@@ -171,7 +171,7 @@ pub async fn proxy_fetch(http: State<'_, Http>, url: String, range: Option<[u64;
             },
         )
         .await
-        .map_err(&fail)?;
+        .map_err(fail)?;
     let status = resp.status();
     if !status.is_success() {
         return Err(fail(format!("HTTP {}", status.as_u16())));
