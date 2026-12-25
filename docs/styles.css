@@ -662,6 +662,111 @@ footer {
 }
 footer p { color: var(--muted); font-size: 15px }
 footer .icon:not(.brand .icon) { width: 14px; height: 14px }
+.footer-note { font-size: 14px; color: var(--muted) }
+.footer-note button { text-decoration: underline; text-underline-offset: 3px; padding-block: 6px }
+.footer-note button:hover { color: var(--ink) }
+
+/* Platform guides */
+.guides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 12px;
+  margin-top: 40px;
+}
+.guides a {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 18px 20px;
+  border: 1px solid var(--edge);
+  border-radius: 16px;
+  color: var(--ink);
+  background: #ffffff06;
+  transition: background .2s, border-color .2s;
+}
+.guides a:hover { background: #ffffff0f; border-color: #ffffff40 }
+.guides .icon:last-child { margin-left: auto; color: var(--muted); width: 17px }
+.guides a:hover .icon:last-child { color: var(--peach) }
+.guide {
+  background-image: radial-gradient(ellipse 52% 440px at 73% 370px, color-mix(in srgb, var(--accent) 21%, transparent), transparent);
+  background-repeat: no-repeat;
+}
+.guide main {
+  padding-bottom: clamp(68px, 8vw, 110px);
+}
+.crumbs { justify-content: flex-start; gap: 14px; margin: 20px 0 42px; font-size: 15px }
+.crumbs span:first-of-type { color: #777682 }
+.crumbs span:last-child { display: flex; align-items: center; gap: 10px; color: var(--ink) }
+.guide-hero, .guide-tip { display: grid; align-items: center; grid-template-columns: 41% 54%; gap: 5% }
+.guide h1 { font-size: clamp(42px, 4.85vw, 68px) }
+.guide h1 span { background-image: linear-gradient(105deg, var(--accent), #fff0dc) }
+.guide .lead { font-size: clamp(17px, 1.5vw, 20px); margin-inline: 0; max-width: 54ch }
+.guide .primary { margin-inline: 0 }
+.guide .meta { font-size: 14px }
+.guide .frame { transition: border-color .2s }
+.guide .frame:hover { background: var(--accent) }
+.guide h2 { font-size: clamp(32px, 3.35vw, 46px) }
+.guide-steps, .related { margin-top: clamp(76px, 8vw, 110px) }
+.guide-steps ol { margin-top: 40px }
+.guide-steps li::before { color: var(--accent) }
+.guide-steps kbd { font-family: inherit }
+.guide-tip {
+  align-items: start;
+  margin-top: 60px;
+  padding-block: 48px;
+  border-block: 1px solid var(--edge);
+}
+.guide-tip h2 { font-size: clamp(28px, 2.8vw, 37px) }
+.guide-tip p + p { margin-top: 16px }
+.related h2 { font-size: clamp(26px, 2.6vw, 34px) }
+.related .guides { margin-top: 26px }
+@media (max-width: 930px) {
+  .guide-hero, .guide-tip { grid-template-columns: minmax(0, 1fr); gap: 32px }
+  .guide h1 { font-size: clamp(38px, 7.7vw, 64px) }
+  .guide-hero .lead { max-width: 48ch }
+  .crumbs { margin: 12px 0 28px }
+  .guide-tip { padding-block: 34px; gap: 18px }
+  .guide-tip h2 { max-width: 24ch }
+}
+@media (max-width: 580px) {
+  .guide .meta { font-size: 13px }
+  .guide h1 { font-size: clamp(32px, 10.1vw, 50px) }
+  .guide-steps ol { margin-top: 28px }
+  .guides { grid-template-columns: 1fr; gap: 8px }
+  .guides a { padding-block: 15px }
+}
+
+/* Keep the consent prompt non-modal and out of the way of the download. */
+#analytics-choice {
+  position: fixed;
+  inset: auto max(14px, 1.5vw) max(14px, env(safe-area-inset-bottom)) auto;
+  z-index: 4;
+  width: min(386px, 100% - 28px);
+  max-height: 65vh;
+  overflow: auto;
+  background: #19181f;
+  border: 1px solid #ffffff24;
+  box-shadow: 0 12px 64px #0009;
+  padding: 19px 21px;
+  border-radius: 21px;
+  font-size: 14px;
+}
+#analytics-choice strong { font-size: 17px; font-weight: 600 }
+#analytics-choice p { margin: 5px 0 0; padding: 0; color: #d3d1db }
+#analytics-choice details { border: none; margin-bottom: 6px }
+#analytics-choice summary { color: var(--peach); padding-block: 10px; font-size: inherit }
+#analytics-choice details[open] { margin-bottom: 16px }
+#analytics-choice div { display: flex; gap: 10px }
+#analytics-choice button {
+  flex: 1;
+  min-height: 42px;
+  border-radius: 12px;
+  background: #ffffff0c;
+  border: 1px solid #ffffff25;
+  font-weight: 500;
+}
+#analytics-choice button[value=yes] { color: #25170f; background: #ffd1b6 }
+#analytics-choice button:hover { border-color: white }
 @media (hover: hover) {
   nav a:hover, .github:hover, .tabs button:hover, p a:hover { color: white; text-decoration-color: currentColor }
   .telegram:hover { color: #68c9ff }

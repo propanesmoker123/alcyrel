@@ -215,11 +215,14 @@
   const viewport = $('dialog .viewport')
   $$('.frame').forEach(button => button.addEventListener('click', () => {
     const source = button.querySelector('img')
-    const width = source.naturalWidth || Number(source.getAttribute('width'))
-    const height = source.naturalHeight || Number(source.getAttribute('height'))
+    const width = Number(source.getAttribute('width'))
+    const height = Number(source.getAttribute('height'))
     dialog.style.setProperty('--original-width', width + 'px')
     dialog.style.setProperty('--ratio', width / height)
-    viewport.replaceChildren(source.cloneNode())
+    const fullSize = new Image(width, height)
+    fullSize.alt = source.alt
+    fullSize.src = source.src
+    viewport.replaceChildren(fullSize)
     dialog.showModal()
   }))
   function setZoom(x = .5, y = .5) {
@@ -290,7 +293,7 @@
     if (!island.contains(event.relatedTarget)) collapse()
   })
 
-  // Cover rectangles (left, top, side) in the original PNGs.
+  // Cover rectangles (left, top, side) in the full-size screenshots.
   const lyrics = $('.hero-window img')
   const vk = $('#view-vk img')
   const tracks = [
@@ -300,17 +303,24 @@
   ]
   let track = 0
   const wave = $('.wave')
-  function showTrack(index) {
-    track = (index + tracks.length) % tracks.length
-    const [title, artist, image, left, top, side] = tracks[track]
+  function syncCover() {
+    const [, , image, left, top, side] = tracks[track]
+    if (!image.currentSrc) return
     const width = Number(image.getAttribute('width'))
     const height = Number(image.getAttribute('height'))
     const x = 100 * left / (width - side)
     const y = 100 * top / (height - side)
+    $('.cover').style.background = `url("${image.currentSrc}") ${x}% ${y}% / ${100 * width / side}% auto no-repeat`
+  }
+  lyrics.addEventListener('load', syncCover)
+  vk.addEventListener('load', syncCover)
+  function showTrack(index) {
+    track = (index + tracks.length) % tracks.length
+    const [title, artist] = tracks[track]
     $('.track strong').textContent = title
     $('.track span').textContent = artist
     $('#track-status').textContent = title + ' — ' + artist
-    $('.cover').style.background = `url("${image.src}") ${x}% ${y}% / ${100 * width / side}% auto no-repeat`
+    syncCover()
     const bars = Array.from({length: 68}, (_, i) => {
       const h = Math.round(2 + Math.random() * 9)
       return 'M' + (i * 4 + 1) + ' ' + (11 - h) + 'v' + (2 * h)
@@ -329,36 +339,4 @@
   })
   $('.island .prev').addEventListener('click', () => showTrack(track - 1))
   $('.island .next').addEventListener('click', () => showTrack(track + 1))
-
-  // Dynamically hydrate latest Windows installer link, version, and file size from GitHub Releases.
-  async function loadLatestRelease() {
-    try {
-      const res = await fetch('https://api.github.com/repos/propanesmokerx/alcyrel/releases/latest', {
-        headers: { Accept: 'application/vnd.github+json' },
-      })
-      if (!res.ok) return
-      const data = await res.json()
-      const asset = Array.isArray(data.assets)
-        ? data.assets.find((a) => typeof a.name === 'string' && /setup\.exe$/i.test(a.name))
-        : null
-      if (!asset?.browser_download_url) return
-
-      const version = String(data.tag_name || '').replace(/^v/i, '') || '0.4.4'
-      const mb = asset.size ? `${(asset.size / (1024 * 1024)).toFixed(1)} МБ` : '4.2 МБ'
-
-      document.querySelectorAll('[data-download-exe]').forEach((el) => {
-        el.setAttribute('href', asset.browser_download_url)
-      })
-      document.querySelectorAll('[data-release-version]').forEach((el) => {
-        el.textContent = `v${version}`
-      })
-      document.querySelectorAll('[data-release-size]').forEach((el) => {
-        el.textContent = mb
-      })
-    } catch {
-      // Fallback links to v0.4.4 stay intact when offline or rate-limited.
-    }
-  }
-
-  loadLatestRelease()
 })()

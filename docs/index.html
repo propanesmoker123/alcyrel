@@ -1,11 +1,10 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Alcyrel (Алсирель) — музыкальный плеер для Windows: VK Музыка, SoundCloud, Spotify и YouTube</title>
-  <meta name="description" content="Бесплатный музыкальный плеер Alcyrel (Алсирель) для Windows с общей очередью VK Музыки, SoundCloud, Spotify и YouTube. Живое караоке, 10-полосный эквалайзер, Остров (Dynamic Island) поверх игр и облегчённый режим.">
-  <meta name="keywords" content="Alcyrel, Алсирель, музыкальный плеер Windows, плеер VK Музыка ПК, SoundCloud плеер Windows, Spotify YouTube плеер, эквалайзер, Dynamic Island Windows, караоке плеер">
+  <title>Alcyrel — бесплатный музыкальный плеер для Windows 10 и 11</title>
+  <meta name="description" content="Скачайте Alcyrel для Windows. Слушайте VK Музыку, SoundCloud, Spotify и YouTube в одной очереди. В плеере есть караоке, эквалайзер и комнаты для друзей.">
   <meta name="robots" content="index, follow">
   <meta name="google-site-verification" content="_0eCG8SFWIEFexwIOSzRcupHkUxye7LZCK0Guf-WCAs">
   <meta name="theme-color" content="#07070b">
@@ -36,7 +35,9 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=a8a8a188">
+  <link rel="stylesheet" href="styles.css?v=20261225">
+  <script defer src="analytics.js"></script>
+  <script defer src="release.js"></script>
 
   <!-- Structured data for Google / Yandex rich results -->
   <script type="application/ld+json">
@@ -126,7 +127,7 @@
       <div class="hero-copy">
         <div class="services" aria-hidden="true"><svg class="icon vk" aria-hidden="true"><use href="#i-vk"/></svg><svg class="icon sc" aria-hidden="true"><use href="#i-sc"/></svg><svg class="icon spotify" aria-hidden="true"><use href="#i-spotify"/></svg><svg class="icon youtube" aria-hidden="true"><use href="#i-youtube"/></svg></div>
         <h1 id="headline">Вся музыка. <span>Один плеер.</span></h1>
-        <p class="lead">VK&nbsp;Музыка, SoundCloud, Spotify и&nbsp;YouTube в&nbsp;одной очереди.</p>
+        <p class="lead">Alcyrel объединяет VK&nbsp;Музыку, SoundCloud, Spotify и&nbsp;YouTube в&nbsp;одной очереди.</p>
         <a id="hero-download" class="primary" data-download-exe href="https://github.com/propanesmokerx/alcyrel/releases/download/v0.4.4/Alcyrel_0.4.4_x64-setup.exe"><svg class="icon" aria-hidden="true"><use href="#i-windows"/></svg>Скачать для Windows</a>
         <p class="meta">Windows 10/11 <b>·</b> <span data-release-version>v0.4.4</span> <b>·</b> <span data-release-size>4.2 МБ</span> <b>·</b> Бесплатно <b>·</b> <a href="https://github.com/propanesmokerx/alcyrel/blob/main/LICENSE" target="_blank" rel="noopener">MIT</a></p>
       </div>
@@ -137,15 +138,16 @@
           <div class="dust"></div>
         </div>
         <button class="frame hero-window" aria-label="Увеличить скриншот плеера" aria-haspopup="dialog">
-          <img src="screenshots/lyrics.png" width="1998" height="1166" fetchpriority="high"
-            alt="«Hennessy &amp; Sailor Moon» в Alcyrel. Справа текст с подсветкой слов, под обложкой волна трека.">
+          <img src="screenshots/lyrics.webp" srcset="screenshots/lyrics-960.webp 960w, screenshots/lyrics.webp 1998w"
+            sizes="(max-width: 760px) 93vw, (max-width: 930px) 89vw, min(1080px, 81vw)" width="1998" height="1166" fetchpriority="high"
+            alt="Плеер Alcyrel для Windows в режиме караоке с подсветкой слов и звуковой волной под обложкой">
         </button>
       </div>
     </section>
 
     <section class="section showcase" id="platforms" aria-labelledby="gallery-heading">
       <div class="wrap">
-        <h2 class="sr-only" id="gallery-heading">Внутри Alcyrel</h2>
+        <h2 class="sr-only" id="gallery-heading">Музыкальные сервисы и функции Alcyrel для Windows</h2>
         <div class="tabs" role="tablist" aria-label="Экраны плеера">
           <button role="tab" id="tab-vk" aria-controls="view-vk" aria-selected="true"><svg class="icon vk" aria-hidden="true"><use href="#i-vk"/></svg>VK Музыка</button>
           <button role="tab" id="tab-sc" aria-controls="view-sc" aria-selected="false" tabindex="-1"><svg class="icon sc" aria-hidden="true"><use href="#i-sc"/></svg>SoundCloud</button>
@@ -157,7 +159,8 @@
         <div class="panels">
           <div class="view" id="view-vk" role="tabpanel" aria-labelledby="tab-vk" style="--accent:#3b82f6">
             <button class="frame" aria-label="Увеличить скриншот — VK Музыка" aria-haspopup="dialog">
-              <img src="screenshots/home.png" width="2002" height="1176" alt="VK Микс, недавние треки и личная библиотека" fetchpriority="low" draggable="false">
+              <img src="screenshots/home.webp" srcset="screenshots/home-960.webp 960w, screenshots/home.webp 2002w"
+                sizes="(max-width: 930px) 90vw, min(840px, 61vw)" loading="lazy" decoding="async" width="2002" height="1176" alt="VK Микс, недавние треки и личная библиотека" fetchpriority="low" draggable="false">
             </button>
             <div class="description">
               <h3>VK Музыка</h3>
@@ -171,7 +174,8 @@
           </div>
           <div class="view" id="view-sc" role="tabpanel" aria-labelledby="tab-sc" style="--accent:#f97316" inert>
             <button class="frame" aria-label="Увеличить скриншот — SoundCloud" aria-haspopup="dialog">
-              <img src="screenshots/soundcloud.png" width="2002" height="1176" alt="Волна «Для вас» и подборки SoundCloud" fetchpriority="low" draggable="false">
+              <img src="screenshots/soundcloud.webp" srcset="screenshots/soundcloud-960.webp 960w, screenshots/soundcloud.webp 2002w"
+                sizes="(max-width: 930px) 90vw, min(840px, 61vw)" loading="lazy" decoding="async" width="2002" height="1176" alt="Волна «Для вас» и подборки SoundCloud" fetchpriority="low" draggable="false">
             </button>
             <div class="description">
               <h3>SoundCloud</h3>
@@ -185,7 +189,8 @@
           </div>
           <div class="view" id="view-spotify" role="tabpanel" aria-labelledby="tab-spotify" style="--accent:#22c55e" inert>
             <button class="frame" aria-label="Увеличить скриншот — Spotify" aria-haspopup="dialog">
-              <img src="screenshots/spotify.png" width="2002" height="1176" alt="Миксы дня и рекомендации Spotify" fetchpriority="low" draggable="false">
+              <img src="screenshots/spotify.webp" srcset="screenshots/spotify-960.webp 960w, screenshots/spotify.webp 2002w"
+                sizes="(max-width: 930px) 90vw, min(840px, 61vw)" loading="lazy" decoding="async" width="2002" height="1176" alt="Миксы дня и рекомендации Spotify" fetchpriority="low" draggable="false">
             </button>
             <div class="description">
               <h3>Spotify</h3>
@@ -199,7 +204,8 @@
           </div>
           <div class="view" id="view-youtube" role="tabpanel" aria-labelledby="tab-youtube" style="--accent:#ef4444" inert>
             <button class="frame" aria-label="Увеличить скриншот — YouTube" aria-haspopup="dialog">
-              <img src="screenshots/youtube.png" width="2002" height="1176" alt="Клипы, категории и мини-плеер YouTube" fetchpriority="low" draggable="false">
+              <img src="screenshots/youtube.webp" srcset="screenshots/youtube-960.webp 960w, screenshots/youtube.webp 2002w"
+                sizes="(max-width: 930px) 90vw, min(840px, 61vw)" loading="lazy" decoding="async" width="2002" height="1176" alt="Клипы, категории и мини-плеер YouTube" fetchpriority="low" draggable="false">
             </button>
             <div class="description">
               <h3>YouTube</h3>
@@ -213,7 +219,8 @@
           </div>
           <div class="view" id="view-queue" role="tabpanel" aria-labelledby="tab-queue" style="--accent:#d99a78" inert>
             <button class="frame" aria-label="Увеличить скриншот — Очередь" aria-haspopup="dialog">
-              <img src="screenshots/nowplaying.png" width="1997" height="1174" alt="«Hennessy &amp; Sailor Moon» и очередь треков справа" fetchpriority="low" draggable="false">
+              <img src="screenshots/nowplaying.webp" srcset="screenshots/nowplaying-960.webp 960w, screenshots/nowplaying.webp 1997w"
+                sizes="(max-width: 930px) 90vw, min(840px, 61vw)" loading="lazy" decoding="async" width="1997" height="1174" alt="«Hennessy &amp; Sailor Moon» и очередь треков справа" fetchpriority="low" draggable="false">
             </button>
             <div class="description">
               <h3>Общая очередь</h3>
@@ -227,7 +234,8 @@
           </div>
           <div class="view" id="view-eq" role="tabpanel" aria-labelledby="tab-eq" style="--accent:#f0607c" inert>
             <button class="frame" aria-label="Увеличить скриншот — Эквалайзер" aria-haspopup="dialog">
-              <img src="screenshots/equalizer.png" width="2002" height="1176" alt="Эквалайзер с десятью полосами и пресетами поверх плеера" fetchpriority="low" draggable="false">
+              <img src="screenshots/equalizer.webp" srcset="screenshots/equalizer-960.webp 960w, screenshots/equalizer.webp 2002w"
+                sizes="(max-width: 930px) 90vw, min(840px, 61vw)" loading="lazy" decoding="async" width="2002" height="1176" alt="Эквалайзер с десятью полосами и пресетами поверх плеера" fetchpriority="low" draggable="false">
             </button>
             <div class="description">
               <h3>Эквалайзер</h3>
@@ -329,9 +337,15 @@
         </li>
         <li>
           <h3>Подключите музыку</h3>
-          <p>В «Настройках» откройте «Аккаунты» и войдите напрямую или через <a href="https://chromewebstore.google.com/detail/jlpjgmlhbphfaicpehpkeonpemkkdjih" target="_blank" rel="noopener">«Alcyrel Мост»</a>.</p>
+          <p>Откройте «Настройки» → «Аккаунты» и выберите сервис. Для входа в YouTube понадобится <a href="/youtube/">расширение для Chrome</a>.</p>
         </li>
       </ol>
+      <nav class="guides" aria-label="Инструкции по подключению">
+        <a href="/vk-music/"><svg class="icon vk" aria-hidden="true"><use href="#i-vk"/></svg>VK Музыка<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></a>
+        <a href="/soundcloud/"><svg class="icon sc" aria-hidden="true"><use href="#i-sc"/></svg>SoundCloud<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></a>
+        <a href="/spotify/"><svg class="icon spotify" aria-hidden="true"><use href="#i-spotify"/></svg>Spotify<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></a>
+        <a href="/youtube/"><svg class="icon youtube" aria-hidden="true"><use href="#i-youtube"/></svg>YouTube<svg class="icon" aria-hidden="true"><use href="#i-next"/></svg></a>
+      </nav>
     </section>
 
     <section class="section wrap faq" id="faq" aria-labelledby="faq-heading">
@@ -347,7 +361,7 @@
         </details>
         <details>
           <summary>Обязательно ли устанавливать «Alcyrel Мост»?</summary>
-          <p>Нет. Войдите в окне сервиса или используйте <a href="https://chromewebstore.google.com/detail/jlpjgmlhbphfaicpehpkeonpemkkdjih" target="_blank" rel="noopener">расширение</a>. По вашему запросу оно передаёт сеанс в плеер через Chrome Native Messaging.</p>
+          <p>Для VK Музыки, SoundCloud и Spotify можно войти в окне приложения. Для подключения аккаунта YouTube установите <a href="https://chromewebstore.google.com/detail/jlpjgmlhbphfaicpehpkeonpemkkdjih" target="_blank" rel="noopener">«Alcyrel Мост»</a>. По вашему запросу расширение передаст сеанс из Chrome в плеер.</p>
         </details>
         <details>
           <summary>Почему появляется предупреждение SmartScreen?</summary>
@@ -381,7 +395,10 @@
       <a href="https://chromewebstore.google.com/detail/jlpjgmlhbphfaicpehpkeonpemkkdjih" target="_blank" rel="noopener">Alcyrel Мост <svg class="icon" aria-hidden="true"><use href="#i-out"/></svg></a>
       <a href="https://github.com/propanesmokerx/alcyrel/blob/main/LICENSE" target="_blank" rel="noopener">Лицензия MIT</a>
     </nav>
-    <p>Alcyrel — независимый проект с открытым кодом.</p>
+    <div class="footer-note">
+      <p>Alcyrel — независимый проект с открытым кодом.</p>
+      <button type="button" data-privacy hidden>Настройки cookie</button>
+    </div>
   </footer>
 
   <dialog aria-label="Скриншот Alcyrel">
@@ -391,6 +408,6 @@
     </div>
     <div class="viewport" tabindex="0" role="region" aria-label="Просмотр скриншота"></div>
   </dialog>
-  <script src="app.js"></script>
+  <script src="app.js?v=20261225"></script>
 </body>
 </html>
