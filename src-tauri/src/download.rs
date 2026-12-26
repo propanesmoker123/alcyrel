@@ -500,7 +500,7 @@ pub fn parse_hex_iv(raw: &str) -> Result<[u8; 16], String> {
     }
     let padded = format!("{hex:0>32}");
     let mut iv = [0u8; 16];
-    for (idx, chunk) in padded.as_bytes().chunks_exact(2).enumerate() {
+    for (idx, chunk) in padded.as_bytes().as_chunks::<2>().0.iter().enumerate() {
         let s = std::str::from_utf8(chunk).map_err(|_| "Некорректный IV в HLS-плейлисте")?;
         iv[idx] = u8::from_str_radix(s, 16).map_err(|_| "Некорректный IV в HLS-плейлисте")?;
     }
@@ -1126,11 +1126,11 @@ fn decode_id3_text(payload: &[u8]) -> Option<String> {
                 _ => (true, raw),
             };
             let mut units = Vec::with_capacity(body.len() / 2);
-            for chunk in body.chunks_exact(2) {
+            for &chunk in body.as_chunks::<2>().0 {
                 let u = if le {
-                    u16::from_le_bytes([chunk[0], chunk[1]])
+                    u16::from_le_bytes(chunk)
                 } else {
-                    u16::from_be_bytes([chunk[0], chunk[1]])
+                    u16::from_be_bytes(chunk)
                 };
                 if u == 0 {
                     break;
@@ -1141,8 +1141,8 @@ fn decode_id3_text(payload: &[u8]) -> Option<String> {
         }
         0x02 => {
             let mut units = Vec::with_capacity(raw.len() / 2);
-            for chunk in raw.chunks_exact(2) {
-                let u = u16::from_be_bytes([chunk[0], chunk[1]]);
+            for &chunk in raw.as_chunks::<2>().0 {
+                let u = u16::from_be_bytes(chunk);
                 if u == 0 {
                     break;
                 }
