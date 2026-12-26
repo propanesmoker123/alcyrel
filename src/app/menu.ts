@@ -32,7 +32,11 @@ export const useMenu = create<MenuState>((set) => ({
 }))
 
 /** Opens a context menu at the pointer (or under the clicked button). */
-export function showMenu(e: { clientX: number; clientY: number; currentTarget?: EventTarget | null; type?: string }, items: MenuItem[]) {
+export function showMenu(
+  e: { clientX: number; clientY: number; currentTarget?: EventTarget | null; type?: string; preventDefault?: () => void },
+  items: MenuItem[],
+) {
+  if (e.type === 'contextmenu') e.preventDefault?.()
   let x = e.clientX
   let y = e.clientY
   const el = e.currentTarget as HTMLElement | null

@@ -1,22 +1,27 @@
-import { useQuery } from '@tanstack/react-query'
-import { ChevronRight, Headphones, UserRoundPlus } from 'lucide-react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { ChevronRight, Headphones, Unlink, UserRoundPlus } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useFriends } from '../app/friends'
 import { useSession } from '../app/session'
-import { Button, Switch } from '../components/controls'
+import { toast } from '../app/toast'
+import { Button } from '../components/controls'
+import { getMeId } from '../vk/api'
+import type { Friend } from '../vk/models'
 import { friendsTransport } from './friendAccess'
 import { watchFriends, type FriendRoom } from './friendRooms'
-import { loadLinks } from './links'
+import { Avatar } from './LinkFriends'
+import { forgetLink, loadLinks } from './links'
 import type { PairLink } from './pairing'
-import { joinSession, leaveSession, startHosting, useTogether } from './session'
+import { joinSession, useTogether } from './session'
 import s from './together.module.css'
 
 export const useVkAccount = () => useSession(state => state.phase === 'ready' ? state.user?.id ?? 0 : 0)
 
-function useLinks(me: number) {
+export function useLinks(me: number) {
   return useQuery({
     queryKey: ['together-links', me],
     queryFn: () => loadLinks(me),
+    enabled: me > 0,
     gcTime: 0,
     retry: false,
   })
@@ -46,7 +51,7 @@ function LiveFriends({ me, links, only }: { me: number; links: Map<number, PairL
             <div className={s.friendInfo}>
               <span className="truncate">{friend.name}</span>
               <span className={s.track} data-tip={track || undefined}>
-                {track ? (info.playing ? track : 'Пауза · ' + track) : 'Ждём трек VK'}
+                {track ? (info.playing ? track : 'Пауза · ' + track) : 'Трек не выбран'}
               </span>
             </div>
             <Button variant="tinted" disabled={info.full}
@@ -73,33 +78,101 @@ export function FriendStreams({ only }: { only?: number }) {
   return me && !role ? <AvailableRooms key={me} me={me} only={only} /> : null
 }
 
-export function FriendAccess({ me, hosting, manage }: { me: number; hosting: boolean; manage(): void }) {
+/** Live VK friends currently hosting — rendered inside the main Together panel. */
+export function LiveFriendsSection({ me }: { me: number }) {
+  return <AvailableRooms me={me} />
+}
+
+const INLINE_LIMIT = 4
+
+/** Explicit management of paired VK friends with 1-click inline unlinking right in the panel. */
+export function LinkedFriendsSection({ me, manage }: { me: number; manage(): void }) {
+  const client = useQueryClient()
   const links = useLinks(me)
-  const count = links.data?.size ?? 0
+  const friends = useFriends()
+  const [confirmId, setConfirmId] = useState<number | null>(null)
+  const [busyId, setBusyId] = useState<number | null>(null)
+
+  const known = useMemo(() => new Map(friends.data?.map(f => [f.id, f])), [friends.data])
+  const linked: Friend[] = useMemo(
+    () => [...(links.data?.keys() ?? [])].map(id => known.get(id) ?? { id, name: `VK · id${id}`, canSeeAudio: false }),
+    [links.data, known],
+  )
+  const count = linked.length
+
+  const unlink = async (friend: Friend) => {
+    if (getMeId() !== me || busyId !== null) return
+    setBusyId(friend.id)
+    try {
+      await forgetLink(me, friend.id)
+      await client.invalidateQueries({ queryKey: ['together-links', me] })
+      if (getMeId() === me) {
+        setConfirmId(null)
+        toast('Сопряжение удалено', 'removed')
+      }
+    } catch {
+      if (getMeId() === me) toast('Не удалось отвязать друга. Повторите попытку.', 'error')
+    } finally {
+      setBusyId(null)
+    }
+  }
+
   return (
-    <>
-      <div className={s.room} data-hosting={hosting || undefined}>
-        <label className={s.access}>
-          <span>
-            <span className={s.heading}>Доступ для друзей VK</span>
-            <span className={s.hint}>{hosting
-              ? 'Друзья видят ваш трек в Alcyrel и могут войти без кода.'
-              : count ? 'Только подтверждённые друзья увидят трек и смогут войти без кода.'
-                : 'Сначала подтвердите друг друга в Alcyrel. Это нужно сделать один раз.'}</span>
-          </span>
-          <Switch label="Доступ для друзей VK" checked={hosting} disabled={!hosting && !count}
-            onChange={value => { if (value) void startHosting(friendsTransport(me)); else leaveSession() }} />
-        </label>
-        {!hosting && (
-          <button type="button" className={s.manage} onClick={manage}>
-            <UserRoundPlus size={16} />
-            {count ? 'Подтверждённые друзья · ' + count : 'Выбрать друга'}
-            <ChevronRight size={16} />
-          </button>
-        )}
-        {links.isError && <p role="alert" className={s.warning}>Не удалось прочитать список подтверждений.</p>}
+    <section className={s.linkedSection} aria-label="Связанные друзья">
+      <div className={s.linkedHead}>
+        <h4 className={s.sectionTitle}>
+          Связанные друзья
+          {count > 0 && <span className={s.badge}>{count}</span>}
+        </h4>
+        <button type="button" className={s.addFriendBtn} onClick={manage}>
+          <UserRoundPlus size={14} /> Добавить
+        </button>
       </div>
-      {!hosting && links.data && count > 0 && <LiveFriends me={me} links={links.data} />}
-    </>
+      {links.isError && <p role="alert" className={s.warning}>Не удалось прочитать список связанных друзей.</p>}
+      {!links.isError && count === 0 && (
+        <p className={s.hint}>
+          Свяжите друга VK один раз — и подключайтесь к его комнате без кода.
+        </p>
+      )}
+      {!links.isError && count > 0 && (
+        <ul className={s.linkedList}>
+          {linked.slice(0, INLINE_LIMIT).map(friend => {
+            const confirming = confirmId === friend.id
+            const busy = busyId === friend.id
+            return (
+              <li key={friend.id} className={s.linkedRow}>
+                <Avatar friend={friend} />
+                <span className="truncate">{friend.name}</span>
+                {confirming ? (
+                  <div className={s.confirmGroup}>
+                    <button type="button" className={s.inlineCancel} disabled={busy} onClick={() => setConfirmId(null)}>
+                      Отмена
+                    </button>
+                    <button type="button" className={s.inlineDanger} disabled={busy} onClick={() => void unlink(friend)}>
+                      Отвязать
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    className={s.unlinkBtn}
+                    aria-label={'Отвязать · ' + friend.name}
+                    onClick={() => setConfirmId(friend.id)}
+                  >
+                    <Unlink size={13} /> Отвязать
+                  </button>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {count > INLINE_LIMIT && (
+        <button type="button" className={s.manage} onClick={manage}>
+          Показать всех ({count})
+          <ChevronRight size={15} />
+        </button>
+      )}
+    </section>
   )
 }

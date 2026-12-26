@@ -1,10 +1,21 @@
 import { describe, expect, test } from 'vitest'
 import {
-  canEstimateTail, currentAnchor, GROUP, initialQueueViewport, queueEffectFor, queueOffset, queueOrdinals, queueSlot,
+  canEstimateTail, currentAnchor, GROUP, HEADER, initialQueueViewport, queueEffectFor, queueOffset, queueOrdinals, queueSlot,
   queueViewport, queueWindow, remainingMinutes, ROW, rowTop,
 } from './queuePresentation'
 
 describe('queue geometry', () => {
+  test('the theater queue fits the current and next rows below its sticky header', () => {
+    // At 1220 × 790 the 236 px dock also contains a 46 px tab strip.
+    for (const pos of [0, 1, 4, 1500]) {
+      const history = { pos, top: 0, height: 190, screen: 790 }
+      const initial = initialQueueViewport(pos, 790, history, true)
+      expect(initial).toEqual(queueViewport(currentAnchor(pos, true), 790))
+      const bottom = rowTop(pos + 1, pos) + ROW
+      expect(HEADER + bottom - currentAnchor(pos, true)).toBeLessThanOrEqual(236 - 46)
+    }
+  })
+
   test('counts each real heading once and hits the right slot across the active song', () => {
     for (const count of [1, 2, 20, 61, 1500]) {
       for (const pos of new Set([0, Math.floor(count / 2), count - 1])) {

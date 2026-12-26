@@ -3,8 +3,11 @@
   left: calc(var(--rail-w) + var(--sidebar-w) + 18px);
   bottom: calc(var(--player-h) + 28px);
   z-index: 88;
-  width: min(296px, calc(100vw - 36px));
+  width: min(304px, calc(100vw - 36px));
+  box-sizing: border-box;
+  overflow: hidden;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px;
   padding: 12px 14px;
   border-radius: var(--r-xl);
@@ -37,6 +40,8 @@
   display: flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .icon {
@@ -64,6 +69,7 @@
   flex: 1;
   min-width: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 1px;
 }
 
@@ -104,11 +110,17 @@
 
 .tracks {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 8px;
 }
 
 .item {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+  max-width: 100%;
   gap: 5px;
 }
 
@@ -117,6 +129,8 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .cancelBtn {
@@ -138,8 +152,11 @@
 }
 
 .trackName {
-  flex: 1;
+  flex: 1 1 0;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font: 480 12.5px/17px var(--font);
   color: var(--label);
 }
@@ -152,6 +169,8 @@
 }
 
 .barTrack {
+  width: 100%;
+  min-width: 0;
   height: 4px;
   border-radius: var(--r-pill);
   background: rgba(255, 255, 255, 0.1);

@@ -140,6 +140,8 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .focusable(false)
         .visible(false)
         .build()?;
+    #[cfg(windows)]
+    crate::configure_webview_defaults(win.as_ref());
     let _ = win.set_ignore_cursor_events(true);
     Ok(win)
 }

@@ -171,7 +171,7 @@ describe('sanitizeObsOverlaySettings', () => {
       displayMode: 'always',
       showPlatform: true,
       showBrand: true,
-      hideOnPauseSec: 8,
+      hideOnPauseSec: 0,
     })
 
     expect(sanitizeObsOverlaySettings(null)).toEqual(DEFAULT_OBS_OVERLAY)
@@ -227,16 +227,16 @@ describe('sanitizeObsOverlaySettings', () => {
     })
     expect(sanitizeObsOverlaySettings({ port: 70000, hideOnPauseSec: Number.NaN })).toMatchObject({
       port: 65535,
-      hideOnPauseSec: 8,
+      hideOnPauseSec: 0,
     })
   })
 })
 
 describe('obsRecommendedSize & resolveAccentHex', () => {
-  test('returns studio dimensions for each overlay style', () => {
-    expect(obsRecommendedSize('island')).toEqual({ width: 460, height: 110 })
-    expect(obsRecommendedSize('card')).toEqual({ width: 480, height: 136 })
-    expect(obsRecommendedSize('minimal')).toEqual({ width: 460, height: 96 })
+  test('returns crisp 2x HiDPI studio dimensions for each overlay style', () => {
+    expect(obsRecommendedSize('island')).toEqual({ width: 920, height: 220 })
+    expect(obsRecommendedSize('card')).toEqual({ width: 960, height: 272 })
+    expect(obsRecommendedSize('minimal')).toEqual({ width: 920, height: 192 })
   })
 
   test('normalizes hex and CSS rgb() colors to lowercase #rrggbb with fallback', () => {
@@ -271,6 +271,11 @@ describe('buildObsTrackUpdate', () => {
       service: 'vk',
       serviceName: 'VK Музыка',
       coverUrl: 'https://sun9-1.userapi.com/l.jpg',
+      coverUrls: [
+        'https://sun9-1.userapi.com/l.jpg',
+        'https://sun9-1.userapi.com/m.jpg',
+        'https://sun9-1.userapi.com/s.jpg',
+      ],
       accent: '#ff375f',
       durationSec: 285,
       positionSec: 42,
@@ -402,6 +407,7 @@ describe('buildObsTrackUpdate', () => {
       service: 'spotify',
       serviceName: 'Spotify',
       coverUrl: 'https://i.scdn.co/image/rick.jpg',
+      coverUrls: ['https://i.scdn.co/image/rick.jpg'],
       accent: '#1ed760',
       durationSec: 213,
       positionSec: 24,
@@ -610,6 +616,39 @@ describe('startObsOverlaySync', () => {
     h.configureError = null
     const queried = await getObsOverlayStatus()
     expect(queried.port).toBe(47312)
+  })
+
+  test('holds previous Spotify track briefly when Spotify track drops to null mid-transition', async () => {
+    const harness = createSettingsHarness({ ...DEFAULT_OBS_OVERLAY, enabled: true })
+    stopSync = startObsOverlaySync(harness.get, harness.subscribe)
+    await vi.runAllTimersAsync()
+    h.calls.length = 0
+
+    useSpotify.setState({
+      owner: true,
+      playing: true,
+      at: Date.now(),
+      track: {
+        trackId: '4cOdK2wGLETKBW3PvgPWqT',
+        title: 'First Track',
+        artist: 'Artist',
+        album: 'Album',
+        coverLarge: 'https://i.scdn.co/image/1.jpg',
+        position: 10,
+        duration: 200,
+        liked: null,
+        shuffle: false,
+        repeat: 'off',
+        volume: 1,
+      },
+    })
+    vi.advanceTimersByTime(200)
+    expect(h.calls.filter((c) => c.cmd === 'obs_overlay_update')).toHaveLength(1)
+
+    // Mid-switch null track while Spotify still owns playback must not blank the overlay.
+    useSpotify.setState({ owner: true, playing: false, track: null, at: Date.now() })
+    vi.advanceTimersByTime(500)
+    expect(h.calls.filter((c) => c.cmd === 'obs_overlay_update')).toHaveLength(1)
   })
 
   test('is a no-op outside Tauri', async () => {

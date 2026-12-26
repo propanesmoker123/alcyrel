@@ -1,11 +1,10 @@
-import { useRouter } from '../app/router'
 import { useSession } from '../app/session'
 import { toast } from '../app/toast'
 import { useUi } from '../app/ui'
 import { releaseSpotifyPlayback, spotifyControl, useSpotify } from '../spotify/runtime'
 import { normalizeCode } from './code'
 import { joinSession, useTogether } from './session'
-import { openTogetherJoinWithCode, openTogetherPanel } from './TogetherControls'
+import { openTogetherPanel } from './TogetherControls'
 
 const SESSION_SETTLE_TIMEOUT_MS = 6000
 
@@ -61,18 +60,8 @@ export async function joinTogetherFromLink(rawCode: string, timeoutMs = SESSION_
     return
   }
 
-  const phase = await waitForSessionPhase(timeoutMs)
+  await waitForSessionPhase(timeoutMs)
   if (useTogether.getState().phase !== 'idle') return
-
-  if (phase !== 'ready') {
-    revealTogetherHostBar(false)
-    openTogetherJoinWithCode(code)
-    toast('Войдите в VK Музыку, чтобы слушать вместе по ссылке', 'info', {
-      label: 'Настройки',
-      run: () => useRouter.getState().push({ name: 'settings' }),
-    })
-    return
-  }
 
   revealTogetherHostBar(true)
   openTogetherPanel()

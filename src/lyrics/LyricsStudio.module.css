@@ -169,6 +169,19 @@
 }
 .toggle[aria-checked='true'] > span { background: #c1b1f2; }
 .toggle[aria-checked='true'] > span::before { transform: translateX(11px); background: #282139; }
+.coverOptions {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #ffffff14;
+}
+.coverOptions strong { color: #e7e5ef; font-weight: 580; }
+.coverOptions > span { color: #c1becb; font-size: 11.5px; }
+.coverOptions .pills button[aria-pressed='true'] {
+  background: color-mix(in oklab, var(--accent-text) 17%, transparent);
+  color: var(--accent-text);
+}
 .pills {
   display: flex;
   padding: 3px;

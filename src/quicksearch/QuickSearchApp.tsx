@@ -1,5 +1,7 @@
 import { CircleAlert, Library, ListPlus, RotateCw, Search, SearchX, X } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { handleGlobalContextMenu } from '../app/defaultContextMenu'
+import { ContextMenu } from '../app/ContextMenu'
 import { ServiceLogo } from '../components/ServiceLogo'
 import { Artwork } from '../components/Artwork'
 import { EqualizerBars, Spinner } from '../components/controls'
@@ -129,6 +131,11 @@ export function QuickSearchApp() {
   const input = useRef<HTMLInputElement>(null)
   const list = useRef<HTMLDivElement>(null)
   const activeService = serviceOverride ?? res?.service
+
+  useEffect(() => {
+    window.addEventListener('contextmenu', handleGlobalContextMenu)
+    return () => window.removeEventListener('contextmenu', handleGlobalContextMenu)
+  }, [])
 
   const rows = useMemo(() => {
     if (!res) return []
@@ -374,6 +381,7 @@ export function QuickSearchApp() {
           </span>
         </div>
       </div>
+      <ContextMenu />
       <TooltipHost />
     </div>
   )

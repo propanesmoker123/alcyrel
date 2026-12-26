@@ -398,7 +398,10 @@ function ScPlaylistLinks() {
             className={`${s.item} ${s.playlistItem}`}
             aria-current={active ? 'page' : undefined}
             onClick={() => push({ name: 'sc-playlist', id: p.id, urn: p.urn, title: p.title })}
-            onContextMenu={(e) => showMenu(e, playlistMenuItems(p, undefined))}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              showMenu(e, playlistMenuItems(p, undefined))
+            }}
           >
             <Artwork src={p.cover} size={24} radius={5} seed={p.title} />
             <span className={`${s.itemLabel} truncate`}>{p.title}</span>

@@ -8,6 +8,14 @@ const h = vi.hoisted(() => ({
   guard: null as ((intent: string) => boolean) | null,
   offline: false,
   searched: 0,
+  vkPhase: 'ready' as 'ready' | 'none' | 'pending',
+  scPhase: 'signed-in' as 'signed-in' | 'signed-out' | 'checking',
+  spotifyPhase: 'signed-in' as 'signed-in' | 'signed-out' | 'checking',
+  spotifyRegionBlocked: false,
+  spotifyOwner: false,
+  spotifyPlaying: false,
+  spotifyTrack: null as null | { trackId?: string; title: string; artist: string; album: string; position: number; duration: number; liked: null; shuffle: boolean; repeat: 'off'; volume: number },
+  ytFailAuth: false,
 }))
 
 vi.mock('../player/store', async () => {
@@ -60,7 +68,46 @@ vi.mock('../player/store', async () => {
     livePosition: () => usePlayer.getState().position,
   }
 })
-vi.mock('../app/session', () => ({ useSession: { getState: () => ({ user: { id: 1, name: 'Дима Иванов' } }) } }))
+vi.mock('../app/session', async () => {
+  const { create } = await import('zustand')
+  const useSession = create(() => ({ phase: 'ready' as 'ready' | 'none' | 'pending', user: { id: 1, name: 'Дима Иванов' } }))
+  return { useSession }
+})
+vi.mock('../sc/session', async () => {
+  const { create } = await import('zustand')
+  const useScSession = create(() => ({ phase: 'signed-in' as 'signed-in' | 'signed-out' | 'checking', user: { id: 7, name: 'ScUser' } }))
+  return { useScSession }
+})
+vi.mock('../spotify/session', async () => {
+  const { create } = await import('zustand')
+  const useSpotifySession = create(() => ({ phase: 'signed-in' as 'signed-in' | 'signed-out' | 'checking', regionBlocked: false, user: { id: 'sp1', name: 'SpUser' } }))
+  return { useSpotifySession }
+})
+vi.mock('../youtube/session', async () => {
+  const { create } = await import('zustand')
+  const useYtSession = create(() => ({ phase: 'signed-in' as 'signed-in' | 'signed-out' | 'checking' }))
+  return { useYtSession }
+})
+vi.mock('../spotify/runtime', async () => {
+  const { create } = await import('zustand')
+  const useSpotify = create(() => ({
+    status: { open: false },
+    owner: false,
+    playing: false,
+    track: null as null | { trackId?: string; title: string; artist: string; album: string; position: number; duration: number; liked: null; shuffle: boolean; repeat: 'off'; volume: number },
+    at: 0,
+  }))
+  return {
+    useSpotify,
+    spotifyPosition: (st: { track: { position: number } | null; playing: boolean; at: number } = useSpotify.getState(), now = Date.now()) => {
+      if (!st.track) return 0
+      return st.track.position + (st.playing ? (now - st.at) / 1000 : 0)
+    },
+    releaseSpotifyPlayback: () => useSpotify.setState({ owner: false, playing: false, track: null }),
+    spotifyControl: async () => true,
+  }
+})
+vi.mock('../app/router', () => ({ useRouter: { getState: () => ({ push: vi.fn() }) } }))
 vi.mock('../app/toast', () => ({ toast: (text: string, _icon?: string, action?: { label: string }) => void h.toasts.push({ text, action }) }))
 vi.mock('../lib/journal', () => ({ journal: () => {} }))
 vi.mock('../vk/api', () => ({
@@ -71,6 +118,65 @@ vi.mock('../vk/api', () => ({
   searchTracks: async () => {
     h.searched++
     return { count: 0, items: [] }
+  },
+}))
+vi.mock('../sc/api', () => ({
+  getTracks: async (ids: number[]) => {
+    if (h.offline) throw new Error('offline')
+    return ids.map((id) => ({
+      ...trackOf(0, id),
+      service: 'sc' as const,
+      key: `sc_${id}`,
+      title: 'SC Beat',
+      artist: 'Night Owl',
+      duration: 201,
+    }))
+  },
+  search: async () => ({ tracks: [], users: [], playlists: [] }),
+}))
+vi.mock('../spotify/api', () => ({
+  search: async (q: string) => {
+    if (h.offline) throw new Error('offline')
+    const m = /track\/([A-Za-z0-9]{22})/.exec(q)
+    if (!m) return { tracks: [], artists: [], playlists: [], albums: [] }
+    return {
+      tracks: [
+        {
+          ...trackOf(0, 1),
+          service: 'spotify' as const,
+          spotifyId: m[1],
+          key: `sp_${m[1]}`,
+          title: 'Spotify Hit',
+          artist: 'Star',
+          duration: 195,
+          url: `spotify:track:${m[1]}`,
+        },
+      ],
+      artists: [],
+      playlists: [],
+      albums: [],
+    }
+  },
+}))
+vi.mock('../youtube/api', () => ({
+  extractVideoId: (t: { youtubeId?: string; key?: string }) => t.youtubeId ?? (t.key?.startsWith('yt_') ? t.key.slice(3) : null),
+  resolveYouTubeStream: async (t: { youtubeId?: string }) => {
+    if (h.offline) throw new Error('network failed')
+    if (h.ytFailAuth) throw new Error('Войдите через «Alcyrel Мост», чтобы смотреть это видео')
+    return {
+      videoId: t.youtubeId ?? 'dQw4w9WgXcQ',
+      audioUrl: 'https://rr1.googlevideo.com/audio',
+      videoUrl: null,
+      videoQuality: null,
+      videoFormats: [],
+      hlsUrl: null,
+      durationSec: 213,
+      isLive: false,
+      chapters: [],
+      captionTracks: [],
+      related: [],
+      fetchedAt: Date.now(),
+    }
   },
 }))
 
@@ -93,7 +199,21 @@ function trackOf(owner: number, id: number): Track {
 }
 
 const { usePlayer } = await import('../player/store')
-const { joinSession, leaveSession, resolveTrack, setTransportFactory, startHosting, toWire, useTogether } = await import('./session')
+const { useSession } = await import('../app/session')
+const { useScSession } = await import('../sc/session')
+const { useSpotifySession } = await import('../spotify/session')
+const { useSpotify } = await import('../spotify/runtime')
+const {
+  attachFriendsAccess,
+  detachFriendsAccess,
+  joinSession,
+  leaveSession,
+  resolveTrack,
+  setTransportFactory,
+  startHosting,
+  toWire,
+  useTogether,
+} = await import('./session')
 let ev: TransportEvents
 let sent: { msg: { type: string } & Record<string, unknown>; to?: string }[]
 let kicked: string[]
@@ -115,10 +235,15 @@ beforeEach(() => {
   h.calls.length = 0
   h.toasts.length = 0
   h.offline = false
+  h.ytFailAuth = false
   sent = []
   kicked = []
   left = false
   relays = true
+  useSession.setState({ phase: 'ready', user: { id: 1, name: 'Дима Иванов' } })
+  useScSession.setState({ phase: 'signed-in', user: { id: 7, name: 'ScUser' } })
+  useSpotifySession.setState({ phase: 'signed-in', regionBlocked: false, user: { id: 'sp1', name: 'SpUser' } })
+  useSpotify.setState({ status: { open: false }, owner: false, playing: false, track: null, at: 0 })
   usePlayer.setState({ current: null, isPlaying: false, isLoading: false, position: 0 })
   setTransportFactory(openTestTransport)
 })
@@ -187,7 +312,7 @@ describe('changing sessions', () => {
 })
 
 describe('hosting', () => {
-  test('confirmed friends follow VK without a code, private keys or activity from other services', async () => {
+  test('confirmed friends follow all 4 services without a code or private VK keys, skipping only local files', async () => {
     const track = { ...trackOf(-2001, 23), accessKey: 'secret' }
     usePlayer.setState({ current: track, isPlaying: true, position: 41 })
     await startHosting(events => openTestTransport({ roomId: '', password: '', role: 'host' }, events))
@@ -198,12 +323,48 @@ describe('hosting', () => {
     expect(state).toMatchObject({ track: { id: 23 }, playing: true, position: 41 })
     expect(state.track).not.toHaveProperty('accessKey')
     expect(track.accessKey).toBe('secret')
-    usePlayer.setState({ current: { ...track, service: 'sc', key: 'sc:5' } })
+    usePlayer.setState({ current: { ...track, service: 'sc', id: 402, key: 'sc_402' } })
+    expect(sentAll('state').at(-1)).toMatchObject({ track: { service: 'sc', id: 402 }, playing: true })
+    usePlayer.setState({ current: { ...track, localPath: 'C:\\Music\\local.mp3', key: 'local_1' } })
     expect(sentAll('state').at(-1)).toMatchObject({ track: null, playing: false, position: 0 })
     ev.onError('relays')
     expect(useTogether.getState()).toMatchObject({ role: null, friendsOnly: false, error: 'friends' })
     expect(sentAll('bye')).toHaveLength(1)
     expect(left).toBe(true)
+  })
+
+  test('unified host room supports attaching and detaching VK friends access live without closing the code room', async () => {
+    usePlayer.setState({ current: { ...trackOf(-2001, 23), accessKey: 'secret' }, isPlaying: true, position: 15 })
+    await startHosting()
+    const codeEv = ev
+    codeEv.onPeerJoin('code-peer')
+    codeEv.onMessage({ v: 1, type: 'hello', name: 'КодДруг' }, 'code-peer')
+
+    let friendEv!: TransportEvents
+    const friendSent: Array<{ msg: Record<string, unknown>; to?: string }> = []
+    let friendLeft = false
+    await attachFriendsAccess(async (events) => {
+      friendEv = events
+      return {
+        send: (msg, to) => void friendSent.push({ msg: msg as never, to }),
+        relaysUp: async () => true,
+        kick: () => {},
+        leave: () => void (friendLeft = true),
+      }
+    })
+    expect(useTogether.getState().friendsAccess).toBe(true)
+    friendEv.onPeerJoin('vk-topic-1')
+    friendEv.onMessage({ v: 1, type: 'hello', name: 'ВКДруг' }, 'vk-topic-1')
+    expect(useTogether.getState().listeners).toHaveLength(2)
+    // VK friends never receive private accessKey while code listeners do.
+    const friendState = friendSent.find((s) => s.msg.type === 'state')
+    expect(friendState?.msg.track).not.toHaveProperty('accessKey')
+
+    detachFriendsAccess()
+    expect(friendLeft).toBe(true)
+    expect(useTogether.getState().friendsAccess).toBe(false)
+    expect(useTogether.getState().phase).toBe('live')
+    expect(useTogether.getState().listeners.map((l) => l.name)).toEqual(['КодДруг'])
   })
 
   test('visiting a friend syncs using the existing player and leaves without keeping a reusable code', async () => {
@@ -445,19 +606,127 @@ describe('listening', () => {
   })
 })
 
-describe('SoundCloud tracks', () => {
-  test('non-VK tracks go out as display-only with their service tag and own id', () => {
-    const t = { service: 'sc', id: 402, ownerId: 501, key: 'sc_402', artist: 'Night Owl', title: 'midnight demo', duration: 201 } as Track
-    expect(toWire(t)).toEqual({ owner: 0, id: 402, service: 'sc', title: 'midnight demo', artist: 'Night Owl', duration: 201 })
-    expect(toWire({ ...t, id: 403, key: 'sc_403' }).id).toBe(403)
-    expect(toWire({ ...t, service: 'spotify', key: 'sp_1' }).service).toBe('spotify')
-    expect(toWire({ ...t, service: 'youtube', key: 'yt_1' }).service).toBe('youtube')
+describe('multi-platform tracks (SoundCloud, YouTube, Spotify)', () => {
+  test('encodes VK, SoundCloud, YouTube, and Spotify IDs cleanly while keeping local files display-only', () => {
+    const scTrack = { service: 'sc', id: 402, ownerId: 501, key: 'sc_402', artist: 'Night Owl', title: 'midnight demo', duration: 201 } as Track
+    expect(toWire(scTrack)).toEqual({ owner: 0, id: 402, service: 'sc', title: 'midnight demo', artist: 'Night Owl', duration: 201 })
+
+    const ytTrack = { service: 'youtube', id: 99, ownerId: 0, key: 'yt_dQw4w9WgXcQ', youtubeId: 'dQw4w9WgXcQ', artist: 'Rick', title: 'Clip', duration: 213 } as Track
+    expect(toWire(ytTrack)).toEqual({ owner: 0, id: 99, service: 'youtube', externalId: 'dQw4w9WgXcQ', title: 'Clip', artist: 'Rick', duration: 213 })
+
+    const spTrack = { service: 'spotify', id: 12, ownerId: 0, key: 'sp_4cOdK2wGLETKBW3PvgPWqT', spotifyId: '4cOdK2wGLETKBW3PvgPWqT', artist: 'Star', title: 'Hit', duration: 195 } as Track
+    expect(toWire(spTrack)).toEqual({ owner: 0, id: 12, service: 'spotify', externalId: '4cOdK2wGLETKBW3PvgPWqT', title: 'Hit', artist: 'Star', duration: 195 })
+
+    const localTrack = { ...trackOf(-2001, 5), localPath: 'C:\\Music\\a.mp3', key: 'local_1' } as Track
+    expect(toWire(localTrack)).toEqual({ owner: 0, id: 0, title: 'Ночной город', artist: 'Северный ветер', duration: 214 })
   })
 
-  test('a display-only track is never looked up in VK', async () => {
+  test('resolves and plays SoundCloud, YouTube, and Spotify tracks on the listener side', async () => {
+    await joinSession('K7QM-2XFD-9WRA-HT4C')
+    ev.onPeerJoin('h1')
+    await flush()
+    ev.onMessage({ v: 1, type: 'welcome', host: 'Дима', listeners: 1 }, 'h1')
+
+    ev.onMessage({ v: 1, type: 'state', seq: 1, track: { owner: 0, id: 402, service: 'sc', title: 'SC Beat', artist: 'Night Owl', duration: 201 }, position: 15, playing: true, at: Date.now() }, 'h1')
+    await flush()
+    expect(h.calls.at(-1)).toBe('playList sc_402 at=15 playing')
+
+    ev.onMessage({ v: 1, type: 'state', seq: 2, track: { owner: 0, id: 1, service: 'youtube', externalId: 'dQw4w9WgXcQ', title: 'Clip', artist: 'Rick', duration: 213 }, position: 22, playing: true, at: Date.now() }, 'h1')
+    await flush()
+    expect(h.calls.at(-1)).toBe('playList yt_dQw4w9WgXcQ at=22 playing')
+
+    ev.onMessage({ v: 1, type: 'state', seq: 3, track: { owner: 0, id: 1, service: 'spotify', externalId: '4cOdK2wGLETKBW3PvgPWqT', title: 'Spotify Hit', artist: 'Star', duration: 195 }, position: 30, playing: true, at: Date.now() }, 'h1')
+    await flush()
+    expect(h.calls.at(-1)).toBe('playList sp_4cOdK2wGLETKBW3PvgPWqT at=30 playing')
+  })
+
+  test('tells the listener to connect the platform when signed out and auto-plays once signed in', async () => {
+    useSpotifySession.setState({ phase: 'signed-out', regionBlocked: false })
+    await joinSession('K7QM-2XFD-9WRA-HT4C')
+    ev.onPeerJoin('h1')
+    await flush()
+    ev.onMessage({ v: 1, type: 'welcome', host: 'Дима', listeners: 1 }, 'h1')
+
+    ev.onMessage({ v: 1, type: 'state', seq: 1, track: { owner: 0, id: 1, service: 'spotify', externalId: '4cOdK2wGLETKBW3PvgPWqT', title: 'Spotify Hit', artist: 'Star', duration: 195 }, position: 10, playing: true, at: Date.now() }, 'h1')
+    await flush()
+    expect(useTogether.getState()).toMatchObject({
+      unavailable: true,
+      unavailableReason: 'needs-auth',
+      unavailableService: 'spotify',
+    })
+    expect(h.toasts.at(-1)?.text).toContain('Spotify')
+
+    // Signing into Spotify automatically resolves and starts the host track.
+    useSpotifySession.setState({ phase: 'signed-in', regionBlocked: false })
+    await flush()
+    expect(useTogether.getState()).toMatchObject({
+      unavailable: false,
+      unavailableReason: null,
+      unavailableService: null,
+    })
+    expect(h.calls.at(-1)).toBe('playList sp_4cOdK2wGLETKBW3PvgPWqT at=10 playing')
+  })
+
+  test('broadcasts hidden Spotify WebView playback when Spotify owns the host player', async () => {
+    await startHosting()
+    useSpotify.setState({
+      owner: true,
+      playing: true,
+      at: Date.now(),
+      track: {
+        trackId: '4cOdK2wGLETKBW3PvgPWqT',
+        title: 'Spotify Live',
+        artist: 'Artist',
+        album: 'Album',
+        position: 44,
+        duration: 210,
+        liked: null,
+        shuffle: false,
+        repeat: 'off',
+        volume: 1,
+      },
+    })
+    expect(sentAll('state').at(-1)).toMatchObject({
+      track: { service: 'spotify', externalId: '4cOdK2wGLETKBW3PvgPWqT', title: 'Spotify Live' },
+      playing: true,
+      position: 44,
+    })
+  })
+
+  test('host with Spotify owner and null track never broadcasts a stale usePlayer track', async () => {
+    usePlayer.setState({ current: trackOf(-2001, 5123), isPlaying: false, position: 12 })
+    useSpotify.setState({ owner: true, playing: false, track: null, at: Date.now() })
+    await startHosting()
+    ev.onPeerJoin('p1')
+    ev.onMessage({ v: 1, type: 'hello', name: 'Саша' }, 'p1')
+    expect(sentTo('p1', 'state').at(-1)).toMatchObject({ track: null, playing: false })
+  })
+
+  test('listener clears needs-auth state when host stops playback and skips unplayable Spotify tracks', async () => {
+    useSpotifySession.setState({ phase: 'signed-out', regionBlocked: false })
+    await joinSession('K7QM-2XFD-9WRA-HT4C')
+    ev.onPeerJoin('h1')
+    await flush()
+    ev.onMessage({ v: 1, type: 'welcome', host: 'Дима', listeners: 1 }, 'h1')
+
+    ev.onMessage({ v: 1, type: 'state', seq: 1, track: { owner: 0, id: 1, service: 'spotify', externalId: '4cOdK2wGLETKBW3PvgPWqT', title: 'Spotify Hit', artist: 'Star', duration: 195 }, position: 10, playing: true, at: Date.now() }, 'h1')
+    await flush()
+    expect(useTogether.getState().unavailableReason).toBe('needs-auth')
+
+    // Host stops playback -> stale needs-auth banner must clear cleanly.
+    ev.onMessage({ v: 1, type: 'state', seq: 2, track: null, position: 0, playing: false, at: Date.now() }, 'h1')
+    await flush()
+    expect(useTogether.getState()).toMatchObject({
+      unavailable: false,
+      unavailableReason: null,
+      unavailableService: null,
+    })
+  })
+
+  test('a local/display-only track is never looked up in VK', async () => {
     h.offline = true
     h.searched = 0
-    await expect(resolveTrack({ owner: 0, id: 402, title: 'midnight demo', artist: 'Night Owl', duration: 201 })).resolves.toBeNull()
+    await expect(resolveTrack({ owner: 0, id: 0, title: 'midnight demo', artist: 'Night Owl', duration: 201 })).resolves.toBeNull()
     expect(h.searched).toBe(0)
     h.offline = false
   })

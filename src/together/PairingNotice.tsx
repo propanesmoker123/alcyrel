@@ -26,13 +26,13 @@ function Review({ task, expanded }: { task: PairingTask; expanded: boolean }) {
   usePanelDismiss(box, expanded, dismiss)
 
   return (
-    <div ref={box} className={s.notice} role={expanded ? 'dialog' : 'status'} aria-label="Сверка с другом">
+    <div ref={box} className={s.notice} role={expanded ? 'dialog' : 'status'} aria-label="Подтверждение сопряжения">
       {expanded ? (
         <>
           <div className={s.reviewHeader}>
             <Headphones size={18} />
-            <strong>Сверка с другом</strong>
-            <IconButton size={30} label="Скрыть сверку" onClick={hide}><X size={16} /></IconButton>
+            <strong>Подтверждение сопряжения</strong>
+            <IconButton size={30} label="Свернуть" onClick={hide}><X size={16} /></IconButton>
           </div>
           <PairingProgress task={task} hide={hide} />
         </>
@@ -41,9 +41,9 @@ function Review({ task, expanded }: { task: PairingTask; expanded: boolean }) {
           <Headphones size={20} aria-hidden="true" />
           <div>
             <strong className="truncate">{task.friend.name}</strong>
-            <span>Ждёт сверки</span>
+            <span>Код готов — подтвердите сопряжение</span>
           </div>
-          <Button variant="tinted" onClick={() => usePairingTask.setState({ reviewOpen: true })}>Сверить цифры</Button>
+          <Button variant="tinted" onClick={() => usePairingTask.setState({ reviewOpen: true })}>Проверить код</Button>
         </div>
       )}
     </div>

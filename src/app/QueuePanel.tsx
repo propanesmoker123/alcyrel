@@ -30,7 +30,6 @@ import s from './QueuePanel.module.css'
 
 const dimensions = { '--queue-row': ROW + 'px', '--queue-group': GROUP + 'px', '--queue-header': HEADER + 'px' } as CSSProperties
 const fullScroll = new WeakMap<number[], QueueBookmark>()
-const miniScroll = new WeakMap<number[], QueueBookmark>()
 const nextIcon = <ListEnd size={16} aria-hidden />
 const removeIcon = <X size={15} strokeWidth={2.2} />
 
@@ -47,7 +46,7 @@ const QueueDetails = memo(function QueueDetails({ src, seed, title, artist, avai
   return (
     <>
       <div className={s.art}>
-        <Artwork src={src} size={40} radius={9} seed={seed} />
+        <Artwork src={src} size="100%" radius={8} seed={seed} />
         <ServiceLogo id={service} size={14} className={s.service} />
       </div>
       <div className={s.text}>
@@ -65,6 +64,7 @@ function QueueHeader({ queue, locate, finder }: {
   finder: ReturnType<typeof usePanelFind>
 }) {
   const source = usePlayer((p) => p.source?.label)
+  const youtubeShelf = source?.startsWith('YouTube · ') ? source.slice('YouTube · '.length) : null
   const { order, pos } = queue
   const rest = useMemo(() => canEstimateTail(queue.items, order, pos)
     ? remainingSeconds(queue, current(queue)?.duration || 0) : null, [queue, order, pos])
@@ -138,7 +138,9 @@ function QueueHeader({ queue, locate, finder }: {
   return (
     <>
       <div className={s.headerText}>
-        <h2 className="truncate" data-tip={source}>{source || 'Очередь'}</h2>
+        <h2 className="truncate" data-tip={source} aria-label={source || 'Очередь'}>
+          {youtubeShelf ? <><ServiceLogo id="youtube" size={16} /> {youtubeShelf}</> : source || 'Очередь'}
+        </h2>
         <div className={s.headerMeta} data-long={order.length >= 1000 || undefined}>
           {pos > 0 ? (
             <span data-tip={`Трек ${currentNum} из ${size} · всего ${size} ${unit}`}>
@@ -164,7 +166,7 @@ function QueueHeader({ queue, locate, finder }: {
       <IconButton size={32} label="Сохранить очередь в плейлист" onClick={save}>
         <ListPlus size={18} aria-hidden />
       </IconButton>
-      <IconButton size={32} label="Управление очередью" title="Управление очередью" onClick={openManageMenu}>
+      <IconButton size={32} label="Управление очередью" aria-haspopup="menu" onClick={openManageMenu}>
         <MoreHorizontal size={17} aria-hidden />
       </IconButton>
     </>
@@ -182,7 +184,9 @@ function QueueProgress({ active }: { active: boolean }) {
 }
 
 export function QueuePanel({ choice, compact = false }: { choice?: Exclude<ReturnType<typeof queueEffectFor>, 'off'>; compact?: boolean }) {
-  const queueScroll = compact ? miniScroll : fullScroll
+  // The theater dock has room for only two rows. Reopen it on the live pair
+  // even when the previous visit ended in the history or search results.
+  const queueScroll = compact ? undefined : fullScroll
   const queue = usePlayer((p) => p.queue)
   const remoteName = usePlayer((p) => p.remoteName)
   const mix = usePlayer((p) => p.source?.kind === 'mix')
@@ -213,7 +217,7 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
   const { drag, begin, capture, ignoreClick } = useQueueDrag(list, order, playPos, still, open && visible && !remoteName)
   const pos = drag ? movedPosition(playPos, drag.from, drag.to) : playPos
   const [viewport, setViewport] = useState(() =>
-    initialQueueViewport(playPos, window.innerHeight, order && queueScroll.get(order)),
+    initialQueueViewport(playPos, window.innerHeight, order && queueScroll?.get(order), compact),
   )
   const previous = useRef<{ key: string; pos: number; order: number[]; shuffle: boolean; compact: boolean } | null>(null)
   const shuffle = queue?.shuffle ?? false
@@ -227,15 +231,13 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
 
   useLayoutEffect(() => {
     const box = list.current?.parentElement
-    if (!box || !order || remoteName) {
-      // The list was replaced by a placeholder and its DOM scroll offset is gone.
-      // Restore the bookmark on remount, or locate the new song if it changed.
+    if (!box || !order || remoteName || !open) {
+      // Reopening during the closing animation can reuse the same DOM nodes.
       previous.current = null
       return
     }
-    if (!open) return
     const prior = previous.current?.compact === compact ? previous.current : null
-    const saved = queueScroll.get(order)
+    const saved = queueScroll?.get(order)
     if (!prior && saved?.pos === playPos) box.scrollTo({ top: saved.top, behavior: 'instant' })
     else if (!prior || prior.key !== key || prior.shuffle !== shuffle || (prior.order === order && prior.pos !== playPos)) {
       // A reorder or deletion above the cursor is not a track change. Stay where the user is editing.
@@ -247,7 +249,7 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
       const height = box.clientHeight
       if (!height) return
       const top = box.scrollTop
-      queueScroll.set(order, { pos: playPos, top, height, screen: window.innerHeight })
+      queueScroll?.set(order, { pos: playPos, top, height, screen: window.innerHeight })
       if (count <= VIRTUAL_THRESHOLD) return
       const next = queueViewport(top, height)
       setViewport(v => v.top === next.top && v.height === next.height ? v : next)
@@ -351,7 +353,8 @@ export function QueuePanel({ choice, compact = false }: { choice?: Exclude<Retur
                 Уже играло <span>{pos}</span>
               </li>}
               {active && <li className={s.group} data-active data-flip-id="group:current">
-                {loading ? 'Загрузка' : playing ? 'Сейчас играет' : 'На паузе'} <span>{pos + 1} из {count}</span>
+                {loading ? 'Загрузка' : playing ? 'Сейчас играет' : 'На паузе'}
+                {(finder.open || pos === 0) && <span>{pos + 1} из {count}</span>}
               </li>}
               {index === pos + 1 && <li className={s.group} data-flip-id="group:next">
                 Далее <span>{upcoming}</span>

@@ -1,11 +1,7 @@
 import { useEffect, useMemo, useRef, type CSSProperties } from 'react'
 import { useWindowVisibility } from '../lib/windowVisibility'
-import { sampleBeatAt } from '../lyrics/beats'
-import { readPlaybackLevel } from '../player/equalizer'
-import { volumeToGain } from '../player/logic'
+import { playbackSignal } from '../player/playbackSignal'
 import { createPlaybackPulse } from '../player/playbackPulse'
-import { isEngineAttachedTo, livePlaybackPositionMs, usePlayer } from '../player/store'
-import { useWaveform } from '../player/waveformStore'
 import s from './NowPlaying.module.css'
 
 const SIZE = 96
@@ -14,21 +10,6 @@ const directions = Array.from({ length: POINTS }, (_, i) => {
   const angle = 2 * Math.PI * i / POINTS
   return { angle, x: Math.cos(angle), y: Math.sin(angle) }
 })
-
-function playbackSignal(trackKey: string) {
-  const player = usePlayer.getState()
-  const live = isEngineAttachedTo(trackKey) ? readPlaybackLevel() : null
-  if (live !== null) {
-    // The element's volume reaches the meters too. Keep quiet listening reactive.
-    const rms = live / Math.max(.0001, volumeToGain(player.volume))
-    return { energy: 1 - Math.exp(-6.2 * rms), kick: 0 }
-  }
-  const wave = useWaveform.getState()
-  if (wave.key !== trackKey || player.current?.key !== trackKey) return null
-  // Spotify's placeholder seek bars are seeded from the track ID, not audio.
-  if (player.current.service === 'spotify' && !wave.beats) return null
-  return sampleBeatAt(wave.beats, wave.peaks, player.duration || player.current.duration, livePlaybackPositionMs(trackKey))
-}
 
 // Join adjacent midpoints with the radial samples as control points. The seam
 // shares a tangent on both sides, even when a drum hit changes the radius.

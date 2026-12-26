@@ -1,6 +1,6 @@
 [package]
 name = "alcyrel"
-version = "0.4.5"
+version = "0.4.6"
 description = "Alcyrel — desktop music player for VK Music, YouTube, SoundCloud, and Spotify"
 authors = ["propanesmokerx"]
 edition = "2021"

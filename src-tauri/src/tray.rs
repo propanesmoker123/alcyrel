@@ -191,7 +191,7 @@ fn place_menu(win: &WebviewWindow, click: (i32, i32)) -> &'static str {
 }
 
 pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("tray.html".into()))
+    let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("tray.html".into()))
         .title("Alcyrel — трей")
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
@@ -204,7 +204,10 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .minimizable(false)
         .focused(false)
         .visible(false)
-        .build()
+        .build()?;
+    #[cfg(windows)]
+    crate::configure_webview_defaults(win.as_ref());
+    Ok(win)
 }
 
 pub fn on_focus_lost(app: &AppHandle) {

@@ -28,7 +28,7 @@ pub fn panel_origin(monitor: PxRect, size: (i32, i32)) -> (i32, i32) {
 }
 
 pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("search.html".into()))
+    let win = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("search.html".into()))
         .title("Alcyrel — поиск")
         .inner_size(WIDTH, HEIGHT)
         .decorations(false)
@@ -41,7 +41,10 @@ pub fn create_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .minimizable(false)
         .focused(false)
         .visible(false)
-        .build()
+        .build()?;
+    #[cfg(windows)]
+    crate::configure_webview_defaults(win.as_ref());
+    Ok(win)
 }
 
 fn place_under_cursor(app: &AppHandle, win: &WebviewWindow) {

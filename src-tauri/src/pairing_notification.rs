@@ -11,11 +11,11 @@ use windows::UI::Notifications::{ToastNotification, ToastNotificationManager, To
 const GROUP: &str = "pairing";
 const COMPARISON_XML: &str = r#"<toast><visual><binding template="ToastGeneric">
     <text>Слушать вместе</text>
-    <text>Друг выбрал вас в Alcyrel. Нажмите, чтобы сверить цифры.</text>
+    <text>Друг выбрал вас в Alcyrel. Нажмите, чтобы подтвердить код защиты.</text>
 </binding></visual></toast>"#;
 const INVITATION_XML: &str = r#"<toast><visual><binding template="ToastGeneric">
     <text>Слушать вместе</text>
-    <text>Друг приглашает слушать вместе. Нажмите, чтобы перейти к сверке цифр.</text>
+    <text>Друг приглашает слушать вместе без кода. Нажмите, чтобы открыть в Alcyrel.</text>
 </binding></visual></toast>"#;
 
 fn notification_xml(invitation: Option<bool>) -> &'static str {

@@ -53,6 +53,8 @@ import { copyJournal, openJournalFolder } from '../lib/journal'
 import { DEFAULT_HOTKEYS, HOTKEY_LABELS, findDuplicateHotkeys, type HotkeyAction } from '../lib/hotkeys'
 import {
   ISLAND_MAX_TRANSPARENCY,
+  COVER_EFFECT_META,
+  COVER_EFFECTS,
   KARAOKE_META,
   KARAOKE_STYLES,
   PARTICLE_STYLES,
@@ -60,6 +62,7 @@ import {
   WALLPAPER_PRESETS,
   selectedParticleStyle,
   useSettings,
+  type CoverEffect,
   type KaraokeStyle,
   type ParticleStyle,
   type WallpaperConfig,
@@ -173,7 +176,7 @@ function DiscordRpcRow() {
       {desktop && enabled && (
         <Row
           title="Кнопка «Слушать вместе» в Discord"
-          sub="Пока вы ведёте открытую комнату по коду, друзья в Discord смогут подключиться в один клик. Комнаты «только для друзей» не публикуются"
+          sub="Пока открыта ваша комната, друзья в Discord смогут подключиться к ней в один клик"
         >
           <Switch
             label="Кнопка «Слушать вместе» в Discord"
@@ -846,10 +849,19 @@ export function SettingsPage() {
               </Row>
             </Group>
 
-            <Group title="Текст и караоке">
+            <Group title="Обложка и фон">
+              <Row title="Эффект вокруг обложки" sub={COVER_EFFECT_META[st.coverEffect].desc}>
+                <select className={s.select} aria-label="Эффект вокруг обложки" value={st.coverEffect}
+                  onChange={e => st.update({ coverEffect: e.target.value as CoverEffect })}>
+                  {COVER_EFFECTS.map(effect => <option key={effect} value={effect}>{COVER_EFFECT_META[effect].label}</option>)}
+                </select>
+              </Row>
               <Row title="Живой фон в полноэкранном плеере" sub="Мягкое свечение в цветах обложки">
                 <Switch label="Живой фон в полноэкранном плеере" checked={st.lyrics.ambientBg} onChange={(v) => st.updateLyrics({ ambientBg: v })} />
               </Row>
+            </Group>
+
+            <Group title="Текст и караоке">
               <Row title="Пословное заполнение" sub="Караоке-подсветка слов">
                 <Switch label="Пословное заполнение" checked={st.lyrics.wordSync} onChange={(v) => st.updateLyrics({ wordSync: v })} />
               </Row>

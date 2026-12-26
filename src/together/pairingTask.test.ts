@@ -57,8 +57,8 @@ afterEach(() => {
   expect(h.listeners.size).toBe(0)
 })
 
-describe('background friend confirmation', () => {
-  test('an invitation opens the comparison directly but leaves acceptance to the user', async () => {
+describe('authenticated VK friend pairing confirmation', () => {
+  test('accepting an invitation opens the safety code review and never auto-confirms without user approval', async () => {
     const invite = { request: 'a'.repeat(64), until: Date.now() + 30_000 }
     await beginPairing(1, friend, client, invite)
     expect(h.start).toHaveBeenCalledWith(1, friend.id, expect.any(Object), invite)
@@ -79,7 +79,7 @@ describe('background friend confirmation', () => {
     expect(h.toast).toHaveBeenCalledOnce()
   })
 
-  test('a Windows click opens only the live comparison and never confirms the digits', async () => {
+  test('a Windows click opens only the live safety code dialog and never confirms automatically', async () => {
     const remote = await start()
     expect(h.notify).not.toHaveBeenCalled()
     remote.onCompare('001234')
@@ -139,7 +139,7 @@ describe('background friend confirmation', () => {
     await vi.waitFor(() => expect(state().task).toBeNull())
     expect(h.save).toHaveBeenCalledExactlyOnceWith(1, friend.id, link)
     expect(invalidate).toHaveBeenCalledWith({ queryKey: ['together-links', 1] })
-    expect(h.toast).toHaveBeenCalledWith(expect.any(String), 'added')
+    expect(h.toast).toHaveBeenCalledWith(expect.stringContaining('Мария'), 'added')
     expect(transport.close).toHaveBeenCalledOnce()
     expect(h.listeners.size).toBe(0)
   })

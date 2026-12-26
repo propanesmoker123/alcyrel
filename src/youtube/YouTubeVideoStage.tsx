@@ -14,6 +14,7 @@ import { artworkPalette, toCss } from '../lib/color'
 import { formatTime } from '../lib/format'
 import { invoke, isTauri } from '../lib/tauri'
 import { useSettings } from '../lib/settings'
+import { CoverVisualizer } from '../app/CoverVisualizer'
 import { useWindowVisibility } from '../lib/windowVisibility'
 import { sampleBeatAt, sampleVocalEnvelopeAt, stepBeatEnvelope } from '../lyrics/beats'
 import { engine, type YtWebviewMeta } from '../player/engine'
@@ -439,6 +440,7 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
 
   const [menuOpen, setMenuOpen] = useState(false)
   const audioOnly = useYtLocal((x) => x.audioOnly)
+  const coverEffect = useSettings(st => st.coverEffect)
   const [menuScreen, setMenuScreen] = useState<SettingsScreen>('main')
   const eqOpen = useEqualizer((eq) => eq.popoverOpen)
   const eqActive = useEqualizer((eq) =>
@@ -1445,26 +1447,30 @@ export function YouTubeVideoStage({ track, playing }: { track: Track; playing: b
     </div>
   )
 
+  const posterEffect = audioOnly && !fullscreen ? coverEffect : 'off'
   const videoContent = (
     <div
       ref={viewportRef}
       className={s.mediaViewport}
       data-zoom-fill={zoomFill || undefined}
       data-audio-only={audioOnly || undefined}
+      data-cover-effect={posterEffect === 'off' ? undefined : posterEffect}
       data-yt-native-viewport={(isWebviewFallback && activeVisible && !audioOnly && !overlayBlocking) || undefined}
     >
-      <ServiceImage
-        className={s.poster}
-        src={posterSrc}
-        alt=""
-        data-hidden={
-          (videoReady || (webviewFrameReady && activeVisible && !audioOnly && !overlayBlocking)) || undefined
-        }
-        referrerPolicy="no-referrer"
-        onError={() => {
-          if (audioOnly && !hdPosterFailed) setHdPosterFailed(true)
-        }}
-      />
+      <CoverVisualizer mode={posterEffect} trackKey={track.key} active={activeVisible && playing && !isLoading} palette={stageStyle}>
+        <ServiceImage
+          className={s.poster}
+          src={posterSrc}
+          alt=""
+          data-hidden={
+            (!audioOnly && (videoReady || (webviewFrameReady && activeVisible && !overlayBlocking))) || undefined
+          }
+          referrerPolicy="no-referrer"
+          onError={() => {
+            if (audioOnly && !hdPosterFailed) setHdPosterFailed(true)
+          }}
+        />
+      </CoverVisualizer>
       {audioOnly && (
         <button
           type="button"

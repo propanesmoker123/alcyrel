@@ -12,6 +12,7 @@ import { useRouter } from '../app/router'
 import { VolumeControl } from '../app/MiniPlayer'
 import s from '../app/MiniPlayer.module.css'
 import { ensureSpotifyWaveform } from '../player/waveform'
+import { TogetherBanner, TogetherButton } from '../together/TogetherControls'
 import { spotifyControl, spotifyPosition, useSpotify } from './runtime'
 
 const run = (...args: Parameters<typeof spotifyControl>) => void spotifyControl(...args).catch(() => {})
@@ -133,6 +134,7 @@ export function SpotifyMiniPlayer() {
   const open = () => push({ name: 'spotify' })
   return (
     <div className={s.wrap}>
+      <TogetherBanner />
       <div className={s.bar} role="region" aria-label="Плеер Spotify">
         <div className={s.meta}>
           <button type="button" className={s.artButton} onClick={open} aria-label="Открыть Spotify">
@@ -171,6 +173,7 @@ export function SpotifyMiniPlayer() {
           <SpotifyScrubber trackKey={trackKey} duration={duration} bufferedRatio={bufferedRatio} />
         </div>
         <div className={s.right}>
+          <TogetherButton />
           <EqualizerButton />
           <VolumeControl
             volume={vol}

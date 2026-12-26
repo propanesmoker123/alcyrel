@@ -15,30 +15,44 @@ export function PairingProgress({ task, hide, inPanel = false }: {
     return () => usePairingTask.setState({ inPanel: false, reviewOpen: false })
   }, [inPanel])
   const { phase, friend } = task
+  const safetyCode = phase === 'compare' || phase === 'confirmed' ? task.digits.slice(0, 4) : ''
   return (
     <>
       <div className={s.detail}>
         <div className={s.identity}><Avatar friend={friend} /><span>{friend.name}</span></div>
-        {phase === 'waiting' && <p>{task.incoming
-          ? 'Подключаемся к другу. Через несколько секунд у вас обоих появятся цифры.'
-          : 'У друга есть 5 минут, чтобы открыть приглашение в Alcyrel. Можно свернуть плеер в трей. Если уведомления нет, друг может выбрать вас вручную.'}</p>}
+        {phase === 'waiting' && (
+          <p>{task.incoming
+            ? 'Подключаемся к другу… Через пару секунд появится 4-значный код защиты.'
+            : 'Приглашение отправлено. Когда друг нажмёт «Принять» в Alcyrel, у вас обоих появится 4-значный код защиты.'}</p>
+        )}
         {(phase === 'compare' || phase === 'confirmed') && (
           <>
-            <output className={s.digits}>{task.digits.slice(0, 3)} {task.digits.slice(3)}</output>
-            {phase === 'compare' && <p>Сверьте все шесть цифр по звонку или в личном чате. Подтвердите совпадение на обоих устройствах в течение 2 минут. Если цифры разные, нажмите «Отмена».</p>}
+            <div className={s.digitsBox}>
+              <span className={s.digitsLabel}>Код защиты от подмены</span>
+              <output className={s.digits}>{safetyCode}</output>
+            </div>
+            {phase === 'compare' && (
+              <p>Убедитесь, что у друга на экране те же 4 цифры — это защита от подмены, их никуда вводить не нужно.</p>
+            )}
           </>
         )}
         {phase !== 'compare' && (
-          <div className={s.status} role="status"><Spinner size={15} />
-            {phase === 'checking' ? 'Проверяем дружбу в VK…' : phase === 'waiting' ? 'Ждём друга…'
-              : phase === 'confirmed' ? 'Ждём подтверждения друга…' : 'Сохраняем…'}
+          <div className={s.status} role="status">
+            <Spinner size={15} />
+            {phase === 'checking'
+              ? 'Проверяем дружбу в VK…'
+              : phase === 'waiting'
+                ? (task.incoming ? 'Подключаемся к другу…' : 'Ждём ответа друга…')
+                : phase === 'confirmed'
+                  ? 'Ждём, пока друг нажмёт «Подтвердить»…'
+                  : 'Сохраняем…'}
           </div>
         )}
       </div>
       <div className={s.buttons}>
         <Button autoFocus disabled={phase === 'saving'} onClick={cancelPairing}>Отмена</Button>
         {phase === 'compare'
-          ? <Button variant="primary" onClick={() => confirmPairing(task)}>Цифры совпадают</Button>
+          ? <Button variant="primary" onClick={() => confirmPairing(task)}>Подтвердить</Button>
           : <Button variant="tinted" onClick={hide}>Ждать в фоне</Button>}
       </div>
     </>

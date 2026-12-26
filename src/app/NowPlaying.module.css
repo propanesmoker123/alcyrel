@@ -124,6 +124,10 @@
 .artFrame:enabled {
   cursor: zoom-in;
 }
+.artFrame[data-effect] { box-shadow: none; }
+.artFrame[data-effect]:not([data-effect='halo']) { border-radius: 50%; }
+.artFrame[data-effect] .artInner { border-radius: inherit; }
+.artFrame[data-effect] .artInner::after { border-radius: inherit; }
 /* Only a loaded front image moves; a previous cover stays still while fading. */
 @media (prefers-reduced-motion: no-preference) {
   :global(html:not([data-low-power])) .artStage[data-depth] .artInner img[data-loaded]:not([aria-hidden]) {
@@ -302,9 +306,8 @@
   to { transform: scale(1) rotate(0); opacity: 1; }
 }
 
-/* A single dock, with navigation, scene controls and window commands in
-   separate bays. It meets the list edge instead of floating above it. */
 .side {
+  --dock-bg: linear-gradient(105deg, color-mix(in oklab, var(--accent-base) 6%, #141418), #16161d 82%), #141418;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -317,15 +320,12 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) max-content;
   align-items: center;
-  gap: 5px;
-  min-height: 46px;
-  padding: 5px;
+  gap: 6px;
+  min-height: 42px;
+  padding: 4px 8px;
   border-radius: 15px 15px 0 0;
-  border: 1px solid #c8d8ff29;
-  border-bottom-color: #b7c8f024;
-  background:
-    linear-gradient(104deg, color-mix(in oklab, var(--accent-text) 11%, #1a2030), #141924 76%);
-  box-shadow: 0 4px 16px -9px #000b;
+  background: var(--dock-bg);
+  box-shadow: inset 0 -1px 0 #ffffff0f, inset 0 1px 0 #ffffff12;
 }
 .sideHeader:has(.sizeTools) {
   grid-template-columns: minmax(0, 1fr) max-content max-content;
@@ -337,26 +337,21 @@
   min-width: 0;
 }
 .sceneTools {
-  background: #070b1480;
-  box-shadow: inset 0 0 0 1px #b6ccfa18;
-  padding-inline: 2px;
-  border-radius: 9px;
+  gap: 3px;
+  justify-content: flex-end;
 }
-.sizeTools {
-  border-inline-start: 1px solid #bfd4ff19;
-  padding-inline-start: 3px;
+.sceneTools::before, .sizeTools::before {
+  content: '';
+  width: 1px;
+  height: 16px;
+  margin-right: 4px;
+  background: #ffffff19;
 }
 @media (min-width: 900px) {
   .layout:not([data-video]) .sideHeader {
-    grid-template-columns: minmax(0, 1fr) minmax(max-content, .95fr);
     gap: 8px;
-    padding: 6px;
+    padding-block: 6px;
   }
-  .layout:not([data-video]) .sceneTools {
-    justify-content: space-evenly;
-    padding: 1px 3px;
-  }
-  .layout:not([data-video]) .sceneTools [data-caption] { padding-inline: 8px; }
   .layout:not([data-video]) .panelTabs button { height: 32px; font-size: 13px; }
 }
 .panelTabs {
@@ -364,19 +359,17 @@
   min-width: 0;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   position: relative;
-  padding: 2px;
-  border-radius: 9px;
   isolation: isolate;
 }
 .panelTabs::before {
   content: '';
   position: absolute;
-  inset: 2px auto 2px 2px;
-  width: calc(50% - 2px);
-  border-radius: 7px;
+  inset: auto auto -5px 0;
+  width: 50%;
+  height: 2px;
+  border-radius: 2px;
   z-index: -1;
-  background: linear-gradient(154deg, #ecf1ff27, #b8c2ed12);
-  box-shadow: inset 0 0 0 1px #e1e9ff24, 0 2px 4px #0003;
+  background: var(--accent-text);
 }
 .panelTabs[data-selected='lyrics']::before { transform: translateX(100%); }
 .panelTabs button {
@@ -388,17 +381,16 @@
   min-width: 0;
   height: 30px;
   border-radius: 7px;
-  font: 550 12px/1 var(--font);
-  color: #b9c2d5;
+  font: 510 13px/1 var(--font);
+  color: var(--label-2);
   white-space: nowrap;
   cursor: pointer;
 }
 .panelTabs button svg { flex: none; }
 .panelTabs button:hover { color: #fff; background: #cbd9ff0e; }
-.panelTabs button[aria-selected='true'] { color: #fff; }
-.panelTabs button[aria-selected='true'] svg { color: #cbd9ff; }
+.panelTabs button[aria-selected='true'] { color: var(--accent-text); font-weight: 625; }
 .panelTabs button:focus-visible { outline: 2px solid #d5e7ff; outline-offset: -1px; }
-@container player-dock (max-width: 355px) {
+@container player-dock (max-width: 373px) {
   .panelTabs button { gap: 3px; }
   .panelTabs button svg { display: none; }
 }

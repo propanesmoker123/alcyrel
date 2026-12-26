@@ -49,6 +49,7 @@ const COMMANDS: &[&str] = &[
     "search_open",
     "search_hide",
     "clipboard_invite_code",
+    "clipboard_read_text",
     "media_update",
     "set_close_to_tray",
     "tray_hide",

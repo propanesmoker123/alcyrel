@@ -7,6 +7,7 @@ import { useUi } from './ui'
 import { runCommand } from '../player/commands'
 import type { PlayerCommand } from '../lib/events'
 import { isFindKey } from '../lib/panelFind'
+import { handleGlobalContextMenu } from './defaultContextMenu'
 
 const command = (cmd: PlayerCommand) => runCommand(cmd, { toggleLike: () => { void toggleLibrary(usePlayer.getState().current) }, showWindow() {} })
 
@@ -167,6 +168,7 @@ export function installShortcuts() {
     if (e.detail > 0 && target instanceof HTMLElement && document.activeElement === target) target.blur()
   })
   window.addEventListener('keydown', handleShortcutKeydown)
+  window.addEventListener('contextmenu', handleGlobalContextMenu)
   window.addEventListener('mouseup', (e) => {
     if (e.button === 3) useRouter.getState().back()
     if (e.button === 4) useRouter.getState().forward()

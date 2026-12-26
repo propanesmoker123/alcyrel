@@ -72,9 +72,7 @@
   color: var(--accent-text);
 }
 .paired { color: var(--label-2); }
-.paired svg:first-child { color: var(--accent-text); }
-.paired svg:last-child { margin-left: 5px; }
-.row:is(:hover, :focus-visible) .paired svg:last-child { color: color-mix(in oklab, var(--sys-red) 66%, white); }
+.row:is(:hover, :focus-visible) .paired { color: color-mix(in oklab, var(--sys-red) 72%, white); }
 
 .detail {
   display: grid;
@@ -88,15 +86,25 @@
   font: 590 16px/21px var(--font-display);
   overflow-wrap: anywhere;
 }
-.digits {
-  padding: 10px 0;
+.digitsBox {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px 12px;
   border-radius: var(--r-md);
   background: var(--accent-soft);
-  color: var(--accent-text);
-  font: 600 29px/36px var(--font-display);
-  font-variant-numeric: tabular-nums;
-  letter-spacing: .13em;
   text-align: center;
+}
+.digitsLabel {
+  color: var(--label-2);
+  font: 550 11.5px/15px var(--font);
+  letter-spacing: 0.03em;
+}
+.digits {
+  color: var(--accent-text);
+  font: 700 30px/36px var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.22em;
+  text-indent: 0.22em;
   user-select: all;
 }
 .buttons {

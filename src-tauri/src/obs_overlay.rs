@@ -54,7 +54,7 @@ fn default_true() -> bool {
 }
 
 fn default_hide_on_pause_sec() -> u16 {
-    8
+    0
 }
 
 fn default_accent() -> String {
@@ -138,6 +138,8 @@ pub struct ObsTrackUpdate {
     pub service_name: String,
     #[serde(default)]
     pub cover_url: Option<String>,
+    #[serde(default)]
+    pub cover_urls: Vec<String>,
     #[serde(default = "default_accent")]
     pub accent: String,
     #[serde(default)]
@@ -168,12 +170,13 @@ struct ObsTrackSnapshot {
     artist: String,
     service: String,
     service_name: String,
-    cover_url: Option<String>,
+    cover_urls: Vec<String>,
     accent: String,
     duration_sec: f64,
     position_sec: f64,
     playback_rate: f64,
     playing: bool,
+    cover_nonce: u64,
     cover_rev: u64,
     track_rev: u64,
     updated_at_ms: u64,
@@ -186,12 +189,13 @@ impl Default for ObsTrackSnapshot {
             artist: String::new(),
             service: String::new(),
             service_name: String::new(),
-            cover_url: None,
+            cover_urls: Vec::new(),
             accent: DEFAULT_ACCENT.to_string(),
             duration_sec: 0.0,
             position_sec: 0.0,
             playback_rate: 1.0,
             playing: false,
+            cover_nonce: unix_now_ms(),
             cover_rev: 0,
             track_rev: 0,
             updated_at_ms: 0,
@@ -309,7 +313,27 @@ impl Inner {
         let artist = sanitize_text(&update.artist, MAX_TEXT_CHARS);
         let service = sanitize_service(&update.service);
         let service_name = sanitize_text(&update.service_name, MAX_SERVICE_NAME_CHARS);
-        let cover_url = sanitize_cover_url(update.cover_url.as_deref());
+        let mut cover_urls = Vec::with_capacity(4);
+        let raw_candidates = update
+            .cover_url
+            .iter()
+            .chain(update.cover_urls.iter());
+        for raw in raw_candidates {
+            if let Some(clean) = sanitize_cover_url(Some(raw.as_str())) {
+                if !cover_urls.contains(&clean) {
+                    cover_urls.push(clean);
+                    if cover_urls.len() >= 4 {
+                        break;
+                    }
+                }
+            } else if !raw.trim().is_empty() {
+                if let Ok(u) = Url::parse(raw.trim()) {
+                    if let Some(host) = u.host_str() {
+                        crate::journal::write("obs", &format!("rejected cover host: {host}"));
+                    }
+                }
+            }
+        }
         let accent = sanitize_accent(&update.accent);
         let duration_sec = if update.duration_sec.is_finite() && update.duration_sec > 0.0 {
             update.duration_sec.min(MAX_DURATION_SECS)
@@ -339,7 +363,7 @@ impl Inner {
                 && (g.track.title != title
                     || g.track.artist != artist
                     || g.track.service != service);
-            let cover_changed = g.track.cover_url != cover_url;
+            let cover_changed = g.track.cover_urls != cover_urls;
 
             if track_changed {
                 g.track.track_rev = g.track.track_rev.wrapping_add(1);
@@ -348,7 +372,7 @@ impl Inner {
                 g.track.cover_rev = g.track.cover_rev.wrapping_add(1);
                 if g.cover_cache
                     .as_ref()
-                    .is_some_and(|c| Some(c.url.as_str()) != cover_url.as_deref())
+                    .is_some_and(|c| !cover_urls.iter().any(|u| u == &c.url))
                 {
                     g.cover_cache = None;
                 }
@@ -358,7 +382,7 @@ impl Inner {
             g.track.artist = artist;
             g.track.service = service;
             g.track.service_name = service_name;
-            g.track.cover_url = cover_url;
+            g.track.cover_urls = cover_urls;
             g.track.accent = accent;
             g.track.duration_sec = duration_sec;
             g.track.position_sec = position_sec;
@@ -372,10 +396,8 @@ impl Inner {
     fn serialize_api_state(&self) -> String {
         let g = self.data.lock().unwrap_or_else(|e| e.into_inner());
         let t = &g.track;
-        let cover_url = t
-            .cover_url
-            .as_ref()
-            .map(|_| format!("/cover?v={}", t.cover_rev));
+        let cover_url = (!t.cover_urls.is_empty())
+            .then(|| format!("/cover?v={}-{}", t.cover_nonce, t.cover_rev));
         let (position_sec, updated_at_ms) = if t.playing && t.updated_at_ms > 0 {
             let now_ms = unix_now_ms();
             (live_position_sec(t, now_ms), now_ms)
@@ -566,8 +588,23 @@ pub fn extract_local_cover_path(raw: &str) -> Option<String> {
     }
 }
 
-/// Validates that a remote artwork URL is public HTTPS on an approved music platform CDN
-/// (pinned to `crate::proxy::origin_for`), blocking SSRF, DNS-rebinding, and proxy bypasses.
+/// Extra safe artwork CDN suffixes (e.g. VK/Mail/Apple album art mirrors) beyond `proxy::origin_for`.
+const EXTRA_ARTWORK_SUFFIXES: &[&str] = &[
+    "vk-portal.net",
+    "uma.media",
+    "imgsmail.ru",
+    "mzstatic.com",
+];
+
+fn matches_extra_artwork_host(host: &str) -> bool {
+    let lower = host.to_ascii_lowercase();
+    EXTRA_ARTWORK_SUFFIXES.iter().any(|&suffix| {
+        lower == suffix || lower.strip_suffix(suffix).is_some_and(|p| p.ends_with('.'))
+    })
+}
+
+/// Validates that a remote artwork URL is public HTTPS on an approved music platform CDN,
+/// blocking SSRF, DNS-rebinding, and arbitrary host fetches.
 pub fn is_allowed_remote_cover_url(url: &Url) -> bool {
     if url.scheme() != "https"
         || url.port().is_some()
@@ -588,7 +625,13 @@ pub fn is_allowed_remote_cover_url(url: &Url) -> bool {
     } else {
         return false;
     }
-    matches!(url.host(), Some(Host::Domain(_))) && crate::proxy::origin_for(raw).is_some()
+    let Some(Host::Domain(domain)) = url.host() else {
+        return false;
+    };
+    if !crate::net_proxy::valid_domain(domain) {
+        return false;
+    }
+    crate::proxy::origin_for(raw).is_some() || matches_extra_artwork_host(domain)
 }
 
 fn sanitize_cover_url(raw: Option<&str>) -> Option<String> {
@@ -627,101 +670,119 @@ fn sanitize_image_content_type(raw: &str) -> Option<String> {
     }
 }
 
-async fn resolve_cover(inner: &Arc<Inner>, backend: &CoverBackend) -> Option<(Arc<Vec<u8>>, String)> {
-    let cover_url = {
-        let g = inner.data.lock().unwrap_or_else(|e| e.into_inner());
-        let url = g.track.cover_url.clone()?;
-        if let Some(ref cached) = g.cover_cache {
-            if cached.url == url {
-                return Some((Arc::clone(&cached.bytes), cached.content_type.clone()));
-            }
-        }
-        url
-    };
+/// Magic-byte sniffer used only when an artwork CDN sends a generic `application/octet-stream`
+/// or omits `Content-Type`. Rejects SVG, HTML, and unknown formats.
+pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.len() >= 3 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+        return Some("image/jpeg");
+    }
+    if bytes.len() >= 8 && bytes[..8] == [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some("image/png");
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    if bytes.len() >= 6 && (&bytes[..6] == b"GIF87a" || &bytes[..6] == b"GIF89a") {
+        return Some("image/gif");
+    }
+    None
+}
 
+async fn fetch_single_cover(cover_url: &str, backend: &CoverBackend) -> Option<(Vec<u8>, String)> {
     match backend {
         #[cfg(test)]
         CoverBackend::Mock(fetcher) => {
-            let (bytes, ct) = fetcher(&cover_url)?;
-            let safe_ct = sanitize_image_content_type(&ct)?;
+            let (bytes, ct) = fetcher(cover_url)?;
             if bytes.is_empty() || bytes.len() > MAX_COVER_CACHE_BYTES {
                 return None;
             }
-            let arc = Arc::new(bytes);
-            let mut g = inner.data.lock().unwrap_or_else(|e| e.into_inner());
-            if g.track.cover_url.as_deref() == Some(cover_url.as_str()) {
-                g.cover_cache = Some(CachedCover {
-                    url: cover_url,
-                    bytes: Arc::clone(&arc),
-                    content_type: safe_ct.clone(),
-                });
-            }
-            Some((arc, safe_ct))
+            let safe_ct = sanitize_image_content_type(&ct)
+                .or_else(|| sniff_image_mime(&bytes).map(str::to_string))?;
+            Some((bytes, safe_ct))
         }
         CoverBackend::Tauri(app) => {
-            if let Some(local_path) = extract_local_cover_path(&cover_url) {
+            if let Some(local_path) = extract_local_cover_path(cover_url) {
                 let yt = app.state::<crate::youtube::YouTubeState>();
                 let resp = yt.streamer().serve_local_cover("GET", &local_path, None);
                 if resp.status().as_u16() != 200 {
                     return None;
                 }
-                let ct = resp
+                let ct_hdr = resp
                     .headers()
                     .get("content-type")
                     .and_then(|v| v.to_str().ok())
-                    .and_then(sanitize_image_content_type)?;
+                    .map(str::to_string);
                 let body = resp.into_body();
                 if body.is_empty() || body.len() > MAX_COVER_CACHE_BYTES {
                     return None;
                 }
-                let arc = Arc::new(body);
-                let mut g = inner.data.lock().unwrap_or_else(|e| e.into_inner());
-                if g.track.cover_url.as_deref() == Some(cover_url.as_str()) {
-                    g.cover_cache = Some(CachedCover {
-                        url: cover_url,
-                        bytes: Arc::clone(&arc),
-                        content_type: ct.clone(),
-                    });
-                }
-                return Some((arc, ct));
+                let ct = ct_hdr
+                    .as_deref()
+                    .and_then(sanitize_image_content_type)
+                    .or_else(|| sniff_image_mime(&body).map(str::to_string))?;
+                return Some((body, ct));
             }
 
-            let initial_origin = crate::proxy::origin_for(&cover_url)?;
+            let initial_origin = crate::proxy::origin_for(cover_url);
+            let host_label = Url::parse(cover_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_string))
+                .unwrap_or_else(|| "unknown".into());
             let http = app.state::<crate::http::Http>();
             let ua = http.user_agent();
-            let mut resp = http
+            let mut resp = match http
                 .send_with_validated_redirects(
-                    &cover_url,
+                    cover_url,
                     MAX_REDIRECT_HOPS,
                     |u| {
                         is_allowed_remote_cover_url(u)
-                            && crate::proxy::origin_for(u.as_str()) == Some(initial_origin)
+                            && match initial_origin {
+                                Some(orig) => {
+                                    crate::proxy::origin_for(u.as_str()) == Some(orig)
+                                        || u.host_str().is_some_and(matches_extra_artwork_host)
+                                }
+                                None => true,
+                            }
                     },
                     |client, u| {
-                        let (orig, referer) = crate::proxy::headers_for(initial_origin);
-                        client
+                        // Never send `image/avif` (breaks OBS Studio CEF builds on VK impg CDN)
+                        // and never send `Origin` on plain cover GETs.
+                        let mut req = client
                             .get(u.clone())
                             .header(reqwest::header::USER_AGENT, &ua)
                             .header(
                                 reqwest::header::ACCEPT,
-                                "image/avif,image/webp,image/png,image/jpeg,*/*",
+                                "image/png,image/jpeg,image/webp,*/*",
                             )
-                            .header(reqwest::header::ORIGIN, orig)
-                            .header(reqwest::header::REFERER, referer)
-                            .timeout(COVER_FETCH_TIMEOUT)
+                            .timeout(COVER_FETCH_TIMEOUT);
+                        if let Some(orig) = initial_origin {
+                            let (_, referer) = crate::proxy::headers_for(orig);
+                            req = req.header(reqwest::header::REFERER, referer);
+                        }
+                        req
                     },
                 )
                 .await
-                .ok()?;
+            {
+                Ok(r) => r,
+                Err(err) => {
+                    crate::journal::write("obs", &format!("cover fetch error ({host_label}): {err}"));
+                    return None;
+                }
+            };
 
             if !resp.status().is_success() {
+                crate::journal::write(
+                    "obs",
+                    &format!("cover HTTP {} ({host_label})", resp.status().as_u16()),
+                );
                 return None;
             }
-            let ct = resp
+            let header_ct = resp
                 .headers()
                 .get(reqwest::header::CONTENT_TYPE)
                 .and_then(|v| v.to_str().ok())
-                .and_then(sanitize_image_content_type)?;
+                .map(str::to_string);
             if resp
                 .content_length()
                 .is_some_and(|n| n > MAX_COVER_CACHE_BYTES as u64)
@@ -741,18 +802,54 @@ async fn resolve_cover(inner: &Arc<Inner>, backend: &CoverBackend) -> Option<(Ar
             if buf.is_empty() {
                 return None;
             }
-            let arc = Arc::new(buf);
+            let ct = header_ct
+                .as_deref()
+                .and_then(sanitize_image_content_type)
+                .or_else(|| sniff_image_mime(&buf).map(str::to_string));
+            let Some(ct) = ct else {
+                crate::journal::write(
+                    "obs",
+                    &format!(
+                        "cover unsupported content-type ({host_label}): {}",
+                        header_ct.as_deref().unwrap_or("none")
+                    ),
+                );
+                return None;
+            };
+            Some((buf, ct))
+        }
+    }
+}
+
+async fn resolve_cover(inner: &Arc<Inner>, backend: &CoverBackend) -> Option<(Arc<Vec<u8>>, String)> {
+    let cover_urls = {
+        let g = inner.data.lock().unwrap_or_else(|e| e.into_inner());
+        if g.track.cover_urls.is_empty() {
+            return None;
+        }
+        if let Some(ref cached) = g.cover_cache {
+            if g.track.cover_urls.iter().any(|u| u == &cached.url) {
+                return Some((Arc::clone(&cached.bytes), cached.content_type.clone()));
+            }
+        }
+        g.track.cover_urls.clone()
+    };
+
+    for candidate in &cover_urls {
+        if let Some((bytes, ct)) = fetch_single_cover(candidate, backend).await {
+            let arc = Arc::new(bytes);
             let mut g = inner.data.lock().unwrap_or_else(|e| e.into_inner());
-            if g.track.cover_url.as_deref() == Some(cover_url.as_str()) {
+            if g.track.cover_urls.iter().any(|u| u == candidate) {
                 g.cover_cache = Some(CachedCover {
-                    url: cover_url,
+                    url: candidate.clone(),
                     bytes: Arc::clone(&arc),
                     content_type: ct.clone(),
                 });
             }
-            Some((arc, ct))
+            return Some((arc, ct));
         }
     }
+    None
 }
 
 async fn start_server_on(
@@ -1068,7 +1165,7 @@ async fn handle_connection(
                     "200 OK",
                     &content_type,
                     &[
-                        ("Cache-Control", "public, max-age=300"),
+                        ("Cache-Control", "no-store"),
                         ("Access-Control-Allow-Origin", "*"),
                     ],
                     &bytes,
@@ -1254,32 +1351,42 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     --accent: #a855f7;
     --accent-rgb: 168, 85, 247;
     --ease: cubic-bezier(0.22, 1, 0.36, 1);
+    --u: clamp(8px, min(calc(100vw / 28.75), calc(100vh / 6.875)), 96px);
   }
 
   .stage {
     width: 100%;
     height: 100%;
-    padding: 10px 12px;
+    font-size: var(--u);
+    padding: 0.625em 0.75em;
     display: flex;
     align-items: center;
-    justify-content: flex-start;
+    justify-content: center;
+  }
+
+  .stage[data-style="card"] {
+    --u: clamp(8px, min(calc(100vw / 30), calc(100vh / 8.5)), 96px);
+  }
+
+  .stage[data-style="minimal"] {
+    --u: clamp(8px, min(calc(100vw / 28.75), calc(100vh / 6)), 96px);
   }
 
   .widget {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 14px;
+    gap: 0.875em;
     width: 100%;
-    max-width: 456px;
+    max-width: 28.5em;
     color: #fff;
     opacity: 0;
-    transform: translateY(12px) scale(0.965);
+    transform: translateY(0.75em) scale(0.965);
     transition:
-      opacity 420ms var(--ease),
-      transform 480ms var(--ease),
-      border-color 360ms ease,
-      box-shadow 360ms ease;
+      opacity 360ms var(--ease),
+      transform 420ms var(--ease),
+      border-color 320ms ease,
+      box-shadow 320ms ease;
     will-change: opacity, transform;
   }
 
@@ -1288,81 +1395,77 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     transform: translateY(0) scale(1);
   }
 
-  /* ── Style 1: Island (dark glass capsule) ─────────────────────────── */
+  /* ── Style 1: Island (dark glass capsule, 1:1 with Settings preview) ── */
   .widget[data-style="island"] {
-    padding: 11px 16px 15px 12px;
-    border-radius: 26px;
+    padding: 0.6875em 1em 0.9375em 0.75em;
+    border-radius: 1.625em;
     background:
       radial-gradient(115% 160% at 8% 0%, rgba(var(--accent-rgb), 0.28), transparent 58%),
-      linear-gradient(145deg, rgba(16, 14, 26, 0.89), rgba(10, 9, 17, 0.90));
-    backdrop-filter: blur(22px) saturate(165%);
-    -webkit-backdrop-filter: blur(22px) saturate(165%);
-    border: 1px solid rgba(var(--accent-rgb), 0.28);
+      linear-gradient(145deg, rgba(16, 14, 26, 0.92), rgba(10, 9, 17, 0.94));
+    border: max(1px, 0.0625em) solid rgba(var(--accent-rgb), 0.30);
     box-shadow:
-      0 14px 36px rgba(0, 0, 0, 0.52),
-      0 2px 10px rgba(0, 0, 0, 0.36),
-      inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      0 0.875em 2em rgba(0, 0, 0, 0.50),
+      0 0.125em 0.625em rgba(0, 0, 0, 0.34),
+      inset 0 max(1px, 0.0625em) 0 rgba(255, 255, 255, 0.12);
     overflow: hidden;
   }
 
-  /* ── Style 2: Studio Card ─────────────────────────────────────────── */
+  /* ── Style 2: Studio Card (1:1 with Settings preview) ───────────────── */
   .widget[data-style="card"] {
-    max-width: 472px;
-    padding: 14px 16px;
-    gap: 15px;
-    border-radius: 20px;
+    max-width: 29.5em;
+    padding: 0.875em 1em;
+    gap: 0.9375em;
+    border-radius: 1.25em;
     background:
       radial-gradient(110% 150% at 0% 0%, rgba(var(--accent-rgb), 0.30), transparent 56%),
-      linear-gradient(155deg, rgba(18, 16, 29, 0.92), rgba(10, 10, 18, 0.94));
-    backdrop-filter: blur(24px) saturate(170%);
-    -webkit-backdrop-filter: blur(24px) saturate(170%);
-    border: 1px solid rgba(255, 255, 255, 0.11);
+      linear-gradient(155deg, rgba(18, 16, 29, 0.94), rgba(10, 10, 18, 0.96));
+    border: max(1px, 0.0625em) solid rgba(255, 255, 255, 0.11);
     box-shadow:
-      0 16px 40px rgba(0, 0, 0, 0.56),
-      0 0 0 1px rgba(var(--accent-rgb), 0.16),
-      inset 0 1px 0 rgba(255, 255, 255, 0.13);
+      0 1em 2.25em rgba(0, 0, 0, 0.54),
+      0 0 0 max(1px, 0.0625em) rgba(var(--accent-rgb), 0.18),
+      inset 0 max(1px, 0.0625em) 0 rgba(255, 255, 255, 0.13);
     overflow: hidden;
   }
 
-  /* ── Style 3: Minimal (frameless over gameplay) ───────────────────── */
+  /* ── Style 3: Minimal (frameless over gameplay) ─────────────────────── */
   .widget[data-style="minimal"] {
-    padding: 6px 4px;
-    gap: 13px;
+    padding: 0.375em 0.25em;
+    gap: 0.8125em;
     background: transparent;
     border: none;
     box-shadow: none;
     overflow: visible;
   }
 
-  /* ── Cover artwork ────────────────────────────────────────────────── */
+  /* ── Cover artwork ──────────────────────────────────────────────────── */
   .cover {
     position: relative;
     flex: none;
-    width: 54px;
-    height: 54px;
-    border-radius: 14px;
+    width: 3.375em;
+    height: 3.375em;
+    border-radius: 0.875em;
     overflow: hidden;
-    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.42), rgba(22, 20, 36, 0.92));
+    background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.45), rgba(22, 20, 36, 0.94));
     box-shadow:
-      0 6px 18px rgba(0, 0, 0, 0.44),
-      0 0 18px rgba(var(--accent-rgb), 0.24),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.14);
+      0 0.375em 1.125em rgba(0, 0, 0, 0.44),
+      0 0 1.125em rgba(var(--accent-rgb), 0.24),
+      inset 0 0 0 max(1px, 0.0625em) rgba(255, 255, 255, 0.14);
   }
 
   .widget[data-style="card"] .cover {
-    width: 68px;
-    height: 68px;
-    border-radius: 14px;
+    width: 4.25em;
+    height: 4.25em;
+    border-radius: 0.875em;
   }
 
   .widget[data-style="minimal"] .cover {
-    width: 52px;
-    height: 52px;
-    border-radius: 13px;
+    width: 3.25em;
+    height: 3.25em;
+    border-radius: 0.8125em;
     box-shadow:
-      0 8px 22px rgba(0, 0, 0, 0.72),
-      0 0 22px rgba(var(--accent-rgb), 0.36),
-      inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+      0 0.5em 1.375em rgba(0, 0, 0, 0.72),
+      0 0 1.375em rgba(var(--accent-rgb), 0.36),
+      inset 0 0 0 max(1px, 0.0625em) rgba(255, 255, 255, 0.22);
   }
 
   .cover img {
@@ -1372,7 +1475,7 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     height: 100%;
     object-fit: cover;
     opacity: 0;
-    transition: opacity 280ms ease;
+    transition: opacity 240ms ease;
   }
 
   .cover img.loaded {
@@ -1384,28 +1487,33 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     inset: 0;
     display: grid;
     place-items: center;
-    color: rgba(255, 255, 255, 0.78);
+    color: rgba(255, 255, 255, 0.84);
   }
 
-  /* ── Main column ──────────────────────────────────────────────────── */
+  .cover-fallback svg {
+    width: 1.375em;
+    height: 1.375em;
+  }
+
+  /* ── Main column ────────────────────────────────────────────────────── */
   .body {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
-    gap: 2px;
+    gap: 0.125em;
   }
 
   .widget[data-style="card"] .body {
-    gap: 4px;
+    gap: 0.25em;
   }
 
   .meta-row {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 1px;
+    gap: 0.5em;
+    margin-bottom: 0.0625em;
   }
 
   .meta-row[hidden] {
@@ -1415,31 +1523,31 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   .meta-left {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 0.375em;
     min-width: 0;
   }
 
   .meta-right {
     display: flex;
     align-items: center;
-    gap: 7px;
+    gap: 0.4375em;
     flex: none;
   }
 
-  /* ── Platform badge ───────────────────────────────────────────────── */
+  /* ── Platform badge ─────────────────────────────────────────────────── */
   .platform {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
-    height: 19px;
-    padding: 0 7px 0 5px;
+    gap: 0.3125em;
+    height: 1.1875em;
+    padding: 0 0.4375em 0 0.3125em;
     border-radius: 999px;
-    font-size: 10.5px;
+    font-size: 0.65625em;
     font-weight: 600;
     letter-spacing: 0.01em;
-    color: rgba(246, 247, 255, 0.92);
+    color: rgba(246, 247, 255, 0.94);
     background: rgba(255, 255, 255, 0.09);
-    border: 1px solid rgba(255, 255, 255, 0.11);
+    border: max(1px, 0.0625em) solid rgba(255, 255, 255, 0.12);
     white-space: nowrap;
   }
 
@@ -1448,24 +1556,24 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   }
 
   .widget[data-style="minimal"] .platform {
-    background: rgba(12, 11, 20, 0.72);
+    background: rgba(12, 11, 20, 0.76);
     border-color: rgba(255, 255, 255, 0.16);
-    box-shadow: 0 2px 10px rgba(0, 0, 0, 0.55);
+    box-shadow: 0 0.125em 0.625em rgba(0, 0, 0, 0.55);
   }
 
   .platform-icon {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 12px;
-    height: 12px;
+    width: 1.15em;
+    height: 1.15em;
     flex: none;
   }
 
   .platform-icon svg {
     display: none;
-    width: 12px;
-    height: 12px;
+    width: 100%;
+    height: 100%;
   }
 
   .platform[data-service="vk"] .ico-vk,
@@ -1476,23 +1584,29 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     display: block;
   }
 
-  .platform[data-service="vk"] { background: rgba(0, 119, 255, 0.18); border-color: rgba(64, 150, 255, 0.34); }
-  .platform[data-service="sc"] { background: rgba(255, 85, 0, 0.18); border-color: rgba(255, 115, 50, 0.34); }
-  .platform[data-service="spotify"] { background: rgba(30, 215, 96, 0.16); border-color: rgba(30, 215, 96, 0.34); }
-  .platform[data-service="youtube"] { background: rgba(255, 0, 51, 0.18); border-color: rgba(255, 68, 102, 0.34); }
-  .platform[data-service="local"] { background: rgba(168, 85, 247, 0.18); border-color: rgba(192, 132, 252, 0.34); }
+  .platform[data-service="vk"] { background: rgba(0, 119, 255, 0.20); border-color: rgba(64, 150, 255, 0.36); }
+  .platform[data-service="sc"] { background: rgba(255, 85, 0, 0.20); border-color: rgba(255, 115, 50, 0.36); }
+  .platform[data-service="spotify"] { background: rgba(30, 215, 96, 0.18); border-color: rgba(30, 215, 96, 0.36); }
+  .platform[data-service="youtube"] { background: rgba(255, 0, 51, 0.20); border-color: rgba(255, 68, 102, 0.36); }
+  .platform[data-service="local"] { background: rgba(168, 85, 247, 0.20); border-color: rgba(192, 132, 252, 0.38); }
 
-  /* ── Brand emblem (Alcyrel split-triangle mark) ───────────────────── */
+  /* ── Brand emblem (Alcyrel split-triangle SVG mark) ─────────────────── */
   .brand {
     display: inline-flex;
     align-items: center;
-    gap: 4px;
-    opacity: 0.78;
-    font-size: 10px;
+    gap: 0.25em;
+    opacity: 0.82;
+    font-size: 0.625em;
     font-weight: 600;
     letter-spacing: 0.04em;
     color: rgba(235, 230, 255, 0.85);
     white-space: nowrap;
+  }
+
+  .brand svg {
+    width: 1.3em;
+    height: 1.3em;
+    flex: none;
   }
 
   .brand[hidden] {
@@ -1500,10 +1614,10 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   }
 
   .widget[data-style="minimal"] .brand {
-    filter: drop-shadow(0 1px 4px rgba(0, 0, 0, 0.85));
+    filter: drop-shadow(0 0.0625em 0.25em rgba(0, 0, 0, 0.85));
   }
 
-  /* ── Title & Artist with automatic marquee ────────────────────────── */
+  /* ── Title & Artist with automatic marquee ──────────────────────────── */
   .marquee {
     position: relative;
     overflow: hidden;
@@ -1512,8 +1626,8 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   }
 
   .marquee.is-scrolling {
-    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 10px, #000 calc(100% - 14px), transparent 100%);
-    mask-image: linear-gradient(90deg, transparent 0, #000 10px, #000 calc(100% - 14px), transparent 100%);
+    -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 0.625em, #000 calc(100% - 0.875em), transparent 100%);
+    mask-image: linear-gradient(90deg, transparent 0, #000 0.625em, #000 calc(100% - 0.875em), transparent 100%);
   }
 
   .marquee-track {
@@ -1528,7 +1642,7 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
 
   .marquee-dup {
     display: none;
-    padding-left: 36px;
+    padding-left: 2.25em;
   }
 
   .marquee.is-scrolling .marquee-dup {
@@ -1541,7 +1655,7 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   }
 
   .title-box {
-    font-size: 15px;
+    font-size: 0.90625em;
     font-weight: 700;
     line-height: 1.28;
     letter-spacing: -0.015em;
@@ -1549,45 +1663,45 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   }
 
   .widget[data-style="card"] .title-box {
-    font-size: 16px;
+    font-size: 0.96875em;
   }
 
   .artist-box {
-    font-size: 12.5px;
+    font-size: 0.78125em;
     font-weight: 500;
     line-height: 1.3;
     color: rgba(226, 229, 245, 0.72);
   }
 
   .widget[data-style="card"] .artist-box {
-    font-size: 13px;
+    font-size: 0.8125em;
   }
 
   .widget[data-style="minimal"] .title-box {
-    text-shadow: 0 2px 10px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.95);
+    text-shadow: 0 0.125em 0.625em rgba(0, 0, 0, 0.92), 0 0.0625em 0.125em rgba(0, 0, 0, 0.95);
   }
 
   .widget[data-style="minimal"] .artist-box {
     color: rgba(242, 244, 255, 0.88);
-    text-shadow: 0 2px 8px rgba(0, 0, 0, 0.92), 0 1px 2px rgba(0, 0, 0, 0.95);
+    text-shadow: 0 0.125em 0.5em rgba(0, 0, 0, 0.92), 0 0.0625em 0.125em rgba(0, 0, 0, 0.95);
   }
 
-  /* ── Equalizer bars ───────────────────────────────────────────────── */
+  /* ── Equalizer bars ─────────────────────────────────────────────────── */
   .eq {
     display: inline-flex;
     align-items: flex-end;
-    gap: 2.5px;
-    height: 16px;
+    gap: 0.15625em;
+    height: 1em;
     flex: none;
   }
 
   .eq i {
     display: block;
-    width: 3px;
+    width: 0.1875em;
     height: 100%;
-    border-radius: 2px;
+    border-radius: 0.125em;
     background: var(--accent);
-    box-shadow: 0 0 8px rgba(var(--accent-rgb), 0.55);
+    box-shadow: 0 0 0.5em rgba(var(--accent-rgb), 0.55);
     transform-origin: bottom;
     transform: scaleY(0.24);
     transition: transform 240ms ease;
@@ -1629,18 +1743,18 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
 
   .widget[data-style="card"] .card-eq {
     display: inline-flex;
-    height: 13px;
+    height: 0.8125em;
   }
 
-  /* ── Progress rail ────────────────────────────────────────────────── */
+  /* ── Progress rail ──────────────────────────────────────────────────── */
   .island-progress {
     position: absolute;
-    left: 16px;
-    right: 16px;
+    left: 1em;
+    right: 1em;
     bottom: 0;
-    height: 3px;
+    height: 0.1875em;
     border-radius: 999px;
-    background: rgba(255, 255, 255, 0.11);
+    background: rgba(255, 255, 255, 0.12);
     overflow: hidden;
   }
 
@@ -1651,7 +1765,7 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     height: 100%;
     border-radius: inherit;
     background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.78), var(--accent));
-    box-shadow: 0 0 10px rgba(var(--accent-rgb), 0.75);
+    box-shadow: 0 0 0.625em rgba(var(--accent-rgb), 0.72);
     transform-origin: left center;
     transform: scaleX(0);
     will-change: transform;
@@ -1665,8 +1779,8 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   .inline-progress {
     display: none;
     align-items: center;
-    gap: 8px;
-    margin-top: 5px;
+    gap: 0.5em;
+    margin-top: 0.25em;
   }
 
   .widget[data-style="card"] .inline-progress,
@@ -1676,22 +1790,22 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
 
   .inline-progress-bar {
     flex: 1;
-    height: 4px;
+    height: 0.25em;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.14);
     overflow: hidden;
   }
 
   .widget[data-style="minimal"] .inline-progress-bar {
-    height: 3px;
-    background: rgba(255, 255, 255, 0.22);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.65);
+    height: 0.1875em;
+    background: rgba(255, 255, 255, 0.24);
+    box-shadow: 0 0.125em 0.5em rgba(0, 0, 0, 0.65);
   }
 
   .time-label {
     display: none;
     flex: none;
-    font-size: 11px;
+    font-size: 0.6875em;
     font-weight: 500;
     font-variant-numeric: tabular-nums;
     color: rgba(226, 229, 245, 0.68);
@@ -1708,7 +1822,7 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
 </style>
 </head>
 <body>
-<div class="stage">
+<div id="stage" class="stage" data-style="island">
   <div id="widget" class="widget" data-style="island">
     <div class="cover">
       <div class="cover-fallback" aria-hidden="true">
@@ -1781,6 +1895,7 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
 
 <script>
 (() => {
+  const stage = document.getElementById('stage');
   const widget = document.getElementById('widget');
   const coverImg = document.getElementById('coverImg');
   const metaRow = document.getElementById('metaRow');
@@ -1810,12 +1925,38 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
   let lastPlaying = false;
   let lastHideSec = -1;
   let lastCoverUrl = null;
+  let coverRetries = 0;
+  let coverRetryTimer = null;
   let hideTimer = null;
   let rafId = 0;
   let isVisible = false;
 
-  coverImg.addEventListener('load', () => coverImg.classList.add('loaded'));
-  coverImg.addEventListener('error', () => coverImg.classList.remove('loaded'));
+  function clearCoverRetry() {
+    if (coverRetryTimer !== null) {
+      clearTimeout(coverRetryTimer);
+      coverRetryTimer = null;
+    }
+  }
+
+  coverImg.addEventListener('load', () => {
+    clearCoverRetry();
+    if (coverImg.naturalWidth > 0) coverImg.classList.add('loaded');
+  });
+  coverImg.addEventListener('error', () => {
+    coverImg.classList.remove('loaded');
+    if (lastCoverUrl && coverRetries < 2) {
+      coverRetries += 1;
+      const targetUrl = lastCoverUrl;
+      const attempt = coverRetries;
+      clearCoverRetry();
+      coverRetryTimer = setTimeout(() => {
+        coverRetryTimer = null;
+        if (lastCoverUrl === targetUrl) {
+          coverImg.src = targetUrl + '&r=' + attempt;
+        }
+      }, 1200 * attempt);
+    }
+  });
 
   function formatTime(sec) {
     const s = Math.max(0, Math.floor(Number.isFinite(sec) ? sec : 0));
@@ -1849,8 +1990,9 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     if (!value) return;
     const overflow = textEl.scrollWidth - box.clientWidth;
     if (overflow > 4) {
-      const shift = textEl.scrollWidth + 36;
-      const dur = Math.max(7.5, shift / 34);
+      const gapPx = parseFloat(getComputedStyle(box).fontSize || '16') * 2.25;
+      const shift = textEl.scrollWidth + gapPx;
+      const dur = Math.max(7.5, shift / Math.max(24, gapPx));
       box.style.setProperty('--shift', '-' + shift + 'px');
       box.style.setProperty('--dur', dur.toFixed(2) + 's');
       dupEl.textContent = value;
@@ -1914,9 +2056,10 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
     const displayMode = cfg.displayMode === 'onChange' ? 'onChange' : 'always';
     const showPlatform = cfg.showPlatform !== false;
     const showBrand = cfg.showBrand !== false;
-    const hideOnPauseSec = Number.isFinite(cfg.hideOnPauseSec) ? Math.max(0, Math.min(300, cfg.hideOnPauseSec)) : 8;
+    const hideOnPauseSec = Number.isFinite(cfg.hideOnPauseSec) ? Math.max(0, Math.min(300, cfg.hideOnPauseSec)) : 0;
 
     const prevStyle = widget.dataset.style;
+    stage.dataset.style = style;
     widget.dataset.style = style;
     widget.classList.toggle('is-playing', Boolean(next.playing));
     widget.classList.toggle('no-duration', !(next.durationSec > 0));
@@ -1934,14 +2077,19 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
       platformText.textContent = serviceName;
     }
     brandMark.hidden = !showBrand;
-    metaRow.hidden = !hasPlatform && !showBrand;
+    metaRow.hidden = !hasPlatform && !showBrand && style !== 'card';
 
     const coverUrl = typeof next.coverUrl === 'string' && next.coverUrl.startsWith('/cover') ? next.coverUrl : null;
     if (coverUrl !== lastCoverUrl) {
       lastCoverUrl = coverUrl;
+      coverRetries = 0;
+      clearCoverRetry();
       coverImg.classList.remove('loaded');
       if (coverUrl) {
         coverImg.src = coverUrl;
+        if (coverImg.complete && coverImg.naturalWidth > 0) {
+          coverImg.classList.add('loaded');
+        }
       } else {
         coverImg.removeAttribute('src');
       }
@@ -1993,13 +2141,10 @@ const OVERLAY_HTML: &str = r##"<!DOCTYPE html>
         }, next.playing ? 8000 : Math.max(1500, hideOnPauseSec * 1000));
       }
     } else {
-      if (next.playing) {
+      if (next.playing || hideOnPauseSec === 0) {
         clearHideTimer();
         setVisible(true);
-      } else if (hideOnPauseSec === 0) {
-        clearHideTimer();
-        setVisible(true);
-      } else if (wasPlaying || prevRev === -1 || prevHideSec !== hideOnPauseSec) {
+      } else if (wasPlaying || prevRev === -1 || nextRev !== prevRev || prevHideSec !== hideOnPauseSec) {
         clearHideTimer();
         setVisible(true);
         hideTimer = setTimeout(() => {
@@ -2172,6 +2317,27 @@ mod tests {
             &Url::parse("https://cdn.example.com:8443/a.png").unwrap()
         ));
 
+        // Default hide_on_pause_sec is 0 ("Не скрывать") so the overlay never disappears unexpectedly.
+        assert_eq!(ObsOverlayConfig::default().hide_on_pause_sec, 0);
+
+        // Extra safe artwork CDN hosts are allowed; evil/IP/http remain blocked.
+        assert!(is_allowed_remote_cover_url(
+            &Url::parse("https://is1-ssl.mzstatic.com/image/thumb/cover.jpg").unwrap()
+        ));
+        assert!(is_allowed_remote_cover_url(
+            &Url::parse("https://cdn.vk-portal.net/cover.jpg").unwrap()
+        ));
+
+        // Magic-byte MIME sniffer detects JPEG/PNG/WebP/GIF and rejects SVG/HTML.
+        assert_eq!(sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(
+            sniff_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            Some("image/png")
+        );
+        assert_eq!(sniff_image_mime(b"RIFF1234WEBP"), Some("image/webp"));
+        assert_eq!(sniff_image_mime(b"<svg xmlns='x'></svg>"), None);
+        assert_eq!(sniff_image_mime(b"<html></html>"), None);
+
         // SVG must be rejected to prevent script execution on /cover.
         assert_eq!(sanitize_image_content_type("image/png; charset=binary"), Some("image/png".into()));
         assert_eq!(sanitize_image_content_type("image/jpeg"), Some("image/jpeg".into()));
@@ -2189,8 +2355,9 @@ mod tests {
         let png_bytes = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
         let png_copy = png_bytes.clone();
         let backend = CoverBackend::Mock(Arc::new(move |url| {
-            if url == "https://i.scdn.co/image/cover.png" {
-                Some((png_copy.clone(), "image/png".to_string()))
+            // Simulate primary high-res URL failing and falling back to medium URL with octet-stream MIME.
+            if url == "https://i.scdn.co/image/cover-m.png" {
+                Some((png_copy.clone(), "application/octet-stream".to_string()))
             } else {
                 None
             }
@@ -2202,26 +2369,31 @@ mod tests {
             .unwrap();
         assert_eq!(bound.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
 
-        // 1. HTML overlay with strict CSP and transparent body.
+        // 1. HTML overlay with strict CSP, viewport-responsive vector scaling, and transparent body.
         let html_resp = http_request(bound, "GET /overlay HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         let (hdr, body) = split_http(&html_resp);
         assert!(hdr.starts_with("HTTP/1.1 200 OK"));
         assert!(hdr.contains("Content-Security-Policy: default-src 'none'"));
         assert!(hdr.contains("Cache-Control: no-store"));
         assert!(body.contains("background: transparent !important;"));
+        assert!(body.contains("calc(100vw / 28.75)"));
         assert!(!body.contains("innerHTML"));
 
         // 2. Idle /now-playing.txt is empty.
         let idle_txt = http_request(bound, "GET /now-playing.txt HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
         assert_eq!(split_http(&idle_txt).1, "");
 
-        // 3. Push a track with hostile XSS characters & verify JSON escapes safely.
+        // 3. Push a track with hostile XSS characters & fallback cover chain.
         inner.apply_track_update(ObsTrackUpdate {
             title: "<script>alert(1)</script>\nSong".into(),
             artist: "Кино & Co".into(),
             service: "spotify".into(),
             service_name: "Spotify".into(),
-            cover_url: Some("https://i.scdn.co/image/cover.png".into()),
+            cover_url: Some("https://i.scdn.co/image/missing-l.png".into()),
+            cover_urls: vec![
+                "https://i.scdn.co/image/missing-l.png".into(),
+                "https://i.scdn.co/image/cover-m.png".into(),
+            ],
             accent: "#1ED760".into(),
             duration_sec: 215.0,
             position_sec: 40.0,
@@ -2238,7 +2410,8 @@ mod tests {
         assert_eq!(state_json["title"], "<script>alert(1)</script> Song");
         assert_eq!(state_json["artist"], "Кино & Co");
         assert_eq!(state_json["accent"], "#1ed760");
-        assert_eq!(state_json["coverUrl"], "/cover?v=1");
+        assert!(state_json["coverUrl"].as_str().unwrap().starts_with("/cover?v="));
+        assert!(state_json["coverUrl"].as_str().unwrap().ends_with("-1"));
         assert_eq!(state_json["trackRev"], 1);
 
         let np_json_resp = http_request(bound, "GET /now-playing.json HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").await;
@@ -2323,6 +2496,7 @@ mod tests {
             service: "vk".into(),
             service_name: "VK Музыка".into(),
             cover_url: None,
+            cover_urls: Vec::new(),
             accent: "#a855f7".into(),
             duration_sec: 180.0,
             position_sec: 12.0,

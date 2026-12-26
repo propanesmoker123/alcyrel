@@ -109,7 +109,7 @@ pub(crate) async fn clear_webview_profile(view: &tauri::Webview) -> Result<(), S
 }
 
 #[cfg(windows)]
-fn disable_browser_accelerators(view: &tauri::Webview) {
+pub(crate) fn configure_webview_defaults(view: &tauri::Webview) {
     use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
     use windows::core::Interface;
 
@@ -119,11 +119,15 @@ fn disable_browser_accelerators(view: &tauri::Webview) {
                 .controller()
                 .CoreWebView2()
                 .and_then(|core| core.Settings())
-                .and_then(|s| s.cast::<ICoreWebView2Settings3>())
             {
-                // Disables Edge's built-in Ctrl+F / F3 / Ctrl+P / F7 browser overlays while
-                // keeping standard text-editing keys (Ctrl+C/V/X/A/Z) and JS keydown intact.
-                let _ = settings.SetAreBrowserAcceleratorKeysEnabled(false);
+                // Suppress Edge's native browser context menu ("Save / Reload / Print")
+                // across app windows; Alcyrel renders its own themed menus in React.
+                let _ = settings.SetAreDefaultContextMenusEnabled(false);
+                if let Ok(settings3) = settings.cast::<ICoreWebView2Settings3>() {
+                    // Disables Edge's built-in Ctrl+F / F3 / Ctrl+P / F7 browser overlays while
+                    // keeping standard text-editing keys (Ctrl+C/V/X/A/Z) and JS keydown intact.
+                    let _ = settings3.SetAreBrowserAcceleratorKeysEnabled(false);
+                }
             }
         }
     });
@@ -626,6 +630,7 @@ pub fn run() {
             quicksearch::search_open,
             quicksearch::search_hide,
             clipboard::clipboard_invite_code,
+            clipboard::clipboard_read_text,
             media_update,
             tray::set_close_to_tray,
             tray::tray_hide,
@@ -711,7 +716,7 @@ pub fn run() {
             }
             if let Some(w) = app.get_webview_window("main") {
                 #[cfg(windows)]
-                disable_browser_accelerators(w.as_ref());
+                configure_webview_defaults(w.as_ref());
                 w.show()?;
             }
             if !vk_oauth::restore(app.handle()) {

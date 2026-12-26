@@ -4,29 +4,31 @@
   z-index: 3;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 2px;
   height: var(--queue-header);
-  padding: 8px 14px 8px 18px;
-  background: linear-gradient(110deg, color-mix(in oklab, var(--accent-base) 9%, #141418), #15151b 82%), #141418;
+  padding: 5px 8px 5px 14px;
+  background: var(--dock-bg, #16161d);
   box-shadow: inset 0 -1px 0 #ffffff10;
+  container: queue-header / inline-size;
 }
-.headerText { flex: 1; min-width: 0; container: queue-heading / inline-size; }
+.headerText { flex: 1; min-width: 0; margin-right: 4px; container: queue-heading / inline-size; }
 .header h2 {
-  margin: 0 0 2px;
-  font: 635 18px/22px var(--font-display);
-  letter-spacing: -.025em;
+  margin: 0 0 1px;
+  font: 605 16px/20px var(--font-display);
+  letter-spacing: -.012em;
 }
+.header h2 svg { vertical-align: -3px; margin-right: 2px; }
 .headerMeta {
   display: flex;
   gap: 6px;
-  font: 460 12px/16px var(--font);
+  font: 435 12px/16px var(--font);
   color: var(--label-2);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 .headerMeta > :last-child { overflow: hidden; text-overflow: ellipsis; }
 .remainingShort, .posSlash { display: none; }
-@container queue-heading (max-width: 258px) {
+@container queue-heading (max-width: 232px) {
   .remainingPrefix, .posWord { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .remainingShort, .posSlash { display: inline; }
 }
@@ -42,56 +44,56 @@
 }
 .header > button {
   flex: none;
-  background: #ffffff10;
-  box-shadow: inset 0 0 0 1px #ffffff0f;
-  color: #ffffffe0;
+  border-radius: 9px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--label-2);
 }
-.header > button:last-child { color: var(--accent-text); background: var(--accent-soft); }
-.header > button:hover { color: white; background: #ffffff25; }
+.header > button:is(:hover, :focus-visible) { color: white; background: #ffffff17; }
+@container queue-header (max-width: 334px) {
+  .header h2 { font-size: 15px; }
+  .header > button { width: 28px; height: 30px; }
+}
+@container queue-header (max-width: 292px) {
+  .header h2 { font-size: 14px; letter-spacing: -.02em; }
+  .header > button { width: 26px; }
+}
 
 .list {
   position: relative;
   list-style: none;
   margin: 0;
-  padding: 0 9px 14px;
+  padding: 0 6px 12px;
   isolation: isolate;
+  container: queue-list / inline-size;
 }
 .group {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   height: var(--queue-group);
-  padding: 4px 9px 2px;
+  padding: 2px 8px 0;
   color: var(--label-2);
-  font: 590 12px/16px var(--font);
-  letter-spacing: -.006em;
+  font: 540 12px/16px var(--font);
 }
 .group[data-active] { color: var(--accent-text); }
-.group::after {
-  content: '';
-  flex: 1;
-  height: 1px;
-  background: linear-gradient(90deg, #ffffff1f, #ffffff08);
-}
 .group span {
-  order: 1;
-  font: 500 11px/14px var(--font);
-  letter-spacing: .01em;
+  font: 460 11px/14px var(--font);
   color: var(--label-3);
-  text-transform: none;
   font-variant-numeric: tabular-nums;
 }
+.group span::before { content: '·'; margin-right: 6px; }
 
 .row {
   position: relative;
   display: grid;
-  grid-template-columns: var(--queue-index, 24px) 40px minmax(0, 1fr) auto;
+  grid-template-columns: var(--queue-index, 24px) 36px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 10px;
-  padding: 0 12px 0 6px;
+  gap: 8px;
+  padding: 0 10px 0 4px;
   height: var(--queue-row);
   scroll-margin-top: calc(var(--queue-header) + 2px);
-  border-radius: 13px;
+  border-radius: 10px;
   cursor: pointer;
   transition: background-color var(--dur-1), opacity var(--dur-2), box-shadow var(--dur-2);
 }
@@ -147,30 +149,29 @@
 }
 .art {
   position: relative;
-  width: 40px;
-  height: 40px;
-  border-radius: 9px;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
   box-shadow: 0 3px 8px #0003;
 }
 .art .service {
   position: absolute;
   right: -3px;
-  bottom: -3px;
+  bottom: -2px;
   display: block;
   border-radius: 5px;
   box-shadow: 0 0 0 1.5px #19191d, 0 2px 6px #0005;
   background: #19191d;
 }
 .text { min-width: 0; padding-left: 2px; }
-.title { font: var(--t-headline); line-height: 20px; letter-spacing: -.008em; }
-@media (max-width: 485px) {
-  .list { padding-inline: 5px; }
-  .row { gap: 7px; padding-inline: 2px 6px; }
-  .header { gap: 5px; padding-inline: 12px 9px; }
+.title { font: 540 14px/18px var(--font); letter-spacing: -.008em; }
+@container queue-list (max-width: 346px) {
+  .row { gap: 5px; padding-inline: 0 8px; }
+  .text { padding-left: 5px; }
 }
 .artist {
-  margin-top: 2px;
-  font: var(--t-artist);
+  margin-top: 1px;
+  font: 410 12.5px/16px var(--font);
   color: var(--label-2);
 }
 .duration {
@@ -179,40 +180,30 @@
   font-variant-numeric: tabular-nums;
 }
 .trailing {
-  display: grid;
+  display: flex;
   align-items: center;
-  justify-items: end;
-  grid-template-columns: repeat(2, 28px);
-  column-gap: 3px;
+  justify-content: flex-end;
+  gap: 3px;
+  min-width: 35px;
 }
-.trailing .duration { grid-area: 1 / 1 / 2 / -1; }
-.trailing .next { grid-area: 1 / 1; }
-.trailing .remove { grid-area: 1 / 2; }
-.trailing button {
-  visibility: hidden;
-  opacity: 0;
-  pointer-events: none;
+.trailing > button {
+  display: none;
   background: #ffffff12;
   color: #fffd;
   cursor: pointer;
 }
-.row:is(:hover, :focus-within) .trailing button {
-  visibility: visible;
-  opacity: 1;
-  pointer-events: auto;
-}
+.row:is(:hover, :focus-within) .trailing button { display: inline-grid; }
 .row .remove:hover { color: #ffb9bc; background: #ff4d5e22; }
 .row .next:hover { color: var(--accent-text); background: var(--accent-soft); }
-.row:is(:hover, :focus-within) .trailing .duration { visibility: hidden; }
+.row:is(:hover, :focus-within) .trailing .duration { display: none; }
 
 .row[data-current] {
-  background: linear-gradient(108deg, color-mix(in oklab, var(--accent-base) 28%, #242329),
-    color-mix(in oklab, var(--accent-base) 9%, #222129));
-  box-shadow: inset 0 0 0 1px color-mix(in oklab, var(--accent-text) 23%, transparent), 0 5px 16px -6px #0005;
+  background: linear-gradient(108deg, color-mix(in oklab, var(--accent-base) 20%, #212128),
+    color-mix(in oklab, var(--accent-base) 6%, #222129));
 }
 .row[data-current] .number { color: var(--accent-text); }
-.row[data-current] .title { font-weight: 600; color: #fff; }
-.row[data-current] .artist { color: #e5e5ee; }
+.row[data-current] .title { font-weight: 590; color: #fff; }
+.row[data-current] .artist { color: #d7d8e6; }
 .rail {
   position: absolute;
   left: 14px;

@@ -27,7 +27,7 @@ export const DEFAULT_OBS_OVERLAY: ObsOverlaySettings = {
   displayMode: 'always',
   showPlatform: true,
   showBrand: true,
-  hideOnPauseSec: 8,
+  hideOnPauseSec: 0,
 }
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
@@ -71,11 +71,11 @@ export function sanitizeObsOverlaySettings(raw: unknown): ObsOverlaySettings {
 export function obsRecommendedSize(style: ObsOverlayStyle): { width: number; height: number } {
   switch (style) {
     case 'card':
-      return { width: 480, height: 136 }
+      return { width: 960, height: 272 }
     case 'minimal':
-      return { width: 460, height: 96 }
+      return { width: 920, height: 192 }
     case 'island':
     default:
-      return { width: 460, height: 110 }
+      return { width: 920, height: 220 }
   }
 }

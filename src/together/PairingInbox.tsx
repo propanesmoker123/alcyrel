@@ -47,8 +47,9 @@ function Inbox({ me }: { me: number }) {
         return true
       }
       const decline = () => { if (inbox.current(invite)) inbox.dismiss() }
+      const reveal = () => inbox.current(invite) && available()
       setPrompt({ invite, accept, decline })
-      dismissBanner = notifyComparison(accept, invite.until - serverNow())
+      dismissBanner = notifyComparison(reveal, invite.until - serverNow())
     })
     const stop = usePairingTask.subscribe(s => { if (s.task) inbox.dismiss() })
     const stopLinks = client.getQueryCache().subscribe(event => {
@@ -72,13 +73,13 @@ function Inbox({ me }: { me: number }) {
         <Avatar friend={friend} />
         <div>
           <strong className="truncate">{friend.name}</strong>
-          <span>Приглашает слушать вместе</span>
+          <span>Хочет связаться, чтобы слушать вместе без кода</span>
         </div>
         <IconButton size={30} label="Отклонить приглашение" onClick={prompt.decline}><X size={16} /></IconButton>
       </div>
       <div className={s.buttons}>
         <Button onClick={prompt.decline}>Отклонить</Button>
-        <Button variant="primary" onClick={prompt.accept}>Сверить цифры</Button>
+        <Button variant="primary" onClick={prompt.accept}>Принять</Button>
       </div>
     </div>
   )

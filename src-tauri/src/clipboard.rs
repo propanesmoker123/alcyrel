@@ -96,6 +96,16 @@ pub async fn clipboard_invite_code() -> Option<String> {
         .flatten()
 }
 
+/// Reads plain clipboard text natively on user-initiated Paste without triggering WebView2's
+/// browser clipboard permission popup.
+#[tauri::command]
+pub async fn clipboard_read_text() -> Option<String> {
+    tauri::async_runtime::spawn_blocking(clipboard_text)
+        .await
+        .ok()
+        .flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

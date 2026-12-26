@@ -99,6 +99,7 @@
     "allow-media-update",
     "allow-search-open",
     "allow-clipboard-invite-code",
+    "allow-clipboard-read-text",
     "allow-set-close-to-tray",
     "allow-tray-show-main",
     "allow-show-pairing-notification",

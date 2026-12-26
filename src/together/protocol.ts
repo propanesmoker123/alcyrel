@@ -10,12 +10,15 @@ const MAX_SECONDS = 36_000
 
 export type Role = 'host' | 'listener'
 export type ListenerState = 'connecting' | 'listening' | 'paused' | 'unavailable'
+export type WireService = 'vk' | 'sc' | 'spotify' | 'youtube'
 
-/** A track as the host announces it: enough to find it in VK and to show it, nothing more. */
+/** A track as the host announces it: enough to find it on its platform and show it, nothing more. */
 export interface WireTrack {
   owner: number
   id: number
-  service?: 'vk' | 'sc' | 'spotify' | 'youtube'
+  service?: WireService
+  /** YouTube 11-char video id or Spotify 22-char base62 track id. */
+  externalId?: string
   accessKey?: string
   title: string
   artist: string
@@ -44,9 +47,23 @@ const int = (v: unknown, min: number, max: number): v is number => Number.isSafe
 const num = (v: unknown, min: number, max: number): v is number => typeof v === 'number' && Number.isFinite(v) && v >= min && v <= max
 const text = (v: unknown, max: number): string | null => (typeof v === 'string' ? v.trim().slice(0, max) : null)
 
-/** `owner: 0` (no VK owner has it) is a track shown by name only — a SoundCloud one, `id` being
- *  its SoundCloud id so each stays itself: never looked up in VK. */
-export const isResolvable = (w: Pick<WireTrack, 'owner' | 'id'>) => w.owner !== 0
+const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/
+const SPOTIFY_ID_RE = /^[A-Za-z0-9]{22}$/
+
+/** True when the track carries enough identity to resolve and play on its own platform. */
+export function isResolvable(w: Pick<WireTrack, 'owner' | 'id' | 'service' | 'externalId'>): boolean {
+  const svc = w.service ?? 'vk'
+  switch (svc) {
+    case 'vk':
+      return w.owner !== 0 && w.id > 0
+    case 'sc':
+      return w.id > 0
+    case 'youtube':
+      return typeof w.externalId === 'string' && YOUTUBE_ID_RE.test(w.externalId)
+    case 'spotify':
+      return typeof w.externalId === 'string' && SPOTIFY_ID_RE.test(w.externalId)
+  }
+}
 
 export function wireTrack(v: unknown): WireTrack | null | undefined {
   if (v === null) return null
@@ -57,11 +74,20 @@ export function wireTrack(v: unknown): WireTrack | null | undefined {
   if (title === null || artist === null || !num(v.duration, 0, MAX_SECONDS)) return undefined
   if (v.accessKey !== undefined && !(typeof v.accessKey === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(v.accessKey))) return undefined
   if (v.service !== undefined && v.service !== 'vk' && v.service !== 'sc' && v.service !== 'spotify' && v.service !== 'youtube') return undefined
-  const service = v.service === 'vk' || v.service === 'sc' || v.service === 'spotify' || v.service === 'youtube' ? v.service : undefined
+  const service: WireService | undefined =
+    v.service === 'vk' || v.service === 'sc' || v.service === 'spotify' || v.service === 'youtube' ? v.service : undefined
+  let externalId: string | undefined
+  if (v.externalId !== undefined) {
+    if (typeof v.externalId !== 'string') return undefined
+    if (service === 'youtube' && YOUTUBE_ID_RE.test(v.externalId)) externalId = v.externalId
+    else if (service === 'spotify' && SPOTIFY_ID_RE.test(v.externalId)) externalId = v.externalId
+    else return undefined
+  }
   return {
     owner: v.owner,
     id: v.id,
     ...(service ? { service } : {}),
+    ...(externalId ? { externalId } : {}),
     ...(v.accessKey ? { accessKey: v.accessKey as string } : {}),
     title,
     artist,

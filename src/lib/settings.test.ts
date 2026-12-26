@@ -30,8 +30,9 @@ describe('remembering karaoke and background choices', () => {
     const automatic = { karaokeStyle: 'auto', particleStyle: 'auto' }
     expect(await reload()).toMatchObject(automatic)
     expect(json).toBeNull()
-    update({ crossfade: 5 })
+    update({ crossfade: 5, coverEffect: 'halo' })
     expect(await reload()).toMatchObject(automatic)
+    expect(useSettings.getState().coverEffect).toBe('halo')
     expect(savedLyrics()).not.toHaveProperty('karaokeStyle')
     expect(savedLyrics()).not.toHaveProperty('particleStyle')
 
@@ -57,6 +58,16 @@ describe('remembering karaoke and background choices', () => {
 })
 
 describe('mergeSettings', () => {
+  test('defaults cover effect to wave, migrates removed spectrum to wave, and stays separate from queue effects', () => {
+    expect(mergeSettings({}).coverEffect).toBe('wave')
+    expect(mergeSettings({ coverEffect: 'spectrum' }).coverEffect).toBe('wave')
+    expect(mergeSettings({ coverEffect: 'invalid' }).coverEffect).toBe('wave')
+    for (const coverEffect of ['wave', 'halo', 'off']) {
+      expect(mergeSettings({ coverEffect, queueEffect: 'stars', lowPower: true }))
+        .toMatchObject({ coverEffect, queueEffect: 'stars', lowPower: true })
+    }
+  })
+
   test('keeps queue effects independent from lyrics, with a default for older settings', () => {
     expect(mergeSettings({}).queueEffect).toBe('auto')
     expect(mergeSettings({ queueEffect: 'old-preset' }).queueEffect).toBe('auto')
@@ -298,7 +309,7 @@ describe('mergeSettings', () => {
       port: 47312,
       style: 'island',
       displayMode: 'always',
-      hideOnPauseSec: 8,
+      hideOnPauseSec: 0,
       showPlatform: true,
       showBrand: true,
     })

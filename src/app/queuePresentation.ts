@@ -1,8 +1,8 @@
 import type { QueueEffect } from '../lib/settings'
 
-export const ROW = 58
-export const GROUP = 28
-export const HEADER = 62
+export const ROW = 48
+export const GROUP = 22
+export const HEADER = 50
 export const VIRTUAL_THRESHOLD = 60
 const OVERSCAN = 10
 
@@ -83,8 +83,8 @@ export function queueViewport(scrollTop: number, height: number) {
   return { top: Math.floor(Math.max(0, scrollTop) / ROW) * ROW, height }
 }
 
-export function initialQueueViewport(pos: number, screen: number, saved?: QueueBookmark) {
-  if (!saved || saved.pos !== pos) return queueViewport(currentAnchor(pos), screen)
+export function initialQueueViewport(pos: number, screen: number, saved?: QueueBookmark, compact = false) {
+  if (compact || !saved || saved.pos !== pos) return queueViewport(currentAnchor(pos, compact), screen)
   const height = saved.screen === screen && saved.height > 0 ? saved.height : screen
   return queueViewport(saved.top, height)
 }

@@ -103,7 +103,13 @@ export function discoverFriends(links: Links, update: (rooms: Map<number, Friend
 }
 
 /** Join and sync through the confirmed pair itself. Listeners never share a channel. */
-export function openFriendRoom(links: Links, preview: () => Preview, ev: TransportEvents, visit?: Visit): Transport {
+export function openFriendRoom(
+  links: Links,
+  preview: () => Preview,
+  ev: TransportEvents,
+  visit?: Visit,
+  isFull?: () => boolean,
+): Transport {
   const target = visit && links.get(visit.friend)
   if (!links.size || (visit && !target)) throw new Error('Missing friend link')
   const room = visit?.room ?? nonce()
@@ -116,13 +122,14 @@ export function openFriendRoom(links: Links, preview: () => Preview, ev: Transpo
   let lastJoin = 0
   let lastPreview = ''
   let queue = Promise.resolve()
+  const roomFull = () => (isFull ? isFull() : peers.size >= MAX_LISTENERS)
   const send = (topic: string, kind: string, fields: Record<string, unknown> = {}) => {
     const packet = { v: 1, kind, room, at: serverNow(), ...fields }
     queue = queue.then(() => bus.publish(topic, packet)).catch(() => {})
   }
   const show = (topic: string, request: string) => {
     const { artist, title, playing } = preview()
-    send(topic, 'preview', { request, artist: artist.slice(0, 200), title: title.slice(0, 200), playing, full: peers.size >= MAX_LISTENERS })
+    send(topic, 'preview', { request, artist: artist.slice(0, 200), title: title.slice(0, 200), playing, full: roomFull() })
   }
   const join = () => {
     if (!target || !bus.up() || Date.now() - lastJoin < (peers.size ? 8000 : 2500)) return
@@ -183,7 +190,7 @@ export function openFriendRoom(links: Links, preview: () => Preview, ev: Transpo
     join()
     for (const [topic, peer] of peers) if (Date.now() - peer.seen > 24_000) drop(topic)
     if (target || !watchers.size) return
-    const now = JSON.stringify([preview(), peers.size])
+    const now = JSON.stringify([preview(), roomFull()])
     for (const [topic, w] of watchers) {
       if (Date.now() > w.until) watchers.delete(topic)
       else if (now !== lastPreview) show(topic, w.request)

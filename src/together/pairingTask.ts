@@ -71,11 +71,11 @@ export async function beginPairing(me: number, friend: Friend, client: QueryClie
       await saveLink(me, friend.id, link)
       await client.invalidateQueries({ queryKey: ['together-links', me] })
     } catch {
-      return fail('Не удалось сохранить связь с другом на этом устройстве.')
+      return fail('Не удалось сохранить сопряжение с другом на этом устройстве.')
     }
     if (!active()) return
     cancelPairing()
-    toast('Устройства связаны', 'added')
+    toast(`Связано с ${friend.name} — можно слушать вместе без кода`, 'added')
   }
 
   usePairingTask.setState({ task: { me, friend, phase: 'checking' }, reviewOpen: !!invitation })
@@ -90,7 +90,7 @@ export async function beginPairing(me: number, friend: Friend, client: QueryClie
       const links = await loadLinks(me)
       if (!active()) return
       if (links.has(friend.id)) {
-        return fail('Устройства уже связаны. Если друг переустановил Alcyrel, удалите старую связь в «Друзья VK» и свяжитесь заново.')
+        return fail('Устройства уже связаны. Если друг переустановил Alcyrel, отвяжите старую связь и свяжитесь заново.')
       }
       if (serverNow() >= invitation.until) return fail('Срок приглашения истёк. Попросите друга отправить новое.')
     }
@@ -107,7 +107,7 @@ export async function beginPairing(me: number, friend: Friend, client: QueryClie
         })
       },
       onLinked(link) { void save(link) },
-      onError() { fail('Не удалось связать устройства. Отправьте приглашение ещё раз.') },
+      onError() { fail('Не удалось завершить сопряжение. Отправьте приглашение ещё раз.') },
     }, invitation)
   } catch {
     fail('Не удалось проверить дружбу в VK. Проверьте подключение.')

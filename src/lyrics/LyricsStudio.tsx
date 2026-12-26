@@ -1,11 +1,11 @@
 import {
   AlignCenter, AlignLeft, AudioLines, Blend, Check, CircleDot, CircleSlash, CloudFog, CloudRain,
-  Droplet, Eclipse, Feather, Flame, Flower2, MoonStar, MousePointer2, Orbit, Rainbow, RefreshCw,
+  Droplet, Eclipse, Feather, Flame, Flower2, MoonStar, MousePointer2, Orbit, Palette, Rainbow, RefreshCw,
   Snowflake, Sparkles, Spline, Star, Sun, WandSparkles, Waves, X, type LucideIcon,
 } from 'lucide-react'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
 import {
-  KARAOKE_META, KARAOKE_STYLES, LYRIC_SIZES, PARTICLE_LEVELS, PARTICLE_STYLES, PARTICLE_STYLE_META,
+  COVER_EFFECT_META, COVER_EFFECTS, KARAOKE_META, KARAOKE_STYLES, LYRIC_SIZES, PARTICLE_LEVELS, PARTICLE_STYLES, PARTICLE_STYLE_META,
   selectedParticleStyle, useSettings, type KaraokeStyle, type ParticleStyle,
 } from '../lib/settings'
 import { chooseEffect } from '../lib/effectChoice'
@@ -156,6 +156,8 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
   activePreset: ConcreteParticleStyle | 'off'
 }) {
   const cfg = useSettings(st => st.lyrics)
+  const coverEffect = useSettings(st => st.coverEffect)
+  const updateSettings = useSettings(st => st.update)
   const part = selectedParticleStyle(cfg)
   const setParticleStyle = useSettings(st => st.setParticleStyle)
   const update = useSettings(st => st.updateLyrics)
@@ -173,7 +175,7 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
   const id = useId()
   const isWords = panel === 'karaoke'
   const semantic = cfg.semantic && cfg.wordSync && cfg.effects
-  const name = isWords ? 'Стиль караоке' : 'Вид частиц'
+  const name = isWords ? 'Стиль караоке' : 'Обложка и фон'
   const meta = PARTICLE_STYLE_META[part]
   const [SceneMark, sceneTint] = particleIcons[activePreset]
   const gesture = !still && isCursorPreset(activePreset) ? cursorHint[activePreset] : null
@@ -201,9 +203,10 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
     const [Glyph, tint] = icon
     const expanded = panel === key
     const caption = key === 'particles' ? 'Фон' : label
-    const current = key === 'particles' ? PARTICLE_STYLE_META[part].short
-      : cfg.karaokeStyle === 'auto' && look ? 'Авто: ' + KARAOKE_META[look].label : KARAOKE_META[cfg.karaokeStyle].label
-    const hint = caption + ' · ' + (still ? 'движение отключено' : on ? current : 'выкл.')
+    const current = cfg.karaokeStyle === 'auto' && look ? 'Авто: ' + KARAOKE_META[look].label : KARAOKE_META[cfg.karaokeStyle].label
+    const hint = key === 'particles'
+      ? 'Обложка и фон'
+      : caption + ' · ' + (still ? 'движение отключено' : on ? current : 'выкл.')
     return (
       <DockTool label={label} caption={caption} hint={hint} tint={on && !still ? tint : undefined}
         aria-haspopup="dialog" aria-expanded={expanded} aria-controls={expanded ? id : undefined}
@@ -228,7 +231,7 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
           close()
         }
       }}>
-      {button('particles', 'Частицы', particleIcons[part], part !== 'off')}
+      {button('particles', 'Обложка и фон', [Palette, sceneTint], part !== 'off' || coverEffect !== 'off')}
       {karaoke && button('karaoke', 'Караоке', wordIcons[cfg.karaokeStyle], cfg.effects && cfg.wordSync)}
       {panel && (
         <div className={s.menu} role="dialog" aria-label={name} id={id} key={panel}>
@@ -288,6 +291,19 @@ export function LyricsStudio({ still, karaoke = true, activePreset }: {
             </>
           ) : (
             <>
+              <div className={s.coverOptions}>
+                <strong>Эффект вокруг обложки</strong>
+                <div className={s.pills} role="group" aria-label="Эффект вокруг обложки">
+                  {COVER_EFFECTS.map(effect => (
+                    <button type="button" key={effect} aria-pressed={coverEffect === effect}
+                      data-tip={COVER_EFFECT_META[effect].desc} onClick={() => updateSettings({ coverEffect: effect })}>
+                      {COVER_EFFECT_META[effect].label}
+                    </button>
+                  ))}
+                </div>
+                {currentTrack?.service === 'youtube' && coverEffect !== 'off' &&
+                  <span>На YouTube эффект виден в режиме «Только звук».</span>}
+              </div>
               <div className={s.sceneSample} style={{ '--tint': sceneTint } as CSSProperties}>
                 <span className={s.sceneBadge}><SceneMark size={21} strokeWidth={1.7} aria-hidden /></span>
                 <div>

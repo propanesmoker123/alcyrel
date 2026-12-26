@@ -1,7 +1,8 @@
 import { useSession } from '../app/session'
 import { usePlayer } from '../player/store'
+import { useSpotify } from '../spotify/runtime'
 import * as vk from '../vk/api'
-import { type Friend, isLocalTrack, serviceOf } from '../vk/models'
+import { type Friend, isLocalTrack } from '../vk/models'
 import { openFriendRoom, type Preview, type Visit } from './friendRooms'
 import { loadLinks } from './links'
 import type { FriendTransport } from './session'
@@ -30,18 +31,24 @@ async function confirmed(me: number, visit?: Visit) {
 }
 
 function preview(): Preview {
+  const sp = useSpotify.getState()
+  if (sp.owner) {
+    return sp.track
+      ? { artist: sp.track.artist, title: sp.track.title, playing: sp.playing }
+      : { artist: '', title: '', playing: false }
+  }
   const { current: track, isPlaying } = usePlayer.getState()
-  return track && !isLocalTrack(track) && serviceOf(track) === 'vk'
+  return track && !isLocalTrack(track)
     ? { artist: track.artist, title: track.title, playing: isPlaying }
     : { artist: '', title: '', playing: false }
 }
 
 /** Recheck access throughout a session and fail closed on account changes or lost permissions. */
 export function friendsTransport(me: number, visit?: Visit): FriendTransport {
-  return async (events, active) => {
+  return async (events, active, isFull) => {
     const links = await confirmed(me, visit)
     if (!active() || !current(me)) throw new Error('Cancelled')
-    const transport = openFriendRoom(links, preview, events, visit)
+    const transport = openFriendRoom(links, preview, events, visit, isFull)
     const stop = () => { if (active()) events.onError('relays') }
     const unsubscribe = useSession.subscribe(() => { if (!current(me)) stop() })
     let deadline = setTimeout(stop, 75_000)

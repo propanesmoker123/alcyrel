@@ -26,13 +26,17 @@ export interface LocalState {
 
 export type FollowAction = { kind: 'load'; track: WireTrack; at: number; play: boolean } | { kind: 'seek'; to: number } | { kind: 'play' } | { kind: 'pause' }
 
-export const wireKey = (t: Pick<WireTrack, 'owner' | 'id'>) => `${t.owner}_${t.id}`
+export function wireKey(t: Pick<WireTrack, 'owner' | 'id' | 'service' | 'externalId'>): string {
+  const svc = t.service ?? 'vk'
+  if (svc === 'vk') return `${t.owner}_${t.id}`
+  return `${svc}:${t.externalId ?? t.id}`
+}
 
 /** Where the host is at `now` (our clock), given how far its clock is ahead of ours. */
 export function expectedPosition(host: HostState, now: number, offset: number): number {
   const moved = host.playing ? (now + offset - host.at) / 1000 : 0
   const pos = Math.max(0, host.position + moved)
-  return host.track ? Math.min(pos, host.track.duration) : pos
+  return host.track && host.track.duration > 0 ? Math.min(pos, host.track.duration) : pos
 }
 
 /** What the listener's player should do to be where the host is. */
@@ -43,7 +47,8 @@ export function decide(host: HostState, local: LocalState, now: number, offset: 
   if (local.loading) return []
   if (local.localPaused) return local.playing ? [{ kind: 'pause' }] : []
 
-  const drifted = Math.abs(local.position - at) > DRIFT_LIMIT
+  // Live streams / unknown-duration tracks (duration <= 0) must not repeatedly seek-correct drift.
+  const drifted = host.track.duration > 0 && Math.abs(local.position - at) > DRIFT_LIMIT
   const actions: FollowAction[] = []
   if (!host.playing) {
     if (local.playing) actions.push({ kind: 'pause' })

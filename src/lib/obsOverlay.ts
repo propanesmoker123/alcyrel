@@ -56,6 +56,7 @@ export interface ObsTrackUpdate {
   service: string
   serviceName: string
   coverUrl: string | null
+  coverUrls: string[]
   accent: string
   durationSec: number
   positionSec: number
@@ -99,6 +100,11 @@ export function resolveAccentHex(raw?: string | null, fallback = OBS_DEFAULT_ACC
   return fb ? `#${toHex2(fb.r)}${toHex2(fb.g)}${toHex2(fb.b)}` : OBS_DEFAULT_ACCENT
 }
 
+export function hexToRgbCsv(hex: string): string {
+  const rgb = parseCssRgb(resolveAccentHex(hex))
+  return rgb ? `${rgb.r}, ${rgb.g}, ${rgb.b}` : '168, 85, 247'
+}
+
 export function currentObsAccentHex(service?: string): string {
   const fixed = useSettings.getState().accent
   if (fixed && fixed !== 'auto') return resolveAccentHex(fixed)
@@ -140,16 +146,20 @@ function publicHttpsCoverUrl(raw: string | null | undefined): string | null {
   return trimmed
 }
 
-function pickObsCoverUrl(candidates: Array<string | null | undefined>, allowLocal: boolean): string | null {
+function collectObsCoverUrls(candidates: Array<string | null | undefined>, allowLocal: boolean): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
   for (const candidate of candidates) {
     if (!candidate) continue
     const trimmed = candidate.trim()
     if (!trimmed) continue
-    if (allowLocal && isValidLocalCoverUrl(trimmed)) return trimmed
-    const remote = publicHttpsCoverUrl(trimmed)
-    if (remote) return remote
+    const accepted = allowLocal && isValidLocalCoverUrl(trimmed) ? trimmed : publicHttpsCoverUrl(trimmed)
+    if (accepted && !seen.has(accepted)) {
+      seen.add(accepted)
+      out.push(accepted)
+    }
   }
-  return null
+  return out
 }
 
 function safeDuration(raw: number | undefined, fallback = 0): number {
@@ -180,7 +190,8 @@ export function buildObsTrackUpdate(
   const baseService = serviceOf(track)
   const service = local ? 'local' : baseService
   const serviceName = local ? 'Локальный' : SERVICE_NAMES[baseService]
-  const coverUrl = pickObsCoverUrl([track.cover?.l, track.cover?.m, track.cover?.s], local)
+  const coverUrls = collectObsCoverUrls([track.cover?.l, track.cover?.m, track.cover?.s], local)
+  const coverUrl = coverUrls[0] ?? null
 
   const durationSec = track.isLive ? 0 : safeDuration(state.duration, track.duration)
   const positionSec = safePosition(state.position, durationSec)
@@ -195,6 +206,7 @@ export function buildObsTrackUpdate(
     service,
     serviceName,
     coverUrl,
+    coverUrls,
     accent,
     durationSec,
     positionSec,
@@ -215,7 +227,8 @@ export function buildSpotifyObsTrackUpdate(
 
   const durationSec = safeDuration(track.duration)
   const positionSec = safePosition(position, durationSec)
-  const coverUrl = pickObsCoverUrl([track.coverLarge, track.cover], false)
+  const coverUrls = collectObsCoverUrls([track.coverLarge, track.cover], false)
+  const coverUrl = coverUrls[0] ?? null
 
   return {
     title,
@@ -223,6 +236,7 @@ export function buildSpotifyObsTrackUpdate(
     service: 'spotify',
     serviceName: SERVICE_NAMES.spotify,
     coverUrl,
+    coverUrls,
     accent: accent !== undefined ? resolveAccentHex(accent) : currentObsAccentHex('spotify'),
     durationSec,
     positionSec,
@@ -238,6 +252,7 @@ export function idleObsTrackUpdate(accent?: string): ObsTrackUpdate {
     service: '',
     serviceName: '',
     coverUrl: null,
+    coverUrls: [],
     accent: accent !== undefined ? resolveAccentHex(accent) : currentObsAccentHex(),
     durationSec: 0,
     positionSec: 0,
@@ -332,11 +347,13 @@ interface SyncAnchor {
   at: number
 }
 
-function currentTrackSnapshot(): { snapshot: SyncSnapshot; holdForLoad: boolean } {
+function currentTrackSnapshot(prevAnchor: SyncAnchor | null): { snapshot: SyncSnapshot; holdForLoad: boolean } {
   const sp = useSpotify.getState()
   if (sp.owner) {
     if (!sp.track) {
-      return { snapshot: { key: '', payload: idleObsTrackUpdate() }, holdForLoad: false }
+      // Hold previous Spotify track during brief track transitions/ads while Spotify still owns playback.
+      const hadSpotify = Boolean(prevAnchor?.payload.service === 'spotify' && prevAnchor.payload.title)
+      return { snapshot: { key: '', payload: idleObsTrackUpdate() }, holdForLoad: hadSpotify }
     }
     const payload = buildSpotifyObsTrackUpdate(sp.track, sp.playing, spotifyPosition(sp))
     if (!payload) {
@@ -366,6 +383,12 @@ function currentTrackSnapshot(): { snapshot: SyncSnapshot; holdForLoad: boolean 
   return { snapshot: { key: player.current.key, payload }, holdForLoad: false }
 }
 
+function sameList(a: string[], b: string[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
+
 function needsTrackSync(prev: SyncAnchor | null, next: SyncSnapshot, now: number): boolean {
   if (!prev) return true
   if (prev.key !== next.key) return true
@@ -378,6 +401,7 @@ function needsTrackSync(prev: SyncAnchor | null, next: SyncSnapshot, now: number
     a.service !== b.service ||
     a.serviceName !== b.serviceName ||
     a.coverUrl !== b.coverUrl ||
+    !sameList(a.coverUrls, b.coverUrls) ||
     a.accent !== b.accent ||
     Math.abs(a.playbackRate - b.playbackRate) > 0.005 ||
     Math.abs(a.durationSec - b.durationSec) > 0.5
@@ -412,10 +436,19 @@ export function startObsOverlaySync(
 
   let stopped = false
   let timer: ReturnType<typeof setTimeout> | undefined
+  let spotifyHoldTimer: ReturnType<typeof setTimeout> | undefined
   let anchor: SyncAnchor | null = null
   let pendingAnchor: SyncAnchor | null = null
   let cfgSeq = 0
   let lastConfigured: ObsOverlaySettings | null = null
+  const SPOTIFY_HOLD_MS = 4000
+
+  const cancelSpotifyHold = () => {
+    if (spotifyHoldTimer !== undefined) {
+      clearTimeout(spotifyHoldTimer)
+      spotifyHoldTimer = undefined
+    }
+  }
 
   const cancelPending = () => {
     if (timer !== undefined) {
@@ -425,13 +458,22 @@ export function startObsOverlaySync(
     pendingAnchor = null
   }
 
-  const pushTrackNow = (force = false) => {
+  const pushTrackNow = (force = false, allowHold = true) => {
     cancelPending()
     if (stopped) return
     const cfg = sanitizeObsOverlaySettings(getSettings())
     if (!cfg.enabled) return
-    const { snapshot, holdForLoad } = currentTrackSnapshot()
-    if (holdForLoad) return
+    const { snapshot, holdForLoad } = currentTrackSnapshot(anchor)
+    if (allowHold && holdForLoad) {
+      if (useSpotify.getState().owner && !useSpotify.getState().track && spotifyHoldTimer === undefined) {
+        spotifyHoldTimer = setTimeout(() => {
+          spotifyHoldTimer = undefined
+          pushTrackNow(false, false)
+        }, SPOTIFY_HOLD_MS)
+      }
+      return
+    }
+    cancelSpotifyHold()
     const now = Date.now()
     if (!force && !needsTrackSync(anchor, snapshot, now)) return
     anchor = { key: snapshot.key, payload: snapshot.payload, at: now }
@@ -443,10 +485,20 @@ export function startObsOverlaySync(
     const cfg = sanitizeObsOverlaySettings(getSettings())
     if (!cfg.enabled) {
       cancelPending()
+      cancelSpotifyHold()
       return
     }
-    const { snapshot, holdForLoad } = currentTrackSnapshot()
-    if (holdForLoad) return
+    const { snapshot, holdForLoad } = currentTrackSnapshot(anchor)
+    if (holdForLoad) {
+      if (useSpotify.getState().owner && !useSpotify.getState().track && spotifyHoldTimer === undefined) {
+        spotifyHoldTimer = setTimeout(() => {
+          spotifyHoldTimer = undefined
+          pushTrackNow(false, false)
+        }, SPOTIFY_HOLD_MS)
+      }
+      return
+    }
+    cancelSpotifyHold()
     const now = Date.now()
     if (!needsTrackSync(anchor, snapshot, now)) {
       cancelPending()
@@ -472,6 +524,7 @@ export function startObsOverlaySync(
 
     if (!next.enabled) {
       cancelPending()
+      cancelSpotifyHold()
       anchor = null
       if (!wasEnabled && !force) return
     }
@@ -532,6 +585,7 @@ export function startObsOverlaySync(
   return () => {
     stopped = true
     cancelPending()
+    cancelSpotifyHold()
     unsubObs()
     unsubPlayer()
     unsubSpotify()

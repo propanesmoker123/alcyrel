@@ -1,20 +1,34 @@
-import { ArrowLeft, Check, ChevronRight, Copy, LogIn, LogOut, Users, X } from 'lucide-react'
+import { ArrowLeft, Check, ChevronRight, Copy, LogIn, LogOut, Radio, Settings, Users, X } from 'lucide-react'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { create } from 'zustand'
+import { useRouter } from '../app/router'
 import { toast } from '../app/toast'
 import { Button, IconButton, Spinner, Switch } from '../components/controls'
 import { useSettings } from '../lib/settings'
 import { invoke, isTauri } from '../lib/tauri'
 import { usePlayer } from '../player/store'
-import { isLocalTrack, serviceOf } from '../vk/models'
+import { useSpotify } from '../spotify/runtime'
+import { isLocalTrack } from '../vk/models'
 import { codeFromInvite, inviteText } from './code'
-import { FriendAccess, useVkAccount } from './FriendControls'
+import { friendsTransport } from './friendAccess'
+import { LinkedFriendsSection, LiveFriendsSection, useLinks, useVkAccount } from './FriendControls'
 import { LinkFriends } from './LinkFriends'
 import { PairingProgress } from './PairingProgress'
 import { usePairingTask } from './pairingTask'
 import { usePanelDismiss } from './usePanelDismiss'
 import { MAX_LISTENERS, type ListenerState } from './protocol'
-import { TOGETHER_ERRORS, clearTogetherError, joinSession, leaveSession, startHosting, useTogether, type TogetherState } from './session'
+import {
+  SERVICE_LABELS,
+  TOGETHER_ERRORS,
+  attachFriendsAccess,
+  clearTogetherError,
+  detachFriendsAccess,
+  joinSession,
+  leaveSession,
+  startHosting,
+  useTogether,
+  type TogetherState,
+} from './session'
 import s from './together.module.css'
 
 const usePanel = create<{
@@ -175,117 +189,198 @@ function Invite({ code }: { code: string }) {
 }
 
 function MyRoom({ room, me, onJoin, manage }: { room: TogetherState; me: number; onJoin(): void; manage(): void }) {
-  const { role, code, phase, offline, listeners, error } = room
+  const { role, code, phase, offline, listeners, error, friendsOnly, friendsAccess } = room
   const hosting = role === 'host'
   const current = usePlayer((p) => p.current)
-  const unsupported = current && (isLocalTrack(current) || serviceOf(current) !== 'vk')
+  const spotifyOwner = useSpotify((sp) => sp.owner)
+  const localOnly = !spotifyOwner && !!current && isLocalTrack(current)
   const remote = usePlayer((p) => p.remoteName)
   const waiting = hosting && phase === 'connecting'
   const discordRpc = useSettings((x) => x.discordRpc)
   const discordRpcTogether = useSettings((x) => x.discordRpcTogether)
   const updateSettings = useSettings((x) => x.update)
   const desktop = isTauri()
-  const discordEnabled = hosting && discordRpc && discordRpcTogether
+  const discordEnabled = hosting && !friendsOnly && discordRpc && discordRpcTogether
   const full = listeners.length >= MAX_LISTENERS
-  const discordHint = !hosting
-    ? 'Откроет комнату и добавит кнопку «Слушать вместе» в ваш профиль Discord.'
-    : !discordEnabled
-      ? 'Добавит кнопку «Слушать вместе» в ваш профиль Discord.'
-      : waiting
-        ? 'Кнопка «Слушать вместе» появится в Discord, когда комната запустится.'
-        : offline
-          ? 'Нет связи — кнопка в Discord появится после восстановления.'
-          : full
-            ? `Комната заполнена (${MAX_LISTENERS} из ${MAX_LISTENERS}) — кнопка в Discord временно скрыта.`
-            : 'Кнопка «Слушать вместе» активна в вашем профиле Discord.'
+  const links = useLinks(me)
+  const linkedCount = links.data?.size ?? 0
+  const [friendsBusy, setFriendsBusy] = useState(false)
+
+  const discordHint = !discordEnabled
+    ? 'Покажет кнопку «Слушать вместе» в вашем профиле Discord.'
+    : offline
+      ? 'Нет связи — кнопка в Discord появится после восстановления.'
+      : full
+        ? `Комната заполнена (${MAX_LISTENERS} из ${MAX_LISTENERS}) — кнопка в Discord временно скрыта.`
+        : 'Кнопка «Слушать вместе» активна в вашем профиле Discord.'
+
+  const friendsHint = friendsAccess
+    ? 'Связанные друзья VK видят комнату и могут войти без кода.'
+    : linkedCount > 0
+      ? `Связанные друзья VK (${linkedCount}) увидят ваш трек и смогут войти в один клик.`
+      : 'Связанных друзей пока нет — добавить можно после закрытия комнаты.'
 
   const toggleDiscordJoin = (enabled: boolean) => {
     if (enabled) {
       updateSettings({ discordRpc: true, discordRpcTogether: true })
-      if (!hosting) void startHosting()
     } else {
       updateSettings({ discordRpcTogether: false })
     }
   }
 
-  return (
-    <>
-      {me > 0 && (!hosting || room.friendsOnly) && (
-        <FriendAccess key={me} me={me} hosting={hosting} manage={manage} />
-      )}
-      {!room.friendsOnly && (
-        <div className={s.room} data-hosting={hosting || undefined}>
-          <label className={s.access}>
-            <span>
-              <span className={s.heading}>Вход по коду</span>
-              <span className={s.hint}>{hosting
-                ? 'Выключите, чтобы закрыть комнату и отключить слушателей.'
-                : 'Разовое приглашение для тех, кого нет в списке.'}</span>
-            </span>
-            <Switch label="Разрешить вход по коду" checked={hosting} onChange={(enabled) => {
-              if (enabled) void startHosting()
-              else leaveSession()
-            }} />
-          </label>
-          {hosting && !waiting && code && <Invite key={code} code={code} />}
+  const toggleFriendsAccess = (enabled: boolean) => {
+    if (!enabled) {
+      detachFriendsAccess()
+      return
+    }
+    if (me <= 0 || friendsBusy) return
+    setFriendsBusy(true)
+    void attachFriendsAccess(friendsTransport(me)).finally(() => setFriendsBusy(false))
+  }
+
+  if (!hosting) {
+    return (
+      <>
+        <div className={s.room}>
+          <p className={s.heading}>Создать комнату</p>
+          <p className={s.hint}>
+            Одна комната для всех способов входа: по коду, из Discord или в один клик для связанных друзей VK.
+          </p>
+          <Button variant="primary" className={s.fullBtn} onClick={() => void startHosting()}>
+            <Radio size={16} /> Создать комнату
+          </Button>
         </div>
-      )}
-      {!room.friendsOnly && desktop && (
-        <div className={s.room} data-hosting={(discordEnabled && !waiting && !offline && !full) || undefined}>
-          <label className={s.access}>
-            <span>
-              <span className={s.heading}>Вход из Discord</span>
-              <span className={s.hint}>{discordHint}</span>
-            </span>
-            <Switch label="Разрешить вход из Discord" checked={discordEnabled} onChange={toggleDiscordJoin} />
-          </label>
-        </div>
-      )}
-      {waiting && <p className={s.wait} role="status"><Spinner size={16} /> Создаём комнату…</p>}
-      {remote && !hosting && <p className={s.warning}>При входе в комнату управление устройством «{remote}» отключится.</p>}
-      {unsupported && <p className={s.warning}>Этот трек друзья не услышат. Для совместного прослушивания включите музыку из VK.</p>}
-      {offline && <p className={s.warning} role="status">Нет связи. Новые слушатели пока не смогут войти.</p>}
-      <ErrorLine error={error} />
-      {!hosting ? (
         <button type="button" className={s.joinLink} onClick={onJoin}>
           <LogIn size={19} />
           <span>Войти по коду</span>
           <ChevronRight size={17} />
         </button>
-      ) : !waiting && (
+        {remote && <p className={s.warning}>При входе в комнату управление устройством «{remote}» отключится.</p>}
+        <ErrorLine error={error} />
+        {me > 0 && <LiveFriendsSection key={'live-' + me} me={me} />}
+        {me > 0 && <LinkedFriendsSection key={'links-' + me} me={me} manage={manage} />}
+      </>
+    )
+  }
+
+  if (waiting) {
+    return (
+      <>
+        <p className={s.wait} role="status"><Spinner size={16} /> Создаём комнату…</p>
+        <Button onClick={leaveSession}>Отмена</Button>
+      </>
+    )
+  }
+
+  return (
+    <>
+      {friendsOnly ? (
+        <div className={s.room} data-hosting="true">
+          <label className={s.access}>
+            <span>
+              <span className={s.heading}>Друзья VK без кода</span>
+              <span className={s.hint}>Связанные друзья VK видят ваш трек и могут войти без кода.</span>
+            </span>
+            <Switch label="Друзья VK без кода" checked onChange={(v) => { if (!v) leaveSession() }} />
+          </label>
+        </div>
+      ) : (
         <>
-          <div className={s.count}><Users size={16} /> Слушатели <span>{listeners.length} из {MAX_LISTENERS}</span></div>
-          {listeners.length > 0 && (
-            <ul className={s.people}>
-              {listeners.map((l) => (
-                <li key={l.peer}>
-                  <span className={s.avatar} aria-hidden="true">{Array.from(l.name)[0]?.toUpperCase()}</span>
-                  <span className="truncate">{l.name}</span>
-                  <span className={s.state} data-state={l.state}>{STATE_LABEL[l.state]}</span>
-                </li>
-              ))}
-            </ul>
+          <div className={s.room} data-hosting="true">
+            <div className={s.roomHead}>
+              <span className={s.liveLabel}>
+                <span className={s.dot} aria-hidden="true" />
+                Комната активна
+              </span>
+              <button type="button" className={s.closeRoomBtn} onClick={leaveSession}>
+                Закрыть комнату
+              </button>
+            </div>
+            {code && <Invite key={code} code={code} />}
+          </div>
+          {(desktop || me > 0) && (
+            <div className={s.room}>
+              <p className={s.groupLabel}>Способы входа в эту комнату</p>
+              {desktop && (
+                <label className={s.accessRow}>
+                  <span>
+                    <span className={s.rowHeading}>Кнопка в Discord</span>
+                    <span className={s.hint}>{discordHint}</span>
+                  </span>
+                  <Switch label="Кнопка в Discord" checked={discordEnabled} onChange={toggleDiscordJoin} />
+                </label>
+              )}
+              {me > 0 && (
+                <label className={s.accessRow}>
+                  <span>
+                    <span className={s.rowHeading}>Друзья VK без кода</span>
+                    <span className={s.hint}>{friendsHint}</span>
+                  </span>
+                  <Switch
+                    label="Друзья VK без кода"
+                    checked={friendsAccess}
+                    disabled={friendsBusy || (!friendsAccess && linkedCount === 0)}
+                    onChange={toggleFriendsAccess}
+                  />
+                </label>
+              )}
+            </div>
           )}
-          <p className={s.hint}>{room.friendsOnly
-            ? 'Выключите доступ, чтобы завершить сеанс для всех.'
-            : 'Войти может любой с кодом. Делитесь им только с друзьями.'}</p>
         </>
+      )}
+      {localOnly && (
+        <p className={s.warning}>
+          Локальный файл с диска друзья не услышат — включите трек из VK, SoundCloud, Spotify или YouTube.
+        </p>
+      )}
+      {offline && <p className={s.warning} role="status">Нет связи. Новые слушатели пока не смогут войти.</p>}
+      <ErrorLine error={error} />
+      <div className={s.count}><Users size={16} /> Слушатели <span>{listeners.length} из {MAX_LISTENERS}</span></div>
+      {listeners.length > 0 && (
+        <ul className={s.people}>
+          {listeners.map((l) => (
+            <li key={l.peer}>
+              <span className={s.avatar} aria-hidden="true">{Array.from(l.name)[0]?.toUpperCase()}</span>
+              <span className="truncate">{l.name}</span>
+              <span className={s.state} data-state={l.state}>{STATE_LABEL[l.state]}</span>
+            </li>
+          ))}
+        </ul>
       )}
     </>
   )
 }
 
-function Listening({ room }: { room: TogetherState }) {
-  const { hostName, phase, unavailable } = room
+function Listening({ room, onClose }: { room: TogetherState; onClose(): void }) {
+  const { hostName, phase, unavailable, unavailableReason, unavailableService } = room
+  const needsAuth = unavailable && unavailableReason === 'needs-auth' && unavailableService
+  const serviceName = unavailableService ? SERVICE_LABELS[unavailableService] : null
+
   return (
     <>
       <div className={s.room}>
         <p className={s.heading}>Ведущий — {hostName ?? 'подключается…'}</p>
         <p className={s.hint} role="status">
-          {phase === 'reconnecting' ? 'Связь потеряна. Переподключаемся…'
-            : unavailable ? 'Трек недоступен. Ждём следующий.'
-              : 'Ведущий выбирает треки. Пауза работает только у вас. Нажмите «Играть», чтобы догнать ведущего.'}
+          {phase === 'reconnecting'
+            ? 'Связь потеряна. Переподключаемся…'
+            : needsAuth && serviceName
+              ? `Ведущий слушает ${serviceName}. Подключите площадку в настройках, чтобы слышать трек.`
+              : unavailable
+                ? 'Этот трек недоступен. Ждём следующий.'
+                : 'Ведущий выбирает треки. Пауза работает только у вас — нажмите «Играть», чтобы догнать ведущего.'}
         </p>
+        {needsAuth && serviceName && (
+          <Button
+            variant="primary"
+            className={s.fullBtn}
+            onClick={() => {
+              useRouter.getState().push({ name: 'settings' })
+              onClose()
+            }}
+          >
+            <Settings size={15} /> Подключить {serviceName}
+          </Button>
+        )}
       </div>
       <Button onClick={leaveSession}><LogOut size={16} /> Выйти из комнаты</Button>
     </>
@@ -328,15 +423,22 @@ export function TogetherPanel({ room, onClose }: { room: TogetherState; onClose(
       <header className={s.header}>
         <span className={s.emblem}><RoomIcon size={25} /></span>
         <div>
-          <h3 className={s.title}>{manage ? 'Друзья VK' : join && !room.friendsOnly ? 'Войти по коду' : 'Слушать вместе'}</h3>
-          <p className={s.hint}>{manage ? 'Вход без кода' : <>VK Музыка · до {MAX_LISTENERS} слушателей</>}</p>
+          <h3 className={s.title}>{manage ? 'Связанные друзья' : join && !room.friendsOnly ? 'Войти по коду' : 'Слушать вместе'}</h3>
+          <p className={s.hint}>
+            {manage
+              ? 'Вход в вашу комнату без кода'
+              : join && !room.friendsOnly
+                ? 'Код приглашения из Alcyrel'
+                : <>VK, SoundCloud, Spotify и YouTube · до {MAX_LISTENERS} слушателей</>}
+          </p>
         </div>
         <IconButton size={32} label="Закрыть панель" onClick={onClose}><X size={17} /></IconButton>
       </header>
       {manage && pairing ? <PairingProgress task={pairing} hide={onClose} inPanel />
         : manage ? <LinkFriends key={me} me={me} onBack={() => setManaging(null)} />
-        : listening ? <Listening room={room} /> : join ? <Join room={room} initialCode={initialJoinCode} onBack={() => changeView(false)} />
-          : <MyRoom room={room} me={me} onJoin={() => changeView(true)} manage={() => { clearTogetherError(); setManaging(me) }} />}
+        : listening ? <Listening room={room} onClose={onClose} />
+        : join ? <Join room={room} initialCode={initialJoinCode} onBack={() => changeView(false)} />
+        : <MyRoom room={room} me={me} onJoin={() => changeView(true)} manage={() => { clearTogetherError(); setManaging(me) }} />}
     </>
   )
 }
@@ -363,7 +465,13 @@ export function TogetherButton() {
   return (
     <div ref={box} className={s.anchor}>
       <IconButton className={s.trigger} size={32} label="Слушать вместе"
-        title={role ? 'Слушать вместе · открыть комнату' : pairing ? (pairing === 'compare' ? 'Сверить цифры' : 'Ожидание друга') : 'Слушать вместе · друзья VK или вход по коду'}
+        title={role
+          ? 'Слушать вместе · открыть комнату'
+          : pairing === 'compare'
+            ? 'Слушать вместе · подтвердите код с другом'
+            : pairing
+              ? 'Слушать вместе · ждём друга'
+              : 'Слушать вместе · комната, Discord или друзья VK'}
         data-pairing={!open && !role && pairing ? pairing : undefined}
         aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? id : undefined}
         active={open || !!role} data-live={!!role || undefined}

@@ -5,20 +5,19 @@
   display: block;
 }
 
-/* ── Live interactive OBS preview stage ────────────────────────────── */
+/* ── Live interactive OBS preview stage (neutral transparent checkerboard, 1:1 with OBS) ── */
 .previewStage {
   position: relative;
   padding: 16px 18px 20px;
   border-bottom: 0.5px solid var(--separator-soft);
-  background-color: #101018;
+  background-color: #141418;
   background-image:
-    radial-gradient(ellipse 80% 90% at 50% 45%, color-mix(in oklab, var(--accent) 16%, transparent), transparent 72%),
-    linear-gradient(45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
-    linear-gradient(-45deg, rgba(255, 255, 255, 0.03) 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%),
-    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.03) 75%);
-  background-size: 100% 100%, 16px 16px, 16px 16px, 16px 16px, 16px 16px;
-  background-position: 0 0, 0 0, 0 8px, 8px -8px, -8px 0;
+    linear-gradient(45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%),
+    linear-gradient(-45deg, transparent 75%, rgba(255, 255, 255, 0.04) 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 
 .previewHead {
@@ -91,15 +90,16 @@
   padding: 4px 0;
 }
 
-/* ── Preview Widget Mirrors Exact OBS Overlay Styles ────────────────── */
+/* ── Preview Widget Mirrors Exact OBS Overlay Styles 1:1 ────────────── */
 .previewWidget {
-  --obs-accent: var(--accent, #a855f7);
+  --obs-accent: #a855f7;
+  --obs-accent-rgb: 168, 85, 247;
   position: relative;
   display: flex;
   align-items: center;
-  gap: 13px;
+  gap: 14px;
   width: 100%;
-  max-width: 444px;
+  max-width: 456px;
   color: #fff;
   transition:
     padding var(--dur-2) var(--ease-out),
@@ -109,31 +109,32 @@
 }
 
 .previewWidget[data-style='island'] {
-  padding: 11px 15px 15px 12px;
+  padding: 11px 16px 15px 12px;
   border-radius: 26px;
   background:
-    radial-gradient(115% 160% at 8% 0%, color-mix(in oklab, var(--obs-accent) 28%, transparent), transparent 58%),
-    linear-gradient(145deg, rgba(16, 14, 26, 0.9), rgba(10, 9, 17, 0.92));
-  border: 1px solid color-mix(in oklab, var(--obs-accent) 32%, rgba(255, 255, 255, 0.1));
+    radial-gradient(115% 160% at 8% 0%, rgba(var(--obs-accent-rgb), 0.28), transparent 58%),
+    linear-gradient(145deg, rgba(16, 14, 26, 0.92), rgba(10, 9, 17, 0.94));
+  border: 1px solid rgba(var(--obs-accent-rgb), 0.3);
   box-shadow:
     0 14px 32px rgba(0, 0, 0, 0.5),
+    0 2px 10px rgba(0, 0, 0, 0.34),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
   overflow: hidden;
 }
 
 .previewWidget[data-style='card'] {
-  max-width: 462px;
+  max-width: 472px;
   padding: 14px 16px;
-  gap: 14px;
+  gap: 15px;
   border-radius: 20px;
   background:
-    radial-gradient(110% 150% at 0% 0%, color-mix(in oklab, var(--obs-accent) 30%, transparent), transparent 56%),
-    linear-gradient(155deg, rgba(18, 16, 29, 0.93), rgba(10, 10, 18, 0.95));
+    radial-gradient(110% 150% at 0% 0%, rgba(var(--obs-accent-rgb), 0.3), transparent 56%),
+    linear-gradient(155deg, rgba(18, 16, 29, 0.94), rgba(10, 10, 18, 0.96));
   border: 1px solid rgba(255, 255, 255, 0.11);
   box-shadow:
     0 16px 36px rgba(0, 0, 0, 0.54),
-    0 0 0 1px color-mix(in oklab, var(--obs-accent) 18%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    0 0 0 1px rgba(var(--obs-accent-rgb), 0.18),
+    inset 0 1px 0 rgba(255, 255, 255, 0.13);
   overflow: hidden;
 }
 
@@ -148,33 +149,34 @@
 .previewCover {
   position: relative;
   flex: none;
-  width: 52px;
-  height: 52px;
-  border-radius: 13px;
+  width: 54px;
+  height: 54px;
+  border-radius: 14px;
   overflow: hidden;
   display: grid;
   place-items: center;
-  background: linear-gradient(135deg, color-mix(in oklab, var(--obs-accent) 52%, #1d1832), #151324);
+  background: linear-gradient(135deg, rgba(var(--obs-accent-rgb), 0.45), rgba(22, 20, 36, 0.94));
   box-shadow:
     0 6px 18px rgba(0, 0, 0, 0.44),
-    0 0 16px color-mix(in oklab, var(--obs-accent) 26%, transparent),
+    0 0 18px rgba(var(--obs-accent-rgb), 0.24),
     inset 0 0 0 1px rgba(255, 255, 255, 0.14);
   color: rgba(255, 255, 255, 0.84);
 }
 
 .previewWidget[data-style='card'] .previewCover {
-  width: 66px;
-  height: 66px;
+  width: 68px;
+  height: 68px;
   border-radius: 14px;
 }
 
 .previewWidget[data-style='minimal'] .previewCover {
-  width: 50px;
-  height: 50px;
+  width: 52px;
+  height: 52px;
+  border-radius: 13px;
   box-shadow:
     0 8px 22px rgba(0, 0, 0, 0.72),
-    0 0 20px color-mix(in oklab, var(--obs-accent) 36%, transparent),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.2);
+    0 0 22px rgba(var(--obs-accent-rgb), 0.36),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22);
 }
 
 .previewCover img {
@@ -308,8 +310,8 @@
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, color-mix(in oklab, var(--obs-accent) 78%, #fff), var(--obs-accent));
-  box-shadow: 0 0 10px color-mix(in oklab, var(--obs-accent) 70%, transparent);
+  background: linear-gradient(90deg, rgba(var(--obs-accent-rgb), 0.78), var(--obs-accent));
+  box-shadow: 0 0 10px rgba(var(--obs-accent-rgb), 0.72);
 }
 
 .inlineProgress {

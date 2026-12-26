@@ -69,6 +69,14 @@ export type ParticleLevel = (typeof PARTICLE_LEVELS)[number]
 export const QUEUE_EFFECTS = ['auto', 'wave', 'vinyl', 'aurora', 'stars', 'off'] as const
 export type QueueEffect = (typeof QUEUE_EFFECTS)[number]
 
+export const COVER_EFFECTS = ['wave', 'halo', 'off'] as const
+export type CoverEffect = (typeof COVER_EFFECTS)[number]
+export const COVER_EFFECT_META: Record<CoverEffect, { label: string; desc: string }> = {
+  wave: { label: 'Волна', desc: 'Плавные волны вокруг круглой обложки' },
+  halo: { label: 'Сияние', desc: 'Мягкий свет по краям обложки без обрезки' },
+  off: { label: 'Выкл.', desc: 'Оригинальная обложка без визуализатора' },
+}
+
 export const PARTICLE_STYLE_META: Record<ParticleStyle, { label: string; short: string; desc: string }> = {
   auto: {
     label: 'Авто под трек',
@@ -149,6 +157,7 @@ export interface Settings {
   crossfade: number
   lowPower: boolean
   queueEffect: QueueEffect
+  coverEffect: CoverEffect
   normalizeVolume: boolean
   serviceTrim: Record<ServiceId, number>
   /** Custom folder for downloaded tracks; empty string means default Music\Alcyrel. */
@@ -188,6 +197,7 @@ export const DEFAULT_SETTINGS: Settings = {
   crossfade: 3,
   lowPower: false,
   queueEffect: 'auto',
+  coverEffect: 'wave',
   normalizeVolume: false,
   serviceTrim: { vk: 0, sc: 0, youtube: 0, spotify: 0 },
   downloadDir: '',
@@ -286,6 +296,7 @@ export function mergeSettings(saved: unknown): Settings {
     crossfade: Math.round(num(saved.crossfade, d.crossfade, 0, 12)),
     lowPower: bool(saved.lowPower, d.lowPower),
     queueEffect: oneOf(saved.queueEffect, QUEUE_EFFECTS, d.queueEffect),
+    coverEffect: oneOf(saved.coverEffect, COVER_EFFECTS, d.coverEffect),
     normalizeVolume: bool(saved.normalizeVolume, d.normalizeVolume),
     serviceTrim: {
       vk: num(trim.vk, 0, -12, 0),
@@ -338,6 +349,7 @@ const pick = (s: SettingsState): Settings => ({
   crossfade: s.crossfade,
   lowPower: s.lowPower,
   queueEffect: s.queueEffect,
+  coverEffect: s.coverEffect,
   normalizeVolume: s.normalizeVolume,
   serviceTrim: s.serviceTrim,
   downloadDir: s.downloadDir,

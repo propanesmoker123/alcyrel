@@ -105,7 +105,7 @@ describe('friend room access', () => {
     expect(vi.getTimerCount()).toBe(0)
   })
 
-  test('a preview follows the player but excludes stream URLs, keys, IDs and non-VK activity', async () => {
+  test('a preview follows VK, SoundCloud, YouTube, and Spotify playback while excluding local files, stream URLs, keys, and IDs', async () => {
     const room = await friendsTransport(1)(events(), () => true)
     const preview = h.openFriendRoom.mock.calls[0][1]
     const empty = { artist: '', title: '', playing: false }
@@ -114,12 +114,12 @@ describe('friend room access', () => {
     h.player.current = track
     expect(preview()).toEqual({ artist: 'А', title: 'Б', playing: false })
     h.player.isPlaying = true
-    h.player.current = { ...track, service: 'vk' }
-    expect(preview()).toEqual({ artist: 'А', title: 'Б', playing: true })
-    for (const service of ['sc', 'youtube', 'spotify'] as const) {
+    for (const service of ['vk', 'sc', 'youtube', 'spotify'] as const) {
       h.player.current = { ...track, service }
-      expect(preview()).toEqual(empty)
+      expect(preview()).toEqual({ artist: 'А', title: 'Б', playing: true })
     }
+    h.player.current = { ...track, service: 'vk', localPath: 'C:\\Music\\song.mp3' } as never
+    expect(preview()).toEqual(empty)
     room.leave()
   })
 })

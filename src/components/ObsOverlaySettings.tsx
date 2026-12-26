@@ -1,5 +1,5 @@
 import { Check, Copy, FileText, MonitorPlay, Music2 } from 'lucide-react'
-import { useEffect, useId, useState } from 'react'
+import { useEffect, useId, useState, type CSSProperties } from 'react'
 import { useArtworkSrc } from '../lib/artworkProxy'
 import { choiceIndex } from '../lib/choiceNavigation'
 import { formatTime } from '../lib/format'
@@ -7,7 +7,9 @@ import {
   OBS_DEFAULT_PORT,
   OBS_MAX_PORT,
   OBS_MIN_PORT,
+  currentObsAccentHex,
   getObsOverlayStatus,
+  hexToRgbCsv,
   obsOverlayUrls,
   obsRecommendedSize,
   useObsOverlayStatus,
@@ -15,6 +17,7 @@ import {
   type ObsOverlaySettings as ObsOverlayConfig,
   type ObsOverlayStyle,
 } from '../lib/obsOverlay'
+import { useSettings } from '../lib/settings'
 import { isTauri } from '../lib/tauri'
 import { usePlayer } from '../player/store'
 import { spotifyPosition, useSpotify } from '../spotify/runtime'
@@ -143,10 +146,29 @@ function usePreviewTrack(): PreviewTrack {
   }
 }
 
+function useObsPreviewAccent(service?: string): { hex: string; rgb: string } {
+  const accentSetting = useSettings((st) => st.accent)
+  const [hex, setHex] = useState(() => currentObsAccentHex(service))
+
+  useEffect(() => {
+    const sync = () => setHex(currentObsAccentHex(service))
+    sync()
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined' || !document.documentElement) {
+      return
+    }
+    const observer = new MutationObserver(sync)
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] })
+    return () => observer.disconnect()
+  }, [service, accentSetting])
+
+  return { hex, rgb: hexToRgbCsv(hex) }
+}
+
 export function ObsOverlaySettings({ value, onChange, onToast }: ObsOverlaySettingsProps) {
   const desktop = isTauri()
   const status = useObsOverlayStatus()
   const preview = usePreviewTrack()
+  const previewAccent = useObsPreviewAccent(preview.service)
   const coverSrc = useArtworkSrc(preview.cover)
   const [brokenCover, setBrokenCover] = useState<string>()
   const [copiedKey, setCopiedKey] = useState<'overlay' | 'txt' | null>(null)
@@ -247,7 +269,18 @@ export function ObsOverlaySettings({ value, onChange, onToast }: ObsOverlaySetti
         </div>
 
         <div className={s.previewCenter}>
-          <div className={s.previewWidget} data-style={value.style}>
+          <div
+            className={s.previewWidget}
+            data-style={value.style}
+            style={
+              {
+                '--obs-accent': previewAccent.hex,
+                '--obs-accent-rgb': previewAccent.rgb,
+                '--accent': previewAccent.hex,
+                '--accent-text': previewAccent.hex,
+              } as CSSProperties
+            }
+          >
             <div className={s.previewCover}>
               {showCoverImg ? (
                 <img
@@ -374,7 +407,7 @@ export function ObsOverlaySettings({ value, onChange, onToast }: ObsOverlaySetti
         </div>
         <div className={s.urlMeta}>
           <span>
-            Рекомендуемый размер в OBS: <strong>{size.width} × {size.height} px</strong>
+            Рекомендуемый размер в OBS: <strong>{size.width} × {size.height} px</strong> (векторно масштабируется под любой размер)
           </span>
           <span>Только локально (127.0.0.1)</span>
         </div>

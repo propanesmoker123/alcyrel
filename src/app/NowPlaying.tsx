@@ -23,6 +23,7 @@ import { NowPlayingBackdrop } from '../components/Wallpaper'
 import { WaveComments } from '../components/WaveComments'
 import { PlayerTimeline } from './PlayerTimeline'
 import { PlaybackWaves } from './PlaybackWaves'
+import { CoverVisualizer } from './CoverVisualizer'
 import { PlayerGuide } from './PlayerGuide'
 import { artworkPalette, toCss } from '../lib/color'
 import { choiceIndex } from '../lib/choiceNavigation'
@@ -136,19 +137,19 @@ function PlayerVolume() {
 }
 
 function useCoverColors(paletteSrc: string | undefined) {
-  const [haloPair, setHaloPair] = useState<{ url: string; pair: [string, string] | null } | null>(null)
+  const [haloColors, setHaloColors] = useState<{ url: string; colors: string[] | null } | null>(null)
 
   useEffect(() => {
     if (!paletteSrc) {
-      setHaloPair(null)
+      setHaloColors(null)
       return
     }
     let alive = true
     void artworkPalette(paletteSrc).then((pal) => {
       if (!alive) return
-      setHaloPair({
+      setHaloColors({
         url: paletteSrc,
-        pair: pal ? [toCss(pal[0]), toCss(pal[1])] : null,
+        colors: pal ? pal.slice(0, 3).map(toCss) : null,
       })
     })
     return () => {
@@ -157,13 +158,14 @@ function useCoverColors(paletteSrc: string | undefined) {
   }, [paletteSrc])
 
   return useMemo(() => {
-    const pair = paletteSrc && haloPair?.url === paletteSrc ? haloPair.pair : null
-    if (!pair) return undefined
+    const colors = paletteSrc && haloColors?.url === paletteSrc ? haloColors.colors : null
+    if (!colors) return undefined
     return {
-      ['--art-c1' as string]: pair[0],
-      ['--art-c2' as string]: pair[1],
+      '--art-c1': colors[0],
+      '--art-c2': colors[1],
+      '--art-c3': colors[2],
     } as CSSProperties
-  }, [paletteSrc, haloPair])
+  }, [paletteSrc, haloColors])
 }
 
 /** The big cover with an adaptive color backlight and subtle beat-reactive breath. */
@@ -185,7 +187,9 @@ function CoverArt({ track, playing, sheetOpen, fromCover, viewing, focusScene, s
   const lowPower = useSettings((st) => st.lowPower)
   const big = track.cover?.l || track.cover?.m || track.cover?.s
   const stageRef = useCoverEntrance(sheetOpen, fromCover && !!big && !reduced)
-  const reactive = ambientBg && effectsOn && !reduced && !focusScene
+  const effect = useSettings(st => st.coverEffect)
+  const loading = usePlayer(st => st.isLoading)
+  const reactive = effect === 'off' && ambientBg && effectsOn && !reduced && !focusScene
 
   useEffect(() => {
     const el = stageRef.current
@@ -251,6 +255,7 @@ function CoverArt({ track, playing, sheetOpen, fromCover, viewing, focusScene, s
       <motion.button
         type="button"
         className={s.artFrame}
+        data-effect={effect === 'off' ? undefined : effect}
         aria-label="Открыть обложку"
         disabled={!big}
         data-open-art="" data-player-command="cover"
@@ -259,16 +264,18 @@ function CoverArt({ track, playing, sheetOpen, fromCover, viewing, focusScene, s
         animate={{ scale: reduced || playing ? 1 : 0.965 }}
         transition={{ duration: reduced ? 0 : 0.18, ease: [0.22, 1, 0.36, 1] }}
       >
-        <div className={s.artInner}>
-          <Artwork crossfade src={big} size="100%" radius={14} seed={track.key} />
-        </div>
+        <CoverVisualizer mode={effect} trackKey={track.key} active={activeVisible && playing && !loading} palette={stageStyle}>
+          <div className={s.artInner}>
+            <Artwork crossfade src={big} size="100%" radius={14} seed={track.key} />
+          </div>
+        </CoverVisualizer>
       </motion.button>
     </div>
   )
 }
 
 const panels = [
-  { value: 'queue', label: 'Далее', Glyph: ListMusic },
+  { value: 'queue', label: 'Очередь', Glyph: ListMusic },
   { value: 'lyrics', label: 'Текст', Glyph: Captions },
 ] as const
 

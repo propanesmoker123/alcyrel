@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { ArrowLeft, Check, Link2, Search, Unlink } from 'lucide-react'
+import { ArrowLeft, Link2, Search, Unlink } from 'lucide-react'
 import { useState } from 'react'
 import { friendMatches, useFriends } from '../app/friends'
 import { toast } from '../app/toast'
@@ -35,11 +35,11 @@ export function LinkFriends({ me, onBack }: { me: number; onBack(): void }) {
       await forgetLink(me, friend.id)
       await client.invalidateQueries({ queryKey })
       if (getMeId() === me) {
-        toast('Доступ удалён', 'removed')
-        onBack()
+        toast('Сопряжение удалено', 'removed')
+        setRemove(null)
       }
     } catch {
-      if (getMeId() === me) toast('Не удалось удалить доступ. Повторите попытку.', 'error')
+      if (getMeId() === me) toast('Не удалось отвязать друга. Повторите попытку.', 'error')
     } finally {
       setSaving(false)
     }
@@ -50,11 +50,11 @@ export function LinkFriends({ me, onBack }: { me: number; onBack(): void }) {
       <>
         <div className={s.detail}>
           <div className={s.identity}><Avatar friend={remove} /><span>{remove.name}</span></div>
-          <p>Удалить доступ к совместному прослушиванию? Чтобы снова слушать вместе без кода, вам придётся заново связать устройства.</p>
+          <p>Отвязать друга? Чтобы снова подключаться друг к другу без кода, потребуется повторное сопряжение.</p>
         </div>
         <div className={s.buttons}>
           <Button autoFocus disabled={saving} onClick={() => setRemove(null)}>Отмена</Button>
-          <Button variant="danger" disabled={saving} onClick={() => void forget(remove)}>Удалить доступ</Button>
+          <Button variant="danger" disabled={saving} onClick={() => void forget(remove)}>Отвязать</Button>
         </div>
       </>
     )
@@ -77,7 +77,7 @@ export function LinkFriends({ me, onBack }: { me: number; onBack(): void }) {
           }} />
         </label>
       </div>
-      <p className={s.hint}>Выберите друга, чтобы отправить приглашение в Alcyrel. Сверить цифры нужно только один раз.</p>
+      <p className={s.hint}>Выберите друга VK — ему придёт приглашение в Alcyrel. При первом подключении подтвердите 4-значный код защиты, дальше вход будет в один клик.</p>
       {(friends.isError || links.isError) && (
         <div className={s.status} role="alert">
           {links.isError ? 'Связи не загрузились' : 'Друзья VK не загрузились'}
@@ -93,7 +93,7 @@ export function LinkFriends({ me, onBack }: { me: number; onBack(): void }) {
             const paired = links.data.has(friend.id)
             return (
               <button type="button" className={s.row} key={friend.id}
-                aria-label={`${paired ? 'Удалить доступ' : 'Связать устройства'} · ${friend.name}`}
+                aria-label={`${paired ? 'Отвязать' : 'Связать'} · ${friend.name}`}
                 onClick={() => {
                   if (paired) return setRemove(friend)
                   void beginPairing(me, friend, client)
@@ -102,8 +102,8 @@ export function LinkFriends({ me, onBack }: { me: number; onBack(): void }) {
                 <Avatar friend={friend} />
                 <span className="truncate">{friend.name}</span>
                 {paired
-                  ? <span className={s.paired}><Check size={14} /> Связаны <Unlink size={15} /></span>
-                  : <span className={s.link}><Link2 size={16} /> Связать</span>}
+                  ? <span className={s.paired}><Unlink size={14} /> Отвязать</span>
+                  : <span className={s.link}><Link2 size={15} /> Связать</span>}
               </button>
             )
           })}

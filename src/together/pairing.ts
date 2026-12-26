@@ -41,10 +41,10 @@ async function derivePair(privateKey: CryptoKey, remote: string, transcript: str
 }
 
 /**
- * Both people choose one another in VK and compare the digits over an independent channel.
- * The rendezvous derived from their IDs can be guessed. Only the comparison authenticates
- * the devices. Each side fixes its ephemeral key before seeing the other's public key.
- * A fresh commitment doubles as the address, so an old exchange cannot resume a new one.
+ * Both people choose one another in VK and confirm the matching safety code on both devices.
+ * The rendezvous derived from their IDs can be guessed on public relays, so explicit two-sided
+ * confirmation authenticates the devices. Each side fixes its ephemeral ECDH P-256 key before
+ * seeing the other's public key, and a fresh commitment doubles as the address.
  */
 export function startPairing(me: number, friend: number, cb: PairCallbacks, invitation?: Invitation): Pairing {
   const side = me < friend ? 0 : 1
@@ -149,7 +149,7 @@ export function startPairing(me: number, friend: number, cb: PairCallbacks, invi
       if (stopped || (proof !== `${other}:ready` && proof !== `${other}:yes` && proof !== `${other}:ack`)) return
       if (!compared) {
         compared = true
-        // A friend joining at the end of the search still gets the full comparison window.
+        // A friend joining at the end of the search still gets the full confirmation window.
         clearTimeout(timeout)
         timeout = setTimeout(fail, COMPARE_MS)
         cb.onCompare(pair.digits)

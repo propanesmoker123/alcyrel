@@ -109,11 +109,12 @@ export function DownloadTray() {
             <div className={s.tracks}>
               {downloading.slice(0, 2).map((item) => {
                 const name = item.artist ? `${item.artist} — ${item.title}` : item.title
+                const pct = Math.min(100, Math.max(0, Math.round(item.percent)))
                 return (
                   <div key={item.id} className={s.item}>
                     <div className={s.itemRow}>
-                      <span className={`${s.trackName} truncate`}>{name}</span>
-                      <span className={s.pct}>{item.percent}%</span>
+                      <span className={`${s.trackName} truncate`} data-tip={name}>{name}</span>
+                      <span className={s.pct}>{pct}%</span>
                       <button
                         type="button"
                         className={s.cancelBtn}
@@ -124,8 +125,8 @@ export function DownloadTray() {
                         <X size={13} strokeWidth={2.2} aria-hidden="true" />
                       </button>
                     </div>
-                    <div className={s.barTrack} role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={item.percent}>
-                      <div className={s.barFill} style={{ width: `${Math.max(4, item.percent)}%` }} />
+                    <div className={s.barTrack} role="progressbar" aria-label={name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+                      <div className={s.barFill} style={{ width: `${Math.min(100, Math.max(4, pct))}%` }} />
                     </div>
                   </div>
                 )

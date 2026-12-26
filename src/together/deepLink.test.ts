@@ -142,11 +142,11 @@ describe('joinTogetherFromLink', () => {
     expect(h.joinedCodes).toEqual([CODE])
   })
 
-  test('prefills code and guides user to sign in when VK session is absent', async () => {
+  test('joins immediately even when VK is not signed in so SC/Spotify/YouTube users can listen together', async () => {
     useSession.setState({ phase: 'none' })
     await joinTogetherFromLink(CODE)
-    expect(h.joinedCodes).toEqual([])
-    expect(h.openWithCode).toEqual([CODE])
-    expect(h.toasts[0]).toMatchObject({ kind: 'info', hasAction: true })
+    expect(h.openPanel).toBe(1)
+    expect(h.joinedCodes).toEqual([CODE])
+    expect(h.toasts).toEqual([])
   })
 })

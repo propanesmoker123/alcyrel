@@ -111,6 +111,15 @@
   background: #000;
 }
 
+.screen:has(.mediaViewport[data-cover-effect]) { box-shadow: none; }
+.mediaViewport[data-cover-effect] {
+  --art-c1: var(--yt-c1);
+  --art-c2: var(--yt-c2);
+  --art-c3: var(--yt-c3);
+  background: transparent;
+}
+.mediaViewport[data-cover-effect='halo'] .poster { object-fit: contain; }
+
 .poster,
 .video {
   position: absolute;
@@ -259,6 +268,10 @@
   pointer-events: none;
   opacity: 0;
   transition: opacity 180ms ease;
+}
+
+.screen:has(.mediaViewport[data-cover-effect]) .hudBottom {
+  background: none;
 }
 
 .screen:hover .hudBottom,
